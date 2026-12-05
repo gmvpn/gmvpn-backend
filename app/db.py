@@ -168,6 +168,8 @@ class Database:
                     ("test_duration_ms", "INTEGER"),
                 ]:
                     self._add_column(cur, "config_checks", name, declaration)
+                # Normalize legacy infrastructure errors into the tri-state model.
+                cur.execute("UPDATE config_checks SET status='inconclusive' WHERE status='error'")
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS probe_jobs (
                         job_id TEXT PRIMARY KEY,
