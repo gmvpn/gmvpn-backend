@@ -191,19 +191,27 @@ class ProbeGitHubQueue:
                 claims.append((self._parse_iso(comment.get("created_at")) or claimed_at,claim))
         return min(claims,key=lambda item:item[0])[1] if claims else None
 
+    def _close_rejected_issue(self,issue,payload,reason):
+        LOG.warning("Rejecting Probe issue %s: %s",issue.get("number"),reason)
+        self.database.update_probe_job(payload["job_id"],"error")
+        self._request("PATCH",f"/issues/{issue['number']}",json={
+            "state":"closed","labels":[JOB_LABEL,COMPLETED_LABEL],
+        })
+
     def _sync_issue_result(self,issue,payload,comments):
         result=self._result_from_comments(comments,payload)
         if not result:
             return False
         claim=self._claim_for_result(comments,result)
         if not claim:
-            LOG.warning("Ignoring Probe result without a matching unexpired claim for issue %s",issue["number"])
+            self._close_rejected_issue(issue,payload,"result has no matching claim lease/probe identity")
             return False
         self.database.update_probe_job(payload["job_id"],"claimed",claim["probe_id"])
         try:
             self.database.save_probe_result(payload["job_id"],payload["link_hash"],result)
         except (TypeError,ValueError):
             LOG.exception("Rejected invalid Probe result for issue %s",issue["number"])
+            self._close_rejected_issue(issue,payload,"result failed schema, provenance, or verdict validation")
             return False
         self._request("PATCH",f"/issues/{issue['number']}",json={
             "state":"closed","labels":[JOB_LABEL,COMPLETED_LABEL],
@@ -262,6 +270,10 @@ class ProbeGitHubQueue:
             )
             if self._sync_issue_result(issue,payload,comments):
                 synced+=1
+            elif not self._result_from_comments(comments,payload):
+                # A completed-labelled issue without a structured result cannot
+                # be retried safely; close it so a fresh job can be issued.
+                self._close_rejected_issue(issue,payload,"completed issue has no structured result comment")
         return synced
 
     def enqueue(self, limit=10):
