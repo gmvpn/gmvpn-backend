@@ -166,11 +166,8 @@ def main():
 
     state = database.get_scheduler_state()
     if state["run_status"] == "running":
-        print("⚠️ Previous serialized workflow left an unfinished run; applying a one-hour recovery cooldown")
-        database.recover_interrupted_run()
-        checkpoint_database(database)
-        if not args.force:
-            return
+        print("⏸️ A backend operation is already marked running; refusing to steal its SQLite lease")
+        return
 
     # This is the authoritative guard. It checks cooldown and acquires the
     # SQLite scheduler lease in one BEGIN IMMEDIATE transaction, so two
