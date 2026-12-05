@@ -12,6 +12,7 @@ on:
     branches:
       - main
       - feature/probe-github-job-queue
+      - feature/scheduler-sqlite-serialization
       - feature/probe-verdict-rules
   workflow_dispatch:
 
