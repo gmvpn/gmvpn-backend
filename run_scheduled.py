@@ -50,12 +50,16 @@ def checkpoint_database(database: Database):
 
 async def run_operation(settings: Settings, database: Database):
     probe_queue = ProbeGitHubQueue(database)
+    probe_sync_ok = True
     if probe_queue.enabled:
         try:
             synced = probe_queue.sync_claims_and_results()
             print(f"📱 Probe results synchronized: {synced}", flush=True)
         except Exception as exc:
-            print(f"⚠️ Probe queue result sync failed: {type(exc).__name__}: {exc}", flush=True)
+            # Do not publish from a potentially stale local Probe snapshot when
+            # GitHub contains results that could not be reconciled this run.
+            probe_sync_ok = False
+            print(f"⚠️ Probe queue result sync failed; subscription publication is blocked: {type(exc).__name__}: {exc}", flush=True)
 
     cycle_started_at = database.get_config_refresh_cycle_started_at()
     cycle_pending = (
@@ -107,7 +111,7 @@ async def run_operation(settings: Settings, database: Database):
             # Persist the completed batch before publishing it. If publication fails,
             # the database checkpoint remains durable and the next run can retry.
             checkpoint_database(database)
-            if tester.internet_monitor.confirm_online():
+            if tester.internet_monitor.confirm_online() and probe_sync_ok:
                 published_sha = publisher.publish(
                     limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500"))
                 )
@@ -125,9 +129,9 @@ async def run_operation(settings: Settings, database: Database):
                         flush=True,
                     )
             else:
+                reason = "Probe result synchronization failed" if not probe_sync_ok else "direct internet was lost"
                 print(
-                    f"⏸️ subscription publish skipped after batch={batch_number}; "
-                    "direct internet was lost",
+                    f"⏸️ subscription publish skipped after batch={batch_number}; {reason}",
                     flush=True,
                 )
 
@@ -145,12 +149,13 @@ async def run_operation(settings: Settings, database: Database):
 
     # Preserve the previous behavior for runs that had no test batch (for example,
     # when direct internet is unavailable or there was nothing pending to test).
-    if not publish_attempted and tester.internet_monitor.confirm_online():
+    if not publish_attempted and tester.internet_monitor.confirm_online() and probe_sync_ok:
         published_sha = publisher.publish(
             limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500"))
         )
     elif not publish_attempted:
-        print("⏸️ Subscription publish skipped because direct internet is unavailable")
+        reason = "Probe result synchronization failed" if not probe_sync_ok else "direct internet is unavailable"
+        print(f"⏸️ Subscription publish skipped because {reason}")
 
     return total_tested, published_sha
 
