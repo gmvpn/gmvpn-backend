@@ -98,20 +98,27 @@ async def run_operation(settings: Settings, database: Database):
             # Persist the completed batch before publishing it. If publication fails,
             # the database checkpoint remains durable and the next run can retry.
             checkpoint_database(database)
-            published_sha = publisher.publish(
-                limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500"))
-            )
-            publish_attempted = True
-            if published_sha:
-                print(
-                    f"📦 subscription updated after batch={batch_number}, "
-                    f"commit={published_sha}",
-                    flush=True,
+            if tester.internet_monitor.confirm_online():
+                published_sha = publisher.publish(
+                    limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500"))
                 )
+                publish_attempted = True
+                if published_sha:
+                    print(
+                        f"📦 subscription updated after batch={batch_number}, "
+                        f"commit={published_sha}",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        f"ℹ️ subscription unchanged after batch={batch_number}; "
+                        "no Xray-verified configs available",
+                        flush=True,
+                    )
             else:
                 print(
-                    f"ℹ️ subscription unchanged after batch={batch_number}; "
-                    "no healthy configs available",
+                    f"⏸️ subscription publish skipped after batch={batch_number}; "
+                    "direct internet was lost",
                     flush=True,
                 )
 
