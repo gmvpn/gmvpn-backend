@@ -133,16 +133,7 @@ def _diagnostic_core_summary(core_name, config):
                     if key.endswith("Settings") and key not in {"tlsSettings", "realitySettings"}
                 },
             }
-        outbound = (config.get("outbounds") or [{}])[0]
-        return {
-            "protocol": outbound.get("type"),
-            "server": outbound.get("server"),
-            "port": outbound.get("server_port"),
-            "network": (outbound.get("transport") or {}).get("type", "tcp"),
-            "tls_enabled": (outbound.get("tls") or {}).get("enabled", False),
-            "tls_server_name": (outbound.get("tls") or {}).get("server_name"),
-            "transport_settings": outbound.get("transport") or {},
-        }
+        raise ValueError(f"Unsupported diagnostic core: {core_name}")
     except Exception as exc:
         return {"summary_error": f"{type(exc).__name__}: {exc}"}
 
@@ -1248,13 +1239,6 @@ class ConfigTester:
                 + "; ".join(lookup_errors)
             )
         raise ValueError(f"DNS name has no usable A or AAAA records: {server}")
-    def _resolve_outbound_server(self, outbound):
-        server = outbound["server"]
-
-        outbound["server"] = self._resolve_server(server)
-
-        return outbound
-
     def _resolve_xray_outbound_server(self, outbound):
         protocol = outbound["protocol"]
 
