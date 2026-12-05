@@ -256,6 +256,18 @@ class ConfigPipelineTests(unittest.TestCase):
         ).decode().rstrip("=")
         return f"vmess://{payload}"
 
+    def test_legacy_vmess_nonzero_alter_id_is_inconclusive_like_android(self):
+        link = self._vmess_link_for_xray(aid=1)
+        with self.assertRaisesRegex(
+            UnsupportedCoreProtocolError,
+            "alterId=1",
+        ):
+            self.tester._build_xray_outbound(link)
+
+        result = self.tester.test_link(link)
+        self.assertEqual(result["status"], "inconclusive")
+        self.assertIn("alterid=1", result["details"].lower())
+
     def test_vmess_grpc_authority_and_mode_reach_xray(self):
         outbound = self.tester._build_xray_outbound(
             self._vmess_link_for_xray(
