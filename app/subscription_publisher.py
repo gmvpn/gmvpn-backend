@@ -16,9 +16,10 @@ class GitHubSubscriptionPublisher:
     def __init__(self, settings: Settings, database: Database):
         self.settings = settings
         self.database = database
-        self.repository = os.getenv(
-            "SUBSCRIPTION_REPOSITORY",
-            os.getenv("GITHUB_REPOSITORY", "mahdishouryabi/gmvpn-backend"),
+        self.repository = (
+            os.getenv("SUBSCRIPTION_REPOSITORY")
+            or os.getenv("GITHUB_REPOSITORY")
+            or "mahdishouryabi/gmvpn-backend"
         ).strip()
         self.token = os.getenv("SUBSCRIPTION_TOKEN", "").strip() or settings.github_token
         self.branch = os.getenv("SUBSCRIPTION_BRANCH", "gh-pages").strip()
