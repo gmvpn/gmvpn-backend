@@ -29,6 +29,23 @@ class ConfigStatsTests(unittest.TestCase):
             self.database.mark_config_result(link_hash, status, latency_ms=12)
         return link_hash
 
+    def add_mobile_pass(self, job_id, link_hash, issue_number):
+        self.database.save_probe_job(job_id, link_hash, issue_number)
+        self.database.update_probe_job(job_id, "claimed", "phone-1")
+        result = {
+            "schema_version": 1,
+            "job_id": job_id,
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": "PASS",
+            "health_status": "PASS",
+            "speed_status": "PASS",
+            "speed_kbps": 250.0,
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        self.database.save_probe_result(job_id, link_hash, result)
+
     def test_pending_configs_use_global_priority_and_one_hour_retest_floor(self):
         pass_hash = self.add_config("fixture://pass", "pass")
         fail_hash = self.add_config("fixture://fail", "fail")
@@ -164,6 +181,8 @@ class ConfigStatsTests(unittest.TestCase):
         self.database.mark_config_result(slow_hash, "pass", probe_latency_ms=90, download_speed_kbps=120)
         self.database.mark_config_result(fast_hash, "pass", probe_latency_ms=25, download_speed_kbps=850)
         self.database.mark_config_result(failed_hash, "fail", probe_latency_ms=10, download_speed_kbps=2000)
+        self.add_mobile_pass("job-slow", slow_hash, 701)
+        self.add_mobile_pass("job-fast", fast_hash, 702)
         self.assertEqual(
             self.database.get_ranked_subscription_configs(limit=10),
             ["fixture://fast", "fixture://slow"],
@@ -181,6 +200,9 @@ class ConfigStatsTests(unittest.TestCase):
             link_hash, "pass", probe_latency_ms=8, download_speed_kbps=600,
             test_core="xray",
         )
+        # An Xray PASS alone is not enough; mobile Health must independently pass.
+        self.assertEqual(self.database.get_ranked_subscription_configs(limit=10), [])
+        self.add_mobile_pass("job-legacy-core", link_hash, 703)
         self.assertEqual(
             self.database.get_ranked_subscription_configs(limit=10),
             ["fixture://legacy-core"],
