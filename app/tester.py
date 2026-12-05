@@ -312,7 +312,7 @@ class ConfigTester:
 
         self.test_core = os.getenv(
             "TEST_CORE",
-            "sing-box"
+            "xray"
         ).strip().lower()
 
         if self.test_core not in {"sing-box", "xray"}:
