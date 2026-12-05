@@ -1,0 +1,103 @@
+name: Scheduled backend operation
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Ignore the one-hour cooldown and run now"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gmvpn-backend-scheduled
+  cancel-in-progress: false
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: src
+          token: \${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: Checkout persistent SQLite branch
+        uses: actions/checkout@v4
+        with:
+          ref: backend-data
+          path: state
+          token: \${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: src/requirements.txt
+
+      - name: Install Python dependencies
+        working-directory: src
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install sing-box
+        run: |
+          mkdir -p "$RUNNER_TEMP/gmvpn-tools/sing-box"
+          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-amd64.tar.gz" \
+            | tar -xz --strip-components=1 -C "$RUNNER_TEMP/gmvpn-tools/sing-box"
+          chmod +x "$RUNNER_TEMP/gmvpn-tools/sing-box/sing-box"
+          "$RUNNER_TEMP/gmvpn-tools/sing-box/sing-box" version
+
+      - name: Install Xray
+        run: |
+          mkdir -p "$RUNNER_TEMP/gmvpn-tools/xray"
+          curl -fsSL -o "$RUNNER_TEMP/xray.zip" \
+            "https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-64.zip"
+          unzip -o "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/gmvpn-tools/xray"
+          chmod +x "$RUNNER_TEMP/gmvpn-tools/xray/xray"
+          "$RUNNER_TEMP/gmvpn-tools/xray/xray" version
+
+      - name: Run when due
+        working-directory: src
+        env:
+          SQLITE_PATH: ../state/backend.sqlite3
+          BACKEND_DATA_DIR: ../state
+          GITHUB_REPOSITORY: \${{ github.repository }}
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          TG_API_ID: \${{ secrets.TG_API_ID }}
+          TG_API_HASH: \${{ secrets.TG_API_HASH }}
+          TG_SESSION_STRING: \${{ secrets.TG_SESSION_STRING }}
+          TG_CHANNELS: \${{ vars.TG_CHANNELS }}
+          TG_PROXY_HOST: \${{ secrets.TG_PROXY_HOST }}
+          TG_PROXY_PORT: \${{ secrets.TG_PROXY_PORT }}
+          TG_PROXY_USER: \${{ secrets.TG_PROXY_USER }}
+          TG_PROXY_PASS: \${{ secrets.TG_PROXY_PASS }}
+          TG_PROXY_RDNS: "true"
+          GITHUB_SUBSCRIPTION_URLS: \${{ vars.GITHUB_SUBSCRIPTION_URLS }}
+          SUBSCRIPTION_LIMIT: "500"
+          SUBSCRIPTION_BRANCH: gh-pages
+          SUBSCRIPTION_FILE: subscription.txt
+          SING_BOX_BIN: \${{ runner.temp }}/gmvpn-tools/sing-box/sing-box
+          XRAY_BIN: \${{ runner.temp }}/gmvpn-tools/xray/xray
+          TEST_CORE: sing-box
+          TEST_WORKERS: "1"
+          PROXY_TEST_WORKERS: "1"
+          LOG_LEVEL: INFO
+        run: |
+          if [ "\${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}" = "true" ]; then
+            python run_scheduled.py --force
+          else
+            python run_scheduled.py
+          fi
