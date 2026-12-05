@@ -116,12 +116,16 @@ The Android test must mirror the audited backend behavior, not invent new accept
 | Proxy health | same 204 endpoints through SOCKS |
 | Health body | 8 KiB Cloudflare, CacheFly fallback |
 | Speed body | 256 KiB Cloudflare, CacheFly fallback |
-| Health 204 timeout | 3 seconds connect / 5 seconds read |\n| DoH timeout | 2 seconds connect / 3 seconds read |\n| Speed download connect timeout | 5 seconds |
+| Health 204 timeout | 3 seconds connect / 5 seconds read |
+| DoH timeout | 2 seconds connect / 3 seconds read |
+| Speed download connect timeout | 5 seconds |
 | TTFB timeout | 5 seconds |
 | Body inactivity timeout | 5 seconds |
 | Partial-speed window | 5 seconds on body timeout |
 | Acceptance | complete health transfer; complete speed transfer is a metric, not a new speed threshold |
-| Core config-check timeout | 30 seconds by default |\n| SOCKS startup timeout | 30 seconds by default |\n| Hard timeout | 120 seconds per isolated stage invocation |
+| Core config-check timeout | 30 seconds by default |
+| SOCKS startup timeout | 30 seconds by default |
+| Hard timeout | 120 seconds per isolated stage invocation |
 | Parallelism | 1 |
 
 Health and speed must remain separate engine lifecycles, as in the current backend: start core → run one stage → stop core; then, only after Health PASS, start core again for Speed. The exact endpoint list, headers, redirect policy, byte counting, TTFB/body timing boundaries, and fallback order must be ported and covered by parity tests. In particular, preserve the current behavior where a speed-stage failure does not revoke an already confirmed health PASS.
