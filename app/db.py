@@ -487,7 +487,10 @@ class Database:
     def mark_config_result(self, link_hash, status, latency_ms=None, details="",
                            probe_latency_ms=None, download_speed_kbps=None,
                            test_duration_ms=None, test_core="xray"):
-        if status not in {"pass", "fail", "inconclusive", "error"}:
+        # Legacy infrastructure "error" is normalized into the tri-state model.
+        if status == "error":
+            status = "inconclusive"
+        if status not in {"pass", "fail", "inconclusive"}:
             raise ValueError(f"Unsupported config test status: {status}")
         with self.connect() as conn:
             conn.execute("""
