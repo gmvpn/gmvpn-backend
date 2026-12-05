@@ -1,0 +1,177 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from app.db import Database
+from app.probe_queue import (
+    CLAIMED_LABEL,
+    COMPLETED_LABEL,
+    JOB_LABEL,
+    QUEUE_LABEL,
+    RESULT_MARKER,
+    ProbeGitHubQueue,
+)
+
+
+class ProbeQueueDatabaseTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Database(SimpleNamespace(
+            sqlite_path=str(Path(self.temp.name) / "probe.sqlite3"),
+            max_fail_streak=3,
+        ))
+        self.database.init_schema()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def add_pass_config(self, link="vless://fixture@example.com:443?security=tls"):
+        link_hash = self.database.insert_or_update_config(
+            link, "vless", "fixture", 1, None
+        )
+        self.database.mark_config_result(link_hash, "pass", latency_ms=20)
+        return link_hash
+
+    def test_only_xray_pass_configs_without_active_or_completed_probe_jobs_are_selected(self):
+        first = self.add_pass_config()
+        second = self.add_pass_config("vmess://fixture-two")
+        self.database.save_probe_job("job-1", first, 101)
+        self.database.update_probe_job("job-1", "claimed", "phone-1")
+        candidates = self.database.get_probe_candidates(limit=10)
+        self.assertEqual([item["link_hash"] for item in candidates], [second])
+
+    def test_probe_result_is_persisted_separately_and_is_idempotent(self):
+        link_hash = self.add_pass_config()
+        self.database.save_probe_job("job-1", link_hash, 101)
+        result = {
+            "probe_id": "phone-1",
+            "status": "PASS",
+            "health_status": "PASS",
+            "speed_status": "PASS",
+            "speed_kbps": 250.5,
+            "direct_speed_kbps": 1200.0,
+            "health_ttfb_ms": 180,
+            "speed_ttfb_ms": 210,
+            "duration_ms": 2500,
+            "failure_reason": None,
+            "network": {"transport": "CELLULAR", "plmn": "43235"},
+            "submitted_at": "2026-12-05T10:00:00Z",
+        }
+        self.assertTrue(self.database.save_probe_result("job-1", link_hash, result))
+        self.assertFalse(self.database.save_probe_result("job-1", link_hash, result))
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT overall_status,health_status,speed_status,speed_kbps,network_json "
+                "FROM probe_results WHERE job_id='job-1'"
+            ).fetchone()
+            job = conn.execute(
+                "SELECT status,probe_id FROM probe_jobs WHERE job_id='job-1'"
+            ).fetchone()
+        self.assertEqual(row["overall_status"], "PASS")
+        self.assertEqual(row["health_status"], "PASS")
+        self.assertEqual(row["speed_status"], "PASS")
+        self.assertEqual(row["speed_kbps"], 250.5)
+        self.assertEqual(json.loads(row["network_json"])["plmn"], "43235")
+        self.assertEqual(job["status"], "completed")
+        self.assertEqual(job["probe_id"], "phone-1")
+
+
+class ProbeGitHubQueueTests(unittest.TestCase):
+    def test_issue_payload_parser_rejects_malformed_comments(self):
+        queue = ProbeGitHubQueue(database=object(), repository="gmvpn/gmvpn-backend", token="test")
+        self.assertIsNone(queue._issue_payload("no marker"))
+        self.assertIsNone(queue._issue_payload("<!-- GMVPN_PROBE_JOB {bad} -->"))
+        payload = {"job_id": "job-1", "link_hash": "hash-1"}
+        body = "<!-- GMVPN_PROBE_JOB " + json.dumps(payload) + " -->"
+        self.assertEqual(queue._issue_payload(body), payload)
+
+    def test_enqueue_creates_labeled_issue_and_persists_issue_number(self):
+        database = SimpleNamespace(
+            get_probe_candidates=lambda limit: [{
+                "link": "vless://fixture@example.com:443",
+                "link_hash": "abc123",
+                "protocol": "vless",
+            }],
+            save_probe_job=lambda *args: saved.append(args),
+        )
+        saved = []
+        queue = ProbeGitHubQueue(
+            database=database,
+            repository="gmvpn/gmvpn-backend",
+            token="test-token",
+        )
+        calls = []
+
+        def fake_request(method, path, **kwargs):
+            calls.append((method, path, kwargs))
+            if method == "GET" and path == "/labels":
+                return []
+            if method == "POST" and path == "/issues":
+                return {"number": 55}
+            if method == "GET" and path == "/issues":
+                return []
+            return None
+
+        with patch.object(queue, "_request", side_effect=fake_request):
+            self.assertEqual(queue.enqueue(limit=1), 1)
+
+        self.assertEqual(saved[0][1:], ("abc123", 55))
+        issue_call = next(call for call in calls if call[0:2] == ("POST", "/issues"))
+        issue = issue_call[2]["json"]
+        self.assertIn(QUEUE_LABEL, issue["labels"])
+        self.assertIn(JOB_LABEL, issue["labels"])
+        payload = queue._issue_payload(issue["body"])
+        self.assertEqual(payload["link_hash"], "abc123")
+        self.assertEqual(payload["required_tests"], ["HEALTH", "SPEED"])
+
+    def test_completed_issue_comment_is_saved_and_issue_closed(self):
+        payload = {"job_id": "job-1", "link_hash": "hash-1"}
+        issue_body = "<!-- GMVPN_PROBE_JOB " + json.dumps(payload) + " -->"
+        result = {
+            "job_id": "job-1",
+            "link_hash": "hash-1",
+            "probe_id": "phone-1",
+            "status": "PASS",
+            "submitted_at": "2026-12-05T10:00:00Z",
+        }
+        calls = []
+        database = SimpleNamespace(
+            save_probe_result=lambda *args: True,
+            update_probe_job=lambda *args: None,
+        )
+        queue = ProbeGitHubQueue(
+            database=database,
+            repository="gmvpn/gmvpn-backend",
+            token="test-token",
+        )
+
+        def fake_request(method, path, **kwargs):
+            calls.append((method, path, kwargs))
+            if method == "GET" and path == "/labels":
+                return [
+                    {"name": QUEUE_LABEL}, {"name": CLAIMED_LABEL},
+                    {"name": COMPLETED_LABEL}, {"name": JOB_LABEL},
+                ]
+            if method == "GET" and path == "/issues":
+                if kwargs.get("params", {}).get("labels") == CLAIMED_LABEL:
+                    return [{"number": 55, "body": issue_body}]
+                return []
+            if method == "GET" and path == "/issues/55/comments":
+                return [{"body": RESULT_MARKER + json.dumps(result)}]
+            return None
+
+        with patch.object(queue, "_request", side_effect=fake_request):
+            self.assertEqual(queue.sync_claims_and_results(), 1)
+
+        self.assertTrue(any(
+            method == "PATCH" and path == "/issues/55" and
+            kwargs["json"]["state"] == "closed"
+            for method, path, kwargs in calls
+        ))
+
+
+if __name__ == "__main__":
+    unittest.main()

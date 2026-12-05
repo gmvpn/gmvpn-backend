@@ -40,6 +40,19 @@ For publishing to the separate public repository, configure the repository secre
 
 GitHub code search uses the built-in token. The workflow downloads only the pinned Xray Core 26.10.31 Linux build at runtime; no core binaries are stored in this repository.
 
+## Mobile Probe queue
+
+The scheduled backend creates mobile verification jobs as GitHub Issues in this private repository. Only Xray-PASS candidates are queued. Each job contains the config link and requires the Android Probe to run Health followed by Speed on verified IranCell mobile data.
+
+- Queue labels: `probe:queued`, `probe:claimed`, `probe:completed`, and `probe:job`.
+- Probe claims one issue at a time and posts a structured result comment.
+- Claims have a 15-minute lease; expired claims return to the queue on the next backend run.
+- Backend imports completed results into separate `probe_jobs` and `probe_results` SQLite tables. Mobile DPI results do not overwrite the GitHub Xray test result.
+- The Probe credential must be a fine-grained token restricted to this private repository with **Issues: Read and write** only. Do not put the built-in Actions token or a full repository token in the APK.
+- The Probe app encrypts its replaceable credential with Android Keystore. Configure the token once on the phone; rotate/revoke it from GitHub if needed.
+
+The scheduled workflow grants its own `GITHUB_TOKEN` the `issues: write` permission to create and reconcile queue issues. The Probe queue is enabled only when both `GITHUB_REPOSITORY` and `GITHUB_TOKEN` are present. `PROBE_QUEUE_LIMIT` defaults to 10 jobs per backend run.
+
 ## SQLite
 
 The database path is supplied as `SQLITE_PATH`. Scheduled runs use `../state/backend.sqlite3`, which is committed only to `backend-data`. Do not commit the database, WAL files, session strings, or credentials to `main`.

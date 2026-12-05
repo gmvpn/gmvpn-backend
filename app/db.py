@@ -169,6 +169,46 @@ class Database:
                 ]:
                     self._add_column(cur, "config_checks", name, declaration)
                 cur.execute("""
+                    CREATE TABLE IF NOT EXISTS probe_jobs (
+                        job_id TEXT PRIMARY KEY,
+                        link_hash TEXT NOT NULL REFERENCES raw_configs(link_hash) ON DELETE CASCADE,
+                        issue_number INTEGER UNIQUE,
+                        status TEXT NOT NULL DEFAULT 'queued',
+                        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                        probe_id TEXT,
+                        result_json TEXT
+                    )
+                """)
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_probe_jobs_status
+                    ON probe_jobs(status, created_at)
+                """)
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS probe_results (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        job_id TEXT NOT NULL UNIQUE,
+                        link_hash TEXT NOT NULL REFERENCES raw_configs(link_hash) ON DELETE CASCADE,
+                        probe_id TEXT NOT NULL,
+                        overall_status TEXT NOT NULL,
+                        health_status TEXT,
+                        speed_status TEXT,
+                        speed_kbps REAL,
+                        direct_speed_kbps REAL,
+                        health_ttfb_ms INTEGER,
+                        speed_ttfb_ms INTEGER,
+                        duration_ms INTEGER,
+                        failure_reason TEXT,
+                        network_json TEXT,
+                        submitted_at TEXT NOT NULL,
+                        received_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                    )
+                """)
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_probe_results_link_time
+                    ON probe_results(link_hash, received_at DESC)
+                """)
+                cur.execute("""
                     CREATE TABLE IF NOT EXISTS config_refresh_state (
                         id INTEGER PRIMARY KEY CHECK (id = 1),
                         cycle_started_at TEXT NOT NULL
@@ -460,6 +500,90 @@ class Database:
             """, (status,test_core,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,status,status,link_hash))
             conn.execute("DELETE FROM raw_configs WHERE link_hash=? AND fail_streak>=?",
                          (link_hash,self.settings.max_fail_streak))
+
+    def get_probe_candidates(self, limit: int = 10) -> List[dict]:
+        """Select Xray-PASS configs not yet sent to a mobile Probe."""
+        with self.connect() as conn:
+            rows = conn.execute("""
+                SELECT r.link, r.link_hash, r.protocol, r.download_speed_kbps
+                FROM raw_configs r
+                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM probe_jobs j
+                    WHERE j.link_hash=r.link_hash
+                      AND j.status IN ('queued','claimed','completed')
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM probe_results p
+                    WHERE p.link_hash=r.link_hash
+                  )
+                ORDER BY COALESCE(r.download_speed_kbps,0) DESC,
+                         r.last_seen DESC, r.id ASC
+                LIMIT ?
+            """, (max(0, min(int(limit), 50)),)).fetchall()
+            return [dict(row) for row in rows]
+
+    def save_probe_job(self, job_id: str, link_hash: str, issue_number: int):
+        with self.connect() as conn:
+            conn.execute("""
+                INSERT INTO probe_jobs(job_id,link_hash,issue_number,status)
+                VALUES(?,?,?,'queued')
+                ON CONFLICT(job_id) DO UPDATE SET
+                    issue_number=excluded.issue_number,
+                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+            """, (job_id, link_hash, int(issue_number)))
+
+    def update_probe_job(self, job_id: str, status: str, probe_id=None, result_json=None):
+        if status not in {"queued", "claimed", "completed", "expired", "error"}:
+            raise ValueError(f"Unsupported Probe job status: {status}")
+        with self.connect() as conn:
+            conn.execute("""
+                UPDATE probe_jobs SET status=?,probe_id=COALESCE(?,probe_id),
+                    result_json=COALESCE(?,result_json),
+                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                WHERE job_id=?
+            """, (status, probe_id, result_json, job_id))
+
+    def save_probe_result(self, job_id: str, link_hash: str, result: dict) -> bool:
+        required = ("probe_id", "status", "submitted_at")
+        if any(not result.get(key) for key in required):
+            raise ValueError("Probe result is missing required identity/status/timestamp fields")
+        with self.connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM probe_results WHERE job_id=?", (job_id,)
+            ).fetchone()
+            if exists:
+                return False
+            conn.execute("""
+                INSERT INTO probe_results(
+                    job_id,link_hash,probe_id,overall_status,health_status,speed_status,
+                    speed_kbps,direct_speed_kbps,health_ttfb_ms,speed_ttfb_ms,
+                    duration_ms,failure_reason,network_json,submitted_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """, (
+                job_id, link_hash, result["probe_id"], result["status"],
+                result.get("health_status"), result.get("speed_status"),
+                result.get("speed_kbps"), result.get("direct_speed_kbps"),
+                result.get("health_ttfb_ms"), result.get("speed_ttfb_ms"),
+                result.get("duration_ms"), result.get("failure_reason"),
+                __import__("json").dumps(result.get("network", {}), ensure_ascii=False),
+                result["submitted_at"],
+            ))
+            conn.execute("""
+                UPDATE probe_jobs SET status='completed',probe_id=?,result_json=?,
+                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                WHERE job_id=?
+            """, (
+                result["probe_id"],
+                __import__("json").dumps(result, ensure_ascii=False),
+                job_id,
+            ))
+            return True
+
+    def get_probe_result_count(self) -> int:
+        with self.connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS n FROM probe_results").fetchone()
+            return int(row["n"])
 
     def get_publish_candidates(self, limit: int = 50) -> List[str]:
         with self.connect() as conn:

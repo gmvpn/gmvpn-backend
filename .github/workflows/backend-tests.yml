@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/unified-xray-26.10.31
+      - feature/probe-github-job-queue
   pull_request:
     branches:
       - main
