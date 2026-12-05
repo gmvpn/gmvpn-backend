@@ -559,34 +559,60 @@ class Database:
             # not overwrite a definitive PASS/FAIL, its metrics, or either streak.
 
     def get_probe_candidates(self, limit: int = 10) -> List[dict]:
-        """Select Xray-PASS configs not yet sent to a mobile Probe."""
+        """Select configs whose latest Backend attempt is PASS and which need a fresh mobile result."""
         with self.connect() as conn:
             rows = conn.execute("""
-                SELECT r.link, r.link_hash, r.protocol, r.download_speed_kbps
+                WITH latest_check AS (
+                    SELECT link_hash,status,checked_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                           ) AS rn
+                    FROM config_checks
+                ),
+                latest_probe AS (
+                    SELECT link_hash,submitted_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY link_hash ORDER BY submitted_at DESC,received_at DESC,id DESC
+                           ) AS rn
+                    FROM probe_results
+                )
+                SELECT r.link,r.link_hash,r.protocol,r.download_speed_kbps
                 FROM raw_configs r
+                JOIN latest_check c ON c.link_hash=r.link_hash AND c.rn=1 AND c.status='pass'
+                LEFT JOIN latest_probe p ON p.link_hash=r.link_hash AND p.rn=1
                 WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
+                  AND (p.link_hash IS NULL OR p.submitted_at < c.checked_at)
                   AND NOT EXISTS (
                     SELECT 1 FROM probe_jobs j
-                    WHERE j.link_hash=r.link_hash
-                      AND j.status IN ('queued','claimed','completed')
-                  )
-                  AND NOT EXISTS (
-                    SELECT 1 FROM probe_results p
-                    WHERE p.link_hash=r.link_hash
+                    WHERE j.link_hash=r.link_hash AND j.status IN ('queued','claimed')
                   )
                 ORDER BY COALESCE(r.download_speed_kbps,0) DESC,
-                         r.last_seen DESC, r.id ASC
+                         r.last_seen DESC,r.id ASC
                 LIMIT ?
-            """, (max(0, min(int(limit), 50)),)).fetchall()
+            """, (max(0,min(int(limit),50)),)).fetchall()
             return [dict(row) for row in rows]
 
     def save_probe_job(self, job_id: str, link_hash: str, issue_number: int):
+        if not job_id or not link_hash or int(issue_number) <= 0:
+            raise ValueError("Probe job identity is invalid")
         with self.connect() as conn:
+            config = conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+            if not config:
+                raise ValueError("Probe job references an unknown config hash")
+            existing = conn.execute(
+                "SELECT link_hash,issue_number FROM probe_jobs WHERE job_id=?", (job_id,)
+            ).fetchone()
+            if existing and (
+                existing["link_hash"] != link_hash or
+                int(existing["issue_number"] or 0) != int(issue_number)
+            ):
+                raise ValueError("Probe job identity conflicts with the persisted job")
             conn.execute("""
                 INSERT INTO probe_jobs(job_id,link_hash,issue_number,status)
                 VALUES(?,?,?,'queued')
                 ON CONFLICT(job_id) DO UPDATE SET
-                    issue_number=excluded.issue_number,
                     updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
             """, (job_id, link_hash, int(issue_number)))
 
@@ -602,69 +628,98 @@ class Database:
             """, (status, probe_id, result_json, job_id))
 
     def save_probe_result(self, job_id: str, link_hash: str, result: dict) -> bool:
-        required = ("probe_id", "status", "health_status", "speed_status", "submitted_at")
-        if any(not result.get(key) for key in required):
+        required = ("job_id","link_hash","probe_id","status","health_status","speed_status","submitted_at")
+        if not isinstance(result,dict) or any(result.get(key) in (None,"") for key in required):
             raise ValueError("Probe result is missing required identity/status/timestamp fields")
+        if result["job_id"] != job_id or result["link_hash"] != link_hash:
+            raise ValueError("Probe result identity does not match its queued job")
+        if result.get("schema_version") != 1:
+            raise ValueError("Unsupported Probe result schema_version")
 
         overall = str(result["status"]).upper()
         health = str(result["health_status"]).upper()
         speed = str(result["speed_status"]).upper()
-        if overall not in {"PASS", "FAIL", "INCONCLUSIVE"}:
-            raise ValueError(f"Unsupported overall Probe verdict: {overall}")
-        if health not in {"PASS", "FAIL", "INCONCLUSIVE"}:
-            raise ValueError(f"Unsupported Health verdict: {health}")
-        if speed not in {"PASS", "FAIL", "INCONCLUSIVE", "SKIPPED"}:
-            raise ValueError(f"Unsupported Speed verdict: {speed}")
+        allowed = {"PASS","FAIL","INCONCLUSIVE"}
+        if overall not in allowed or health not in allowed:
+            raise ValueError("Unsupported overall or Health Probe verdict")
+        if speed not in allowed | {"SKIPPED"}:
+            raise ValueError("Unsupported Speed Probe verdict")
+        if overall != health:
+            raise ValueError("Overall Probe verdict must preserve the Health verdict")
+        if (health == "PASS" and speed == "SKIPPED") or (health != "PASS" and speed != "SKIPPED"):
+            raise ValueError("Speed must run only after Health PASS")
 
-        expected_overall = health
-        if overall != expected_overall:
-            raise ValueError(
-                "Overall Probe verdict must preserve the Health verdict; "
-                "a Speed failure/timeout must not erase a confirmed Health PASS"
-            )
-        if health == "PASS" and speed == "SKIPPED":
-            raise ValueError("Speed must be PASS/FAIL/INCONCLUSIVE after Health PASS")
-        if health != "PASS" and speed != "SKIPPED":
-            raise ValueError("Speed must be SKIPPED when Health did not PASS")
-
-        for key in ("speed_kbps", "direct_speed_kbps"):
-            value = result.get(key)
+        for key in ("speed_kbps","direct_speed_kbps"):
+            value=result.get(key)
             if value is not None and (
-                isinstance(value, bool) or not isinstance(value, (int, float))
-                or value < 0
+                isinstance(value,bool) or not isinstance(value,(int,float))
+                or not math.isfinite(float(value)) or value < 0
             ):
-                raise ValueError(f"Probe result field {key} must be a non-negative number or null")
+                raise ValueError(f"Probe result field {key} must be a finite non-negative number or null")
+        for key in ("health_ttfb_ms","speed_ttfb_ms","duration_ms"):
+            value=result.get(key)
+            if value is not None and (
+                isinstance(value,bool) or not isinstance(value,int) or value < 0
+            ):
+                raise ValueError(f"Probe result field {key} must be a non-negative integer or null")
+
+        network=result.get("network")
+        if not isinstance(network,dict) or (
+            network.get("transport") != "CELLULAR" or
+            str(network.get("plmn")) != "43235" or
+            network.get("process_bound") is not True
+        ):
+            raise ValueError("Probe result lacks verified process-bound IranCell cellular evidence")
+
+        try:
+            submitted=datetime.fromisoformat(str(result["submitted_at"]).replace("Z","+00:00"))
+            if submitted.tzinfo is None:
+                submitted=submitted.replace(tzinfo=timezone.utc)
+            submitted=submitted.astimezone(timezone.utc)
+        except (TypeError,ValueError):
+            raise ValueError("Probe submitted_at must be a valid ISO-8601 timestamp")
+        now=datetime.now(timezone.utc)
+        if submitted > now + timedelta(minutes=5):
+            raise ValueError("Probe result timestamp is too far in the future")
 
         with self.connect() as conn:
-            exists = conn.execute(
+            exists=conn.execute(
                 "SELECT 1 FROM probe_results WHERE job_id=?", (job_id,)
             ).fetchone()
             if exists:
                 return False
+            job=conn.execute(
+                "SELECT link_hash,status,probe_id,created_at FROM probe_jobs WHERE job_id=?",
+                (job_id,)
+            ).fetchone()
+            if not job or job["link_hash"] != link_hash:
+                raise ValueError("Probe result does not belong to a persisted job")
+            if job["status"] != "claimed" or job["probe_id"] != result["probe_id"]:
+                raise ValueError("Probe result was not submitted by the device holding the job claim")
+            created=datetime.fromisoformat(job["created_at"].replace("Z","+00:00"))
+            if created.tzinfo is None:
+                created=created.replace(tzinfo=timezone.utc)
+            if submitted < created.astimezone(timezone.utc):
+                raise ValueError("Probe result predates its queued job")
             conn.execute("""
                 INSERT INTO probe_results(
                     job_id,link_hash,probe_id,overall_status,health_status,speed_status,
                     speed_kbps,direct_speed_kbps,health_ttfb_ms,speed_ttfb_ms,
                     duration_ms,failure_reason,network_json,submitted_at
                 ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """, (
-                job_id, link_hash, result["probe_id"], result["status"],
-                result.get("health_status"), result.get("speed_status"),
-                result.get("speed_kbps"), result.get("direct_speed_kbps"),
-                result.get("health_ttfb_ms"), result.get("speed_ttfb_ms"),
-                result.get("duration_ms"), result.get("failure_reason"),
-                __import__("json").dumps(result.get("network", {}), ensure_ascii=False),
-                result["submitted_at"],
+            """,(
+                job_id,link_hash,result["probe_id"],overall,health,speed,
+                result.get("speed_kbps"),result.get("direct_speed_kbps"),
+                result.get("health_ttfb_ms"),result.get("speed_ttfb_ms"),
+                result.get("duration_ms"),result.get("failure_reason"),
+                __import__("json").dumps(network,ensure_ascii=False),
+                submitted.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
             ))
             conn.execute("""
                 UPDATE probe_jobs SET status='completed',probe_id=?,result_json=?,
                     updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
                 WHERE job_id=?
-            """, (
-                result["probe_id"],
-                __import__("json").dumps(result, ensure_ascii=False),
-                job_id,
-            ))
+            """,(result["probe_id"],__import__("json").dumps(result,ensure_ascii=False),job_id))
             return True
 
     def get_probe_result_count(self) -> int:
@@ -733,24 +788,45 @@ class Database:
 
 
     def get_ranked_subscription_configs(self, limit: int = 500) -> List[str]:
-        """Return the complete currently healthy pool, ranked by measured quality."""
+        """Return only fresh Xray PASS configs independently confirmed by the mobile Probe."""
         with self.connect() as conn:
-            rows = conn.execute("""
+            rows=conn.execute("""
+                WITH latest_check AS (
+                    SELECT link_hash,status,checked_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                           ) AS rn
+                    FROM config_checks
+                ),
+                latest_probe AS (
+                    SELECT link_hash,job_id,probe_id,overall_status,health_status,
+                           submitted_at,network_json,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY link_hash ORDER BY submitted_at DESC,received_at DESC,id DESC
+                           ) AS rn
+                    FROM probe_results
+                )
                 SELECT r.link
                 FROM raw_configs r
+                JOIN latest_check c
+                  ON c.link_hash=r.link_hash AND c.rn=1 AND c.status='pass'
+                JOIN latest_probe p
+                  ON p.link_hash=r.link_hash AND p.rn=1
+                JOIN probe_jobs j
+                  ON j.job_id=p.job_id AND j.link_hash=r.link_hash
+                 AND j.status='completed' AND j.probe_id=p.probe_id
                 WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
-                  AND EXISTS(
-                    SELECT 1 FROM config_checks c
-                    WHERE c.link_hash=r.link_hash AND c.status='pass'
-                  )
-                ORDER BY
-                    COALESCE(r.download_speed_kbps,0) DESC,
-                    COALESCE(r.probe_latency_ms,999999) ASC,
-                    r.pass_streak DESC,
-                    r.last_seen DESC,
-                    r.id ASC
+                  AND p.overall_status='PASS' AND p.health_status='PASS'
+                  AND p.submitted_at>=c.checked_at
+                  AND p.submitted_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
+                  AND json_extract(p.network_json,'$.transport')='CELLULAR'
+                  AND json_extract(p.network_json,'$.plmn')='43235'
+                  AND json_extract(p.network_json,'$.process_bound')=1
+                ORDER BY COALESCE(r.download_speed_kbps,0) DESC,
+                         COALESCE(r.probe_latency_ms,999999) ASC,
+                         r.pass_streak DESC,r.last_seen DESC,r.id ASC
                 LIMIT ?
-            """, (max(0, int(limit)),)).fetchall()
+            """,(max(0,int(limit)),)).fetchall()
             return [row["link"] for row in rows]
 
     def get_scheduler_state(self) -> dict:
