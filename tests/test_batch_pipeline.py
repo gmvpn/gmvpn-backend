@@ -107,40 +107,38 @@ class BatchPipelineTests(unittest.TestCase):
         self.assertTrue(all(status == "pass" for _, status in database.marked))
 
     def test_database_cycle_queue_keeps_one_hour_retest_floor(self):
-        marker = object()
-        captured = {}
+        import tempfile
+        from datetime import datetime, timedelta, timezone
+        from pathlib import Path
 
-        class Cursor:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def execute(self, query, params=None):
-                captured["query"] = query
-                captured["params"] = params
-
-            def fetchall(self):
-                return []
-
-        class Connection:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def cursor(self):
-                return Cursor()
-
-        database = Database.__new__(Database)
-        database.connect = lambda: Connection()
-        database.fetch_pending_configs(limit=100, cycle_started_at=marker)
-
-        self.assertIn("l.checked_at <= NOW() - INTERVAL '1 hour'", captured["query"])
-        self.assertNotIn("l.checked_at < %s", captured["query"])
-        self.assertEqual(captured["params"], (100,))
+        with tempfile.TemporaryDirectory() as directory:
+            settings = SimpleNamespace(
+                sqlite_path=str(Path(directory) / "queue.sqlite3"),
+                max_fail_streak=3,
+            )
+            database = Database(settings)
+            database.init_schema()
+            link_hash = database.insert_or_update_config(
+                "fixture://queue", "fixture", "fixture-source", 1, None
+            )
+            database.mark_config_result(link_hash, "pass")
+            with database.connect() as conn:
+                conn.execute(
+                    "UPDATE config_checks SET checked_at=? WHERE link_hash=?",
+                    ((datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat(), link_hash),
+                )
+            self.assertEqual(
+                database.fetch_pending_configs(limit=100, cycle_started_at="cycle-marker"),
+                [],
+            )
+            with database.connect() as conn:
+                conn.execute(
+                    "UPDATE config_checks SET checked_at=? WHERE link_hash=?",
+                    ((datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(), link_hash),
+                )
+            pending = database.fetch_pending_configs(limit=100, cycle_started_at="cycle-marker")
+            self.assertEqual(len(pending), 1)
+            self.assertEqual(pending[0]["link_hash"], link_hash)
 
     def test_cycle_refresh_passes_marker_to_queue(self):
         database = FakeQueueDatabase()
