@@ -122,10 +122,12 @@ async def run_operation(settings: Settings, database: Database):
 
     # Preserve the previous behavior for runs that had no test batch (for example,
     # when direct internet is unavailable or there was nothing pending to test).
-    if not publish_attempted:
+    if not publish_attempted and tester.internet_monitor.confirm_online():
         published_sha = publisher.publish(
             limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500"))
         )
+    elif not publish_attempted:
+        print("⏸️ Subscription publish skipped because direct internet is unavailable")
 
     return total_tested, published_sha
 
