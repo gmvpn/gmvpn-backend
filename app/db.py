@@ -245,7 +245,8 @@ class Database:
                     for check in checks:
                         if check["status"] == "pass":
                             break
-                        fail_streak += 1
+                        if check["status"] == "fail":
+                            fail_streak += 1
                     cur.execute(
                         "UPDATE raw_configs SET last_status=?,fail_streak=?,pass_streak=0,is_active=1 WHERE link_hash=?",
                         (latest_status, fail_streak, link_hash),
@@ -494,12 +495,26 @@ class Database:
             conn.execute("""
                 UPDATE raw_configs SET last_status=?,last_test_core=?,latency_ms=?,probe_latency_ms=?,
                     download_speed_kbps=?,test_duration_ms=?,
-                    pass_streak=CASE WHEN ?='pass' THEN pass_streak+1 ELSE 0 END,
-                    fail_streak=CASE WHEN ?='pass' THEN 0 ELSE fail_streak+1 END
+                    pass_streak=CASE
+                        WHEN ?='pass' THEN pass_streak+1
+                        WHEN ?='fail' THEN 0
+                        ELSE pass_streak
+                    END,
+                    fail_streak=CASE
+                        WHEN ?='pass' THEN 0
+                        WHEN ?='fail' THEN fail_streak+1
+                        ELSE fail_streak
+                    END
                 WHERE link_hash=?
-            """, (status,test_core,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,status,status,link_hash))
-            conn.execute("DELETE FROM raw_configs WHERE link_hash=? AND fail_streak>=?",
-                         (link_hash,self.settings.max_fail_streak))
+            """, (
+                status,test_core,latency_ms,probe_latency_ms,download_speed_kbps,
+                test_duration_ms,status,status,status,status,link_hash
+            ))
+            if status == "fail":
+                conn.execute(
+                    "DELETE FROM raw_configs WHERE link_hash=? AND fail_streak>=?",
+                    (link_hash,self.settings.max_fail_streak)
+                )
 
     def get_probe_candidates(self, limit: int = 10) -> List[dict]:
         """Select Xray-PASS configs not yet sent to a mobile Probe."""
@@ -545,9 +560,39 @@ class Database:
             """, (status, probe_id, result_json, job_id))
 
     def save_probe_result(self, job_id: str, link_hash: str, result: dict) -> bool:
-        required = ("probe_id", "status", "submitted_at")
+        required = ("probe_id", "status", "health_status", "speed_status", "submitted_at")
         if any(not result.get(key) for key in required):
             raise ValueError("Probe result is missing required identity/status/timestamp fields")
+
+        overall = str(result["status"]).upper()
+        health = str(result["health_status"]).upper()
+        speed = str(result["speed_status"]).upper()
+        if overall not in {"PASS", "FAIL", "INCONCLUSIVE"}:
+            raise ValueError(f"Unsupported overall Probe verdict: {overall}")
+        if health not in {"PASS", "FAIL", "INCONCLUSIVE"}:
+            raise ValueError(f"Unsupported Health verdict: {health}")
+        if speed not in {"PASS", "FAIL", "INCONCLUSIVE", "SKIPPED"}:
+            raise ValueError(f"Unsupported Speed verdict: {speed}")
+
+        expected_overall = health
+        if overall != expected_overall:
+            raise ValueError(
+                "Overall Probe verdict must preserve the Health verdict; "
+                "a Speed failure/timeout must not erase a confirmed Health PASS"
+            )
+        if health == "PASS" and speed == "SKIPPED":
+            raise ValueError("Speed must be PASS/FAIL/INCONCLUSIVE after Health PASS")
+        if health != "PASS" and speed != "SKIPPED":
+            raise ValueError("Speed must be SKIPPED when Health did not PASS")
+
+        for key in ("speed_kbps", "direct_speed_kbps"):
+            value = result.get(key)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or value < 0
+            ):
+                raise ValueError(f"Probe result field {key} must be a non-negative number or null")
+
         with self.connect() as conn:
             exists = conn.execute(
                 "SELECT 1 FROM probe_results WHERE job_id=?", (job_id,)
