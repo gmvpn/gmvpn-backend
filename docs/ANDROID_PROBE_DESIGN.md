@@ -94,7 +94,7 @@ This is a fail-closed requirement.
 
 1. Request cellular network availability with `ConnectivityManager` and a `NetworkRequest` requiring `TRANSPORT_CELLULAR`.
 2. Verify the selected Network is still available immediately before each job.
-3. Bind the Probe process to that Network with `ConnectivityManager.bindProcessToNetwork(network)` before creating any sockets or starting libbox.
+3. Bind the Probe process to that Network with `ConnectivityManager.bindProcessToNetwork(network)` before creating any sockets or starting libXray.
 4. Keep all Probe networking in the same dedicated app process: GitHub API, direct-connectivity monitor, DoH, native core sockets, and test HTTP clients.
 5. Do not create a `VpnService` for the Probe. It must not replace or compete with the user's personal VPN.
 6. Never silently fall back to Wi-Fi, the default network, or the personal VPN. If cellular binding fails, the cellular Network disappears, or route verification fails, stop the job and report `INCONCLUSIVE`.
