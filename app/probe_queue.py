@@ -234,8 +234,12 @@ class ProbeGitHubQueue:
             comments=self._request(
                 "GET",f"/issues/{issue_number}/comments",params={"per_page":100}
             )
-            if self._sync_issue_result(issue,payload,comments):
-                synced+=1
+            result=self._result_from_comments(comments,payload)
+            if result:
+                if self._sync_issue_result(issue,payload,comments):
+                    synced+=1
+                # Valid results close the issue; invalid reports are marked
+                # error and closed. Never restore either one to claimed below.
                 continue
 
             claim=self._active_claim(comments)
