@@ -1,1052 +1,490 @@
 import hashlib
-
 import math
-
+import sqlite3
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
-
-
-
-import psycopg2
-
-
-
 
 from app.config import Settings
 from app.deduplicator import calculate_dedup_hash
 
 
+def _db_timestamp(value=None) -> str:
+    if value is None:
+        value = datetime.now(timezone.utc)
+    if isinstance(value, date) and not isinstance(value, datetime):
+        value = datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        value = value.astimezone(timezone.utc)
+        return value.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    raw = str(value).strip()
+    if not raw:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    except ValueError:
+        return raw
 
+
+class _Cursor:
+    def __init__(self, cursor):
+        self._cursor = cursor
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._cursor.close()
+        return False
+
+    def __getattr__(self, name):
+        return getattr(self._cursor, name)
+
+
+class _ClosingConnection(sqlite3.Connection):
+    def cursor(self, *args, **kwargs):
+        return _Cursor(super().cursor(*args, **kwargs))
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            self.close()
 
 
 class Database:
+    """SQLite persistence layer. Each operation owns its connection.
+
+    WAL permits readers while a writer is active. SQLite still has one writer,
+    so write transactions use BEGIN IMMEDIATE (via isolation_level) and wait
+    up to busy_timeout instead of racing or sharing connections across threads.
+    """
 
     def __init__(self, settings: Settings):
-
         self.settings = settings
-
-
+        configured = getattr(settings, "sqlite_path", None) if settings else None
+        self.db_path = str(configured or "data/backend.sqlite3")
+        if self.db_path != ":memory:":
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
 
     def connect(self):
-
-        return psycopg2.connect(**self.settings.postgres_dsn)
-
-
-
-    def init_schema(self):
-
-        with self.connect() as conn:
-
-            with conn.cursor() as cur:
-
-                cur.execute(
-
-                    """
-
-                    CREATE TABLE IF NOT EXISTS channel_state (
-
-                        channel TEXT PRIMARY KEY,
-
-                        last_msg_id BIGINT NOT NULL DEFAULT 0,
-
-                        last_msg_date TIMESTAMPTZ,
-
-                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-
-                    );
-
-                    """
-
-                )
-
-                cur.execute(
-
-                    """
-
-                    CREATE TABLE IF NOT EXISTS raw_configs (
-
-                        id BIGSERIAL PRIMARY KEY,
-
-                        link TEXT NOT NULL,
-
-                        link_hash TEXT NOT NULL UNIQUE,
-                        dedup_hash TEXT,
-
-                        protocol TEXT NOT NULL,
-
-                        channel TEXT NOT NULL,
-
-                        message_id BIGINT,
-
-                        message_date TIMESTAMPTZ,
-
-                        first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-
-                        last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-
-                        last_status TEXT NOT NULL DEFAULT 'unknown',
-
-                        pass_streak INT NOT NULL DEFAULT 0,
-
-                        fail_streak INT NOT NULL DEFAULT 0,
-
-                        latency_ms INT,
-
-                        probe_latency_ms INT,
-
-                        download_speed_kbps DOUBLE PRECISION,
-
-                        test_duration_ms INT,
-
-                        is_active BOOLEAN NOT NULL DEFAULT TRUE,
-
-                        published_count INT NOT NULL DEFAULT 0,
-
-                        last_published_at TIMESTAMPTZ,
-
-                        UNIQUE (link)
-
-                    );
-
-                    """
-
-                )
-
-                cur.execute(
-
-                    """
-
-                    ALTER TABLE channel_state
-
-                    ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
-
-                    """
-
-                )
-
-                cur.execute(
-
-                    """
-
-                    ALTER TABLE raw_configs
-
-                    ADD COLUMN IF NOT EXISTS first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW();
-
-                    """
-
-                )
-
-                cur.execute(
-
-                    """
-
-                    ALTER TABLE raw_configs
-
-                    ADD COLUMN IF NOT EXISTS last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW();
-
-                    """
-
-                )
-
-                cur.execute(
-
-                    """
-
-                    ALTER TABLE raw_configs
-
-                    ADD COLUMN IF NOT EXISTS last_status TEXT NOT NULL DEFAULT 'unknown';
-
-                    """
-
-                )
-
-                cur.execute(
-
-                    """
-
-                    ALTER TABLE raw_configs
-
-                    ADD COLUMN IF NOT EXISTS pass_streak INT NOT NULL DEFAULT 0;
-
-                    """
-
-                )
-
-                cur.execute(
-
-                    """
-
-                    ALTER TABLE raw_configs
-
-                    ADD COLUMN IF NOT EXISTS fail_streak INT NOT NULL DEFAULT 0;
-
-                    """
-
-                )
-
-                cur.execute(
-
-                    """
-
-                    ALTER TABLE raw_configs
-
-                    ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
-
-                    """
-
-                )
-
-                cur.execute(
-
-                    """
-
-                    ALTER TABLE raw_configs
-
-                    ADD COLUMN IF NOT EXISTS published_count INT NOT NULL DEFAULT 0;
-
-                    """
-
-                )
-
-                cur.execute(
-
-                    "ALTER TABLE raw_configs ADD COLUMN IF NOT EXISTS latency_ms INT;"
-
-                )
-
-                cur.execute(
-
-                    "ALTER TABLE raw_configs ADD COLUMN IF NOT EXISTS probe_latency_ms INT;"
-
-                )
-
-                cur.execute(
-
-                    "ALTER TABLE raw_configs ADD COLUMN IF NOT EXISTS download_speed_kbps DOUBLE PRECISION;"
-
-                )
-
-                cur.execute(
-
-                    "ALTER TABLE raw_configs ADD COLUMN IF NOT EXISTS test_duration_ms INT;"
-
-                )
-
-                cur.execute(
-
-                    "ALTER TABLE raw_configs ADD COLUMN IF NOT EXISTS last_published_at TIMESTAMPTZ;"
-
-                )
-
-                cur.execute(
-
-                    "DELETE FROM raw_configs WHERE last_status = 'blocked' AND fail_streak >= %s",
-
-                    (self.settings.max_fail_streak,),
-
-                )
-
-                cur.execute("UPDATE raw_configs SET is_active = TRUE;")
-
-                cur.execute(
-
-                    """
-
-                    CREATE TABLE IF NOT EXISTS config_checks (
-
-                        id BIGSERIAL PRIMARY KEY,
-
-                        link_hash TEXT NOT NULL REFERENCES raw_configs(link_hash) ON DELETE CASCADE,
-
-                        status TEXT NOT NULL,
-
-                        latency_ms INT,
-
-                        probe_latency_ms INT,
-
-                        download_speed_kbps DOUBLE PRECISION,
-
-                        test_duration_ms INT,
-
-                        details TEXT,
-
-                        checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-
-                    );
-
-                    """
-
-                )
-
-                # Preserve result labels; the streak counts every non-PASS outcome.
-
-                cur.execute("ALTER TABLE config_checks ADD COLUMN IF NOT EXISTS probe_latency_ms INT;")
-
-                cur.execute("ALTER TABLE config_checks ADD COLUMN IF NOT EXISTS download_speed_kbps DOUBLE PRECISION;")
-
-                cur.execute("ALTER TABLE config_checks ADD COLUMN IF NOT EXISTS test_duration_ms INT;")
-
-                cur.execute(
-
-                    """
-
-                    WITH latest_pass AS (
-                        SELECT DISTINCT ON (link_hash) link_hash, checked_at, id
-                        FROM config_checks
-                        WHERE status = 'pass'
-                        ORDER BY link_hash, checked_at DESC, id DESC
-                    ), non_pass_streaks AS (
-                        SELECT r.link_hash, COUNT(c.id)::INT AS fail_streak
-                        FROM raw_configs r
-                        LEFT JOIN latest_pass p ON p.link_hash = r.link_hash
-                        LEFT JOIN config_checks c
-                            ON c.link_hash = r.link_hash
-                           AND c.status <> 'pass'
-                           AND (c.checked_at, c.id) > COALESCE((p.checked_at, p.id), ('-infinity'::timestamptz, 0))
-                        GROUP BY r.link_hash
-                    ), latest_check AS (
-                        SELECT DISTINCT ON (link_hash) link_hash, status
-                        FROM config_checks
-                        ORDER BY link_hash, checked_at DESC, id DESC
-                    )
-                    UPDATE raw_configs r
-                    SET last_status = COALESCE(l.status, 'unknown'),
-                        fail_streak = s.fail_streak,
-                        pass_streak = 0,
-                        is_active = true
-                    FROM non_pass_streaks s
-                    LEFT JOIN latest_check l ON l.link_hash = s.link_hash
-                    WHERE r.link_hash = s.link_hash
-                    """
-                )
-                cur.execute(
-
-                    "DELETE FROM raw_configs WHERE fail_streak >= %s",
-
-                    (self.settings.max_fail_streak,),
-
-                )
-
-                cur.execute(
-
-                    "CREATE INDEX IF NOT EXISTS idx_raw_configs_active_status ON raw_configs(is_active, last_status, last_seen DESC);"
-
-                )
-
-                cur.execute(
-
-                    "CREATE INDEX IF NOT EXISTS idx_raw_configs_fail_streak ON raw_configs(fail_streak, is_active);"
-
-                )
-
-
-
-    def ensure_dedup_schema(self):
-        """
-        Add the semantic-dedup column without running init_schema().
-
-        This migration is intentionally isolated because init_schema() also
-        contains pre-existing cleanup DELETE statements.
-        """
-        with self.connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "ALTER TABLE raw_configs ADD COLUMN IF NOT EXISTS dedup_hash TEXT;"
-                )
-
-    def load_channel_state(self, channel: str) -> int:
-
-        with self.connect() as conn:
-
-            with conn.cursor() as cur:
-
-                cur.execute(
-
-                    "SELECT last_msg_id FROM channel_state WHERE channel=%s",
-
-                    (channel,),
-
-                )
-
-                row = cur.fetchone()
-
-                return row[0] if row else 0
-
-
-
-    def save_channel_state(self, channel: str, msg_id: int, msg_date):
-
-        with self.connect() as conn:
-
-            with conn.cursor() as cur:
-
-                cur.execute(
-
-                    """
-
-                    INSERT INTO channel_state (channel, last_msg_id, last_msg_date, updated_at)
-
-                    VALUES (%s, %s, %s, NOW())
-
-                    ON CONFLICT (channel) DO UPDATE SET
-
-                        last_msg_id = EXCLUDED.last_msg_id,
-
-                        last_msg_date = EXCLUDED.last_msg_date,
-
-                        updated_at = NOW()
-
-                    """,
-
-                    (channel, msg_id, msg_date),
-
-                )
-
-
+        conn = sqlite3.connect(
+            self.db_path,
+            timeout=60,
+            isolation_level="IMMEDIATE",
+            factory=_ClosingConnection,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=60000")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        return conn
 
     @staticmethod
+    def _columns(cur, table: str):
+        return {row["name"] for row in cur.execute(f"PRAGMA table_info({table})").fetchall()}
 
-    def hash_link(link: str) -> str:
+    def _add_column(self, cur, table: str, name: str, declaration: str):
+        if name not in self._columns(cur, table):
+            cur.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
 
-        return hashlib.md5(link.encode("utf-8", "ignore")).hexdigest()
+    def init_schema(self):
+        with self.connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            with conn.cursor() as cur:
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS channel_state (
+                        channel TEXT PRIMARY KEY,
+                        last_msg_id INTEGER NOT NULL DEFAULT 0,
+                        last_msg_date TEXT,
+                        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                    )
+                """)
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS raw_configs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        link TEXT NOT NULL UNIQUE,
+                        link_hash TEXT NOT NULL UNIQUE,
+                        dedup_hash TEXT,
+                        protocol TEXT NOT NULL,
+                        channel TEXT NOT NULL,
+                        message_id INTEGER,
+                        message_date TEXT,
+                        first_seen TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                        last_seen TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                        last_status TEXT NOT NULL DEFAULT 'unknown',
+                        pass_streak INTEGER NOT NULL DEFAULT 0,
+                        fail_streak INTEGER NOT NULL DEFAULT 0,
+                        latency_ms INTEGER,
+                        probe_latency_ms INTEGER,
+                        download_speed_kbps REAL,
+                        test_duration_ms INTEGER,
+                        is_active INTEGER NOT NULL DEFAULT 1,
+                        published_count INTEGER NOT NULL DEFAULT 0,
+                        last_published_at TEXT
+                    )
+                """)
+                # Safe, additive migrations for databases created by earlier builds.
+                raw_columns = [
+                    ("dedup_hash", "TEXT"),
+                    ("first_seen", "TEXT"),
+                    ("last_seen", "TEXT"),
+                    ("last_status", "TEXT NOT NULL DEFAULT 'unknown'"),
+                    ("pass_streak", "INTEGER NOT NULL DEFAULT 0"),
+                    ("fail_streak", "INTEGER NOT NULL DEFAULT 0"),
+                    ("latency_ms", "INTEGER"),
+                    ("probe_latency_ms", "INTEGER"),
+                    ("download_speed_kbps", "REAL"),
+                    ("test_duration_ms", "INTEGER"),
+                    ("is_active", "INTEGER NOT NULL DEFAULT 1"),
+                    ("published_count", "INTEGER NOT NULL DEFAULT 0"),
+                    ("last_published_at", "TEXT"),
+                ]
+                for name, declaration in raw_columns:
+                    self._add_column(cur, "raw_configs", name, declaration)
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS config_checks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        link_hash TEXT NOT NULL REFERENCES raw_configs(link_hash) ON DELETE CASCADE,
+                        status TEXT NOT NULL,
+                        latency_ms INTEGER,
+                        probe_latency_ms INTEGER,
+                        download_speed_kbps REAL,
+                        test_duration_ms INTEGER,
+                        details TEXT,
+                        checked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                    )
+                """)
+                for name, declaration in [
+                    ("probe_latency_ms", "INTEGER"),
+                    ("download_speed_kbps", "REAL"),
+                    ("test_duration_ms", "INTEGER"),
+                ]:
+                    self._add_column(cur, "config_checks", name, declaration)
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS config_refresh_state (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        cycle_started_at TEXT NOT NULL
+                    )
+                """)
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS scheduler_state (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        last_run_started_at TEXT,
+                        last_test_finished_at TEXT,
+                        next_run_at TEXT,
+                        run_status TEXT NOT NULL DEFAULT 'idle'
+                    )
+                """)
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_raw_configs_active_status ON raw_configs(is_active, last_status, last_seen DESC)")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_raw_configs_fail_streak ON raw_configs(fail_streak, is_active)")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_checks_link_time ON config_checks(link_hash, checked_at DESC, id DESC)")
+                # Reconstruct the streak/status cache from immutable check history.
+                rows = cur.execute("SELECT link_hash FROM raw_configs").fetchall()
+                for item in rows:
+                    link_hash = item["link_hash"]
+                    checks = cur.execute(
+                        "SELECT status FROM config_checks WHERE link_hash=? ORDER BY checked_at DESC,id DESC",
+                        (link_hash,),
+                    ).fetchall()
+                    if not checks:
+                        cur.execute(
+                            "UPDATE raw_configs SET last_status='unknown',fail_streak=0,pass_streak=0,is_active=1 WHERE link_hash=?",
+                            (link_hash,),
+                        )
+                        continue
+                    latest_status = checks[0]["status"]
+                    fail_streak = 0
+                    for check in checks:
+                        if check["status"] == "pass":
+                            break
+                        fail_streak += 1
+                    cur.execute(
+                        "UPDATE raw_configs SET last_status=?,fail_streak=?,pass_streak=0,is_active=1 WHERE link_hash=?",
+                        (latest_status, fail_streak, link_hash),
+                    )
+                cur.execute("DELETE FROM raw_configs WHERE last_status='blocked' AND fail_streak>=?", (self.settings.max_fail_streak,))
+                cur.execute("DELETE FROM raw_configs WHERE fail_streak>=?", (self.settings.max_fail_streak,))
 
-
-
-    def _upsert_config_cursor(
-        self,
-        cur,
-        link: str,
-        protocol: str,
-        channel: str,
-        message_id: int,
-        message_date,
-    ):
-        """
-        Insert a new exact link, or refresh the metadata of an existing
-        exact/semantic configuration without replacing its canonical link.
-
-        A transaction-scoped advisory lock serializes semantic lookups across
-        collector workers, preventing concurrent semantic duplicates.
-        """
-        link_hash = self.hash_link(link)
-        dedup_hash = calculate_dedup_hash(link)
-
-        if dedup_hash is not None:
-            # One global lock is deliberately used for correctness-first
-            # deduplication while there is no UNIQUE constraint on dedup_hash.
-            cur.execute("SELECT pg_advisory_xact_lock(%s, %s)", (734221, 1))
-            cur.execute(
-                """
-                SELECT link_hash
-                FROM raw_configs
-                WHERE dedup_hash = %s
-                ORDER BY first_seen ASC, id ASC
-                LIMIT 1
-                FOR UPDATE
-                """,
-                (dedup_hash,),
-            )
-            semantic_match = cur.fetchone()
-
-            if semantic_match:
-                canonical_link_hash = semantic_match[0]
-                cur.execute(
-                    """
-                    UPDATE raw_configs
-                    SET protocol = %s,
-                        channel = %s,
-                        message_id = %s,
-                        message_date = %s,
-                        last_seen = NOW(),
-                        is_active = TRUE
-                    WHERE link_hash = %s
-                    """,
-                    (
-                        protocol,
-                        channel,
-                        message_id,
-                        message_date,
-                        canonical_link_hash,
-                    ),
-                )
-                return canonical_link_hash
-
-        # Exact-link behavior remains based on the original MD5 link_hash.
-        # If an older exact row has no semantic hash, populate it when safe.
-        cur.execute(
-            """
-            INSERT INTO raw_configs (
-                link, link_hash, dedup_hash, protocol, channel,
-                message_id, message_date, first_seen, last_seen,
-                last_status, pass_streak, fail_streak, is_active
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, NOW(), NOW(), 'unknown', 0, 0, TRUE)
-            ON CONFLICT (link_hash) DO UPDATE SET
-                protocol = EXCLUDED.protocol,
-                channel = EXCLUDED.channel,
-                message_id = EXCLUDED.message_id,
-                message_date = EXCLUDED.message_date,
-                last_seen = NOW(),
-                is_active = TRUE,
-                dedup_hash = COALESCE(raw_configs.dedup_hash, EXCLUDED.dedup_hash)
-            """,
-            (
-                link,
-                link_hash,
-                dedup_hash,
-                protocol,
-                channel,
-                message_id,
-                message_date,
-            ),
-        )
-        return link_hash
-
-    def insert_or_update_config(
-        self,
-        link: str,
-        protocol: str,
-        channel: str,
-        message_id: int,
-        message_date,
-    ):
+    def ensure_dedup_schema(self):
         with self.connect() as conn:
             with conn.cursor() as cur:
-                return self._upsert_config_cursor(
-                    cur, link, protocol, channel, message_id, message_date
-                )
+                self._add_column(cur, "raw_configs", "dedup_hash", "TEXT")
 
-    def batch_insert_configs(
-        self,
-        rows: Iterable[Tuple[str, str, str, str, int, object]],
-    ) -> int:
+    def load_channel_state(self, channel: str) -> int:
+        with self.connect() as conn:
+            row = conn.execute("SELECT last_msg_id FROM channel_state WHERE channel=?", (channel,)).fetchone()
+            return int(row["last_msg_id"]) if row else 0
+
+    def save_channel_state(self, channel: str, msg_id: int, msg_date):
+        with self.connect() as conn:
+            conn.execute("""
+                INSERT INTO channel_state(channel,last_msg_id,last_msg_date,updated_at)
+                VALUES(?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                ON CONFLICT(channel) DO UPDATE SET
+                    last_msg_id=excluded.last_msg_id,
+                    last_msg_date=excluded.last_msg_date,
+                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+            """, (channel, msg_id, _db_timestamp(msg_date) if msg_date else None))
+
+    @staticmethod
+    def hash_link(link: str) -> str:
+        return hashlib.md5(link.encode("utf-8", "ignore")).hexdigest()
+
+    def _upsert_config_cursor(self, cur, link, protocol, channel, message_id, message_date):
+        link_hash = self.hash_link(link)
+        dedup_hash = calculate_dedup_hash(link)
+        if dedup_hash is not None:
+            semantic_match = cur.execute("""
+                SELECT link_hash FROM raw_configs
+                WHERE dedup_hash=? ORDER BY first_seen ASC,id ASC LIMIT 1
+            """, (dedup_hash,)).fetchone()
+            if semantic_match:
+                canonical_hash = semantic_match["link_hash"]
+                cur.execute("""
+                    UPDATE raw_configs SET protocol=?,channel=?,message_id=?,message_date=?,
+                        last_seen=strftime('%Y-%m-%dT%H:%M:%fZ','now'),is_active=1
+                    WHERE link_hash=?
+                """, (protocol, channel, message_id, _db_timestamp(message_date) if message_date else None, canonical_hash))
+                return canonical_hash
+        cur.execute("""
+            INSERT INTO raw_configs(
+                link,link_hash,dedup_hash,protocol,channel,message_id,message_date,
+                first_seen,last_seen,last_status,pass_streak,fail_streak,is_active
+            ) VALUES(?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                     strftime('%Y-%m-%dT%H:%M:%fZ','now'),'unknown',0,0,1)
+            ON CONFLICT(link_hash) DO UPDATE SET
+                protocol=excluded.protocol,channel=excluded.channel,
+                message_id=excluded.message_id,message_date=excluded.message_date,
+                last_seen=strftime('%Y-%m-%dT%H:%M:%fZ','now'),is_active=1,
+                dedup_hash=COALESCE(raw_configs.dedup_hash,excluded.dedup_hash)
+        """, (link, link_hash, dedup_hash, protocol, channel, message_id,
+              _db_timestamp(message_date) if message_date else None))
+        return link_hash
+
+    def insert_or_update_config(self, link, protocol, channel, message_id, message_date):
+        with self.connect() as conn:
+            with conn.cursor() as cur:
+                return self._upsert_config_cursor(cur, link, protocol, channel, message_id, message_date)
+
+    def batch_insert_configs(self, rows: Iterable[Tuple[str, str, str, str, int, object]]) -> int:
         rows = list(rows)
         if not rows:
             return 0
-
         with self.connect() as conn:
             with conn.cursor() as cur:
                 for link, _, proto, channel, msg_id, msg_date in rows:
-                    self._upsert_config_cursor(
-                        cur, link, proto, channel, msg_id, msg_date
-                    )
-
+                    self._upsert_config_cursor(cur, link, proto, channel, msg_id, msg_date)
         return len(rows)
 
     def _ensure_config_refresh_state(self):
         with self.connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS config_refresh_state (
-                        id SMALLINT PRIMARY KEY CHECK (id = 1),
-                        cycle_started_at TIMESTAMPTZ NOT NULL
-                    )
-                    """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS config_refresh_state(
+                    id INTEGER PRIMARY KEY CHECK(id=1),cycle_started_at TEXT NOT NULL
+                )
+            """)
 
     def start_config_refresh_cycle(self):
-        """Persist cycle start before running any ingestion source."""
         with self.connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute("""
-                    CREATE TABLE IF NOT EXISTS config_refresh_state (
-                        id SMALLINT PRIMARY KEY CHECK (id = 1),
-                        cycle_started_at TIMESTAMPTZ NOT NULL
-                    )
-                    """)
-                cur.execute("""
-                    INSERT INTO config_refresh_state (id, cycle_started_at)
-                    VALUES (1, NOW())
-                    ON CONFLICT (id) DO UPDATE
-                    SET cycle_started_at = EXCLUDED.cycle_started_at
-                    RETURNING cycle_started_at
-                    """)
-                return cur.fetchone()[0]
+            conn.execute("""
+                INSERT INTO config_refresh_state(id,cycle_started_at)
+                VALUES(1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                ON CONFLICT(id) DO UPDATE SET cycle_started_at=excluded.cycle_started_at
+            """)
+            row = conn.execute("SELECT cycle_started_at FROM config_refresh_state WHERE id=1").fetchone()
+            return row["cycle_started_at"]
 
     def get_config_refresh_cycle_started_at(self):
         self._ensure_config_refresh_state()
         with self.connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT cycle_started_at FROM config_refresh_state WHERE id = 1")
-                row = cur.fetchone()
-                return row[0] if row else None
+            row = conn.execute("SELECT cycle_started_at FROM config_refresh_state WHERE id=1").fetchone()
+            return row["cycle_started_at"] if row else None
 
     def has_configs_pending_since(self, cycle_started_at) -> bool:
         if cycle_started_at is None:
             return False
         with self.connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT EXISTS (
-                        SELECT 1 FROM raw_configs r
-                        WHERE r.is_active = TRUE
-                          AND NOT EXISTS (
-                              SELECT 1 FROM config_checks c
-                              WHERE c.link_hash = r.link_hash
-                                AND c.checked_at >= %s
-                          )
+            row = conn.execute("""
+                SELECT EXISTS(
+                    SELECT 1 FROM raw_configs r
+                    WHERE r.is_active=1 AND NOT EXISTS(
+                        SELECT 1 FROM config_checks c
+                        WHERE c.link_hash=r.link_hash AND c.checked_at>=?
                     )
-                    """, (cycle_started_at,))
-                return bool(cur.fetchone()[0])
+                ) AS pending
+            """, (_db_timestamp(cycle_started_at),)).fetchone()
+            return bool(row["pending"])
 
-    def fetch_pending_configs(self, limit: int = 100, status=None, max_age_seconds=None, cycle_started_at=None) -> List[dict]:
-        """Fetch a priority batch while enforcing the one-hour retest floor in every mode."""
-        eligibility_sql = "l.checked_at IS NULL OR l.checked_at <= NOW() - INTERVAL '1 hour'"
-        params = (max(0, min(int(limit), 100)),)
+    def fetch_pending_configs(self, limit=100, status=None, max_age_seconds=None, cycle_started_at=None) -> List[dict]:
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         with self.connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(f"""
-                    WITH latest AS (
-                        SELECT DISTINCT ON (link_hash) link_hash, status, checked_at
-                        FROM config_checks
-                        ORDER BY link_hash, checked_at DESC, id DESC
-                    )
-                    SELECT r.link, r.link_hash, r.protocol, r.channel,
-                           r.last_seen, r.message_date, r.last_status,
-                           COALESCE(r.fail_streak, 0) AS fail_streak,
-                           l.checked_at AS last_test_at
-                    FROM raw_configs r
-                    LEFT JOIN latest l ON l.link_hash = r.link_hash
-                    WHERE r.is_active = TRUE AND ({eligibility_sql})
-                    ORDER BY
-                      CASE
-                        WHEN r.last_status = 'pass' THEN 1
-                        WHEN COALESCE(r.fail_streak, 0) >= 2
-                             AND r.last_status IN ('fail', 'inconclusive', 'error') THEN 2
-                        WHEN l.checked_at IS NULL OR r.last_status = 'unknown' THEN 3
-                        ELSE 4
-                      END,
-                      COALESCE(l.checked_at, '-infinity'::timestamptz) ASC,
-                      r.first_seen ASC, r.id ASC
-                    LIMIT %s
-                    """, params)
-                return [{
-                    "link": row[0], "link_hash": row[1],
-                    "protocol": row[2], "channel": row[3],
-                    "last_seen": row[4], "message_date": row[5],
-                    "last_status": row[6], "fail_streak": row[7],
-                    "last_test_at": row[8],
-                } for row in cur.fetchall()]
+            rows = conn.execute("""
+                WITH ranked AS (
+                    SELECT link_hash,status,checked_at,
+                           ROW_NUMBER() OVER(PARTITION BY link_hash ORDER BY checked_at DESC,id DESC) AS rn
+                    FROM config_checks
+                ), latest AS (
+                    SELECT link_hash,status,checked_at FROM ranked WHERE rn=1
+                )
+                SELECT r.link,r.link_hash,r.protocol,r.channel,r.last_seen,r.message_date,
+                       r.last_status,COALESCE(r.fail_streak,0) AS fail_streak,
+                       l.checked_at AS last_test_at
+                FROM raw_configs r LEFT JOIN latest l ON l.link_hash=r.link_hash
+                WHERE r.is_active=1 AND (l.checked_at IS NULL OR l.checked_at<=?)
+                ORDER BY CASE
+                    WHEN r.last_status='pass' THEN 1
+                    WHEN COALESCE(r.fail_streak,0)>=2 AND r.last_status IN('fail','inconclusive','error') THEN 2
+                    WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 3
+                    ELSE 4 END,
+                    COALESCE(l.checked_at,'') ASC,r.first_seen ASC,r.id ASC
+                LIMIT ?
+            """, (cutoff, max(0, min(int(limit), 100)))).fetchall()
+            return [{
+                "link": row["link"], "link_hash": row["link_hash"],
+                "protocol": row["protocol"], "channel": row["channel"],
+                "last_seen": row["last_seen"], "message_date": row["message_date"],
+                "last_status": row["last_status"], "fail_streak": row["fail_streak"],
+                "last_test_at": row["last_test_at"],
+            } for row in rows]
+
     def has_untested_configs(self) -> bool:
         with self.connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT EXISTS (
-                        SELECT 1 FROM raw_configs r
-                        WHERE r.is_active = TRUE
-                          AND NOT EXISTS (
-                              SELECT 1 FROM config_checks c
-                              WHERE c.link_hash = r.link_hash
-                          )
-                    )
-                    """
-                )
-                return bool(cur.fetchone()[0])
+            row = conn.execute("""
+                SELECT EXISTS(SELECT 1 FROM raw_configs r WHERE r.is_active=1
+                    AND NOT EXISTS(SELECT 1 FROM config_checks c WHERE c.link_hash=r.link_hash)
+                ) AS pending
+            """).fetchone()
+            return bool(row["pending"])
 
     def has_eligible_configs(self) -> bool:
         with self.connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT EXISTS (
-                        SELECT 1
-                        FROM raw_configs r
-                        LEFT JOIN LATERAL (
-                            SELECT checked_at FROM config_checks c
-                            WHERE c.link_hash = r.link_hash
-                            ORDER BY checked_at DESC, id DESC LIMIT 1
-                        ) latest ON TRUE
-                        WHERE r.is_active = TRUE
-                          AND (
-                              latest.checked_at IS NULL
-                              OR latest.checked_at <= NOW() - INTERVAL '1 hour'
-                          )
+            row = conn.execute("""
+                SELECT EXISTS(
+                    SELECT 1 FROM raw_configs r
+                    LEFT JOIN (
+                        SELECT link_hash,MAX(checked_at) AS checked_at
+                        FROM config_checks GROUP BY link_hash
+                    ) latest ON latest.link_hash=r.link_hash
+                    WHERE r.is_active=1 AND (
+                        latest.checked_at IS NULL OR latest.checked_at<=
+                        strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 hour')
                     )
-                    """
-                )
-                return bool(cur.fetchone()[0])
+                ) AS eligible
+            """).fetchone()
+            return bool(row["eligible"])
 
     def get_config_stats(self) -> dict:
-
         with self.connect() as conn:
-
-            with conn.cursor() as cur:
-
-                cur.execute(
-
-                    """
-
-                    SELECT last_status, is_active, COUNT(*),
-
-                           COUNT(*) FILTER (WHERE published_count > 0)
-
-                    FROM raw_configs
-
-                    GROUP BY last_status, is_active
-
-                    """
-
-                )
-
-                rows = cur.fetchall()
-
-
-
-        stats = {
-
-            "total": 0,
-
-            "active": 0,
-
-            "inactive": 0,
-
-            "published": 0,
-
-            "statuses": {},
-
-        }
-
-        for status, is_active, count, published_count in rows:
-
-            status = status or "unknown"
-
+            rows = conn.execute("""
+                SELECT last_status,is_active,COUNT(*) AS total,
+                       SUM(CASE WHEN published_count>0 THEN 1 ELSE 0 END) AS published
+                FROM raw_configs GROUP BY last_status,is_active
+            """).fetchall()
+        stats = {"total": 0, "active": 0, "inactive": 0, "published": 0, "statuses": {}}
+        for row in rows:
+            status = row["last_status"] or "unknown"
+            count = row["total"]
             stats["total"] += count
-
-            stats["active" if is_active else "inactive"] += count
-
-            stats["published"] += published_count
-
+            stats["active" if row["is_active"] else "inactive"] += count
+            stats["published"] += row["published"] or 0
             stats["statuses"][status] = stats["statuses"].get(status, 0) + count
-
         return stats
 
-
-
     def delete_expired_configs(self, max_age_hours: int = 24) -> int:
-
+        modifier = f"-{max(0, int(max_age_hours))} hours"
         with self.connect() as conn:
-
-            with conn.cursor() as cur:
-
-                cur.execute(
-
-                    """
-
-                    CREATE TEMP TABLE config_cleanup_candidates (
-
-                        id BIGINT PRIMARY KEY
-
-                    ) ON COMMIT PRESERVE ROWS
-
-                    """,
-
-                )
-
-                cur.execute(
-
-                    """
-
-                    INSERT INTO config_cleanup_candidates (id)
-
-                    SELECT r.id
-
-                    FROM raw_configs r
-
-                    WHERE (
-
-                        r.last_status = 'unknown'
-
-                        AND r.first_seen < NOW() - (%s * INTERVAL '1 hour')
-
-                    )
-
-                    OR (
-
-                        r.last_status = 'fail'
-
-                        AND (
-
-                            SELECT MAX(c.checked_at)
-
-                            FROM config_checks c
-
-                            WHERE c.link_hash = r.link_hash
-
-                        ) < NOW() - (%s * INTERVAL '1 hour')
-
-                    )
-
-                    """,
-
-                    (max_age_hours, max_age_hours),
-
-                )
-
-                cur.execute("SELECT COUNT(*) FROM config_cleanup_candidates")
-
-                total = cur.fetchone()[0]
-
-                if total == 0:
-
-                    print("🧹 cleanup: no configs eligible for deletion")
-
-                    return 0
-
-
-
-                batch_size = math.ceil(total / 10)
-
-                print(
-
-                    f"🧹 cleanup: {total} configs to delete; "
-
-                    f"processing in batches of up to {batch_size}"
-
-                )
-
+            ids = [row["id"] for row in conn.execute("""
+                SELECT r.id FROM raw_configs r
+                WHERE (r.last_status='unknown' AND datetime(r.first_seen)<datetime('now',?))
+                   OR (r.last_status='fail' AND (
+                       SELECT MAX(c.checked_at) FROM config_checks c
+                       WHERE c.link_hash=r.link_hash
+                   ) IS NOT NULL AND datetime((
+                       SELECT MAX(c.checked_at) FROM config_checks c
+                       WHERE c.link_hash=r.link_hash
+                   ))<datetime('now',?))
+                ORDER BY r.id
+            """, (modifier, modifier)).fetchall()]
+            if not ids:
+                print("🧹 cleanup: no configs eligible for deletion")
+                return 0
+            batch_size = max(1, math.ceil(len(ids) / 10))
+            deleted = 0
+            for offset in range(0, len(ids), batch_size):
+                batch = ids[offset:offset + batch_size]
+                marks = ",".join("?" for _ in batch)
+                cur = conn.execute(f"DELETE FROM raw_configs WHERE id IN ({marks})", batch)
+                deleted += cur.rowcount
                 conn.commit()
+                print(f"🧹 cleanup progress: deleted {deleted}/{len(ids)}")
+            return deleted
 
-
-
-                deleted_total = 0
-
-                processed_total = 0
-
-                while processed_total < total:
-
-                    cur.execute(
-
-                        """
-
-                        DELETE FROM config_cleanup_candidates
-
-                        WHERE id IN (
-
-                            SELECT id
-
-                            FROM config_cleanup_candidates
-
-                            ORDER BY id
-
-                            LIMIT %s
-
-                        )
-
-                        RETURNING id
-
-                        """,
-
-                        (batch_size,),
-
-                    )
-
-                    candidate_ids = [row[0] for row in cur.fetchall()]
-
-                    if not candidate_ids:
-
-                        break
-
-
-
-                    processed_total += len(candidate_ids)
-
-                    cur.execute(
-
-                        "DELETE FROM raw_configs WHERE id = ANY(%s)",
-
-                        (candidate_ids,),
-
-                    )
-
-                    deleted_total += cur.rowcount
-
-                    conn.commit()
-
-                    progress = min(100, processed_total * 100 // total)
-
-                    print(
-
-                        f"🧹 cleanup progress: deleted {deleted_total}/{total} "
-
-                        f"({progress}%; processed {processed_total}/{total})"
-
-                    )
-
-
-
-                return deleted_total
-
-
-
-    def mark_config_result(
-        self, link_hash: str, status: str,
-        latency_ms: Optional[int] = None, details: str = "",
-        probe_latency_ms: Optional[int] = None,
-        download_speed_kbps: Optional[float] = None,
-        test_duration_ms: Optional[int] = None,
-    ):
+    def mark_config_result(self, link_hash, status, latency_ms=None, details="",
+                           probe_latency_ms=None, download_speed_kbps=None,
+                           test_duration_ms=None):
         if status not in {"pass", "fail", "inconclusive", "error"}:
             raise ValueError(f"Unsupported config test status: {status}")
-
         with self.connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO config_checks (
-                        link_hash, status, latency_ms, probe_latency_ms,
-                        download_speed_kbps, test_duration_ms, details, checked_at
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
-                    """,
-                    (link_hash, status, latency_ms, probe_latency_ms,
-                     download_speed_kbps, test_duration_ms, details),
-                )
-                cur.execute(
-                    """
-                    UPDATE raw_configs
-                    SET last_status = %s,
-                        latency_ms = %s,
-                        probe_latency_ms = %s,
-                        download_speed_kbps = %s,
-                        test_duration_ms = %s,
-                        pass_streak = CASE WHEN %s = 'pass' THEN pass_streak + 1 ELSE 0 END,
-                        fail_streak = CASE
-                            WHEN %s = 'pass' THEN 0
-                            ELSE fail_streak + 1
-                        END
-                    WHERE link_hash = %s
-                    """,
-                    (status, latency_ms, probe_latency_ms,
-                     download_speed_kbps, test_duration_ms,
-                     status, status, link_hash),
-                )
-                cur.execute(
-                    "DELETE FROM raw_configs WHERE link_hash = %s AND fail_streak >= %s",
-                    (link_hash, self.settings.max_fail_streak),
-                )
+            conn.execute("""
+                INSERT INTO config_checks(
+                    link_hash,status,latency_ms,probe_latency_ms,
+                    download_speed_kbps,test_duration_ms,details,checked_at
+                ) VALUES(?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+            """, (link_hash,status,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,details))
+            conn.execute("""
+                UPDATE raw_configs SET last_status=?,latency_ms=?,probe_latency_ms=?,
+                    download_speed_kbps=?,test_duration_ms=?,
+                    pass_streak=CASE WHEN ?='pass' THEN pass_streak+1 ELSE 0 END,
+                    fail_streak=CASE WHEN ?='pass' THEN 0 ELSE fail_streak+1 END
+                WHERE link_hash=?
+            """, (status,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,status,status,link_hash))
+            conn.execute("DELETE FROM raw_configs WHERE link_hash=? AND fail_streak>=?",
+                         (link_hash,self.settings.max_fail_streak))
 
     def get_publish_candidates(self, limit: int = 50) -> List[str]:
-
         with self.connect() as conn:
-
-            with conn.cursor() as cur:
-
-                cur.execute(
-
-                    """
-
-                    SELECT link
-
-                    FROM raw_configs r
-
-                    WHERE is_active = TRUE
-
-                      AND last_status = 'pass'
-
-                      AND EXISTS (
-
-                          SELECT 1
-
-                          FROM config_checks checked
-
-                          WHERE checked.link_hash = r.link_hash
-
-                            AND checked.status = 'pass'
-
-                            AND checked.checked_at > COALESCE(
-
-                                r.last_published_at,
-
-                                '-infinity'::timestamptz
-
-                            )
-
-                      )
-
-                    ORDER BY last_seen DESC
-
-                    LIMIT %s
-
-                    """,
-
-                    (limit,),
-
-                )
-
-                return [row[0] for row in cur.fetchall()]
-
-
+            rows = conn.execute("""
+                SELECT r.link FROM raw_configs r
+                WHERE r.is_active=1 AND r.last_status='pass'
+                  AND EXISTS(
+                    SELECT 1 FROM config_checks c
+                    WHERE c.link_hash=r.link_hash AND c.status='pass'
+                      AND (r.last_published_at IS NULL OR c.checked_at>r.last_published_at)
+                  )
+                ORDER BY COALESCE(r.download_speed_kbps,0) DESC,
+                         COALESCE(r.probe_latency_ms,999999) ASC,
+                         r.pass_streak DESC,r.last_seen DESC
+                LIMIT ?
+            """, (max(0,int(limit)),)).fetchall()
+            return [row["link"] for row in rows]
 
     def mark_configs_published(self, links: List[str]):
-
         if not links:
-
             return
-
         hashes = [self.hash_link(link) for link in links]
-
+        marks = ",".join("?" for _ in hashes)
         with self.connect() as conn:
-
-            with conn.cursor() as cur:
-
-                cur.execute(
-
-                    """
-
-                    UPDATE raw_configs
-
-                    SET last_published_at = NOW(),
-
-                        published_count = published_count + 1
-
-                    WHERE link_hash = ANY(%s)
-
-                    """,
-
-                    (hashes,),
-
-                )
-
-
+            conn.execute(f"""
+                UPDATE raw_configs SET last_published_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                    published_count=published_count+1
+                WHERE link_hash IN ({marks})
+            """, hashes)
 
     def archive_failed(self):
-
         with self.connect() as conn:
-
-            with conn.cursor() as cur:
-
-                cur.execute(
-
-                    """
-
-                    DELETE FROM raw_configs
-
-                    WHERE fail_streak >= %s
-
-                    """,
-
-                    (self.settings.max_fail_streak,),
-
-                )
-
-
+            conn.execute("DELETE FROM raw_configs WHERE fail_streak>=?", (self.settings.max_fail_streak,))
 
     def clean_duplicate_links(self):
-
+        # link_hash and link are unique in the SQLite schema; this is retained
+        # as a compatibility method for the existing maintenance workflow.
         with self.connect() as conn:
-
-            with conn.cursor() as cur:
-
-                cur.execute(
-
-                    """
-
-                    DELETE FROM raw_configs a
-
-                    USING raw_configs b
-
-                    WHERE a.id < b.id
-
-                      AND a.link_hash = b.link_hash
-
-                    """
-
-                )
+            conn.execute("""
+                DELETE FROM raw_configs
+                WHERE id NOT IN (SELECT MIN(id) FROM raw_configs GROUP BY link_hash)
+            """)
