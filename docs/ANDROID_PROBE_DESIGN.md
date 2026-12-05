@@ -30,7 +30,9 @@ The current `app/tester.py` behavior relevant to the Android implementation:
 - Proxy health checks use those same two 204 endpoints through a `socks5h` proxy.
 - Health then verifies an 8 KiB transfer from Cloudflare, falling back to CacheFly.
 - Only a successful health stage is eligible for the speed stage.
-- Speed tests download 256 KiB from Cloudflare, then CacheFly as fallback. Connect, TTFB, and body-read timeouts are currently 5 seconds each. A timed-out partial body uses a fixed 5-second measurement window for diagnostic speed.
+- Speed tests download 256 KiB from Cloudflare, then CacheFly as fallback. Speed-download connect, TTFB, and body-read timeouts are currently 5 seconds each. A timed-out partial body uses a fixed 5-second measurement window for diagnostic speed.
+- Health 204 requests use a 3-second connect and 5-second read timeout. DoH requests use a 2-second connect and 3-second read timeout.
+- Core config validation and SOCKS startup each default to a 30-second timeout (with environment-configurable lower bounds).
 - A complete download passes regardless of speed; speed is a ranking/diagnostic metric, not a minimum acceptance threshold.
 - If speed testing fails after health passed, the health PASS is retained and the speed metric may be unavailable.
 - The hard per-config timeout is 120 seconds and produces INCONCLUSIVE after terminating the isolated worker/core process tree.
@@ -101,12 +103,12 @@ The Android test must mirror the audited backend behavior, not invent new accept
 | Proxy health | same 204 endpoints through SOCKS |
 | Health body | 8 KiB Cloudflare, CacheFly fallback |
 | Speed body | 256 KiB Cloudflare, CacheFly fallback |
-| Connect timeout | 5 seconds |
+| Health 204 timeout | 3 seconds connect / 5 seconds read |\n| DoH timeout | 2 seconds connect / 3 seconds read |\n| Speed download connect timeout | 5 seconds |
 | TTFB timeout | 5 seconds |
 | Body inactivity timeout | 5 seconds |
 | Partial-speed window | 5 seconds on body timeout |
 | Acceptance | complete health transfer; complete speed transfer is a metric, not a new speed threshold |
-| Hard timeout | 120 seconds per config |
+| Core config-check timeout | 30 seconds by default |\n| SOCKS startup timeout | 30 seconds by default |\n| Hard timeout | 120 seconds per config |
 | Parallelism | 1 |
 
 The exact endpoint list, headers, redirect policy, byte counting, TTFB/body timing boundaries, and fallback order must be ported and covered by parity tests. In particular, preserve the current behavior where a speed-stage failure does not revoke an already confirmed health PASS.
