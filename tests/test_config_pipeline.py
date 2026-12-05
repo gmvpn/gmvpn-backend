@@ -834,7 +834,7 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertEqual(result["download_speed_kbps"], 220.0)
         speed.assert_called_once_with(1080)
 
-    def test_health_204_failure_is_inconclusive_and_skips_speed_test(self):
+    def test_health_204_failure_is_fail_and_skips_speed_test(self):
         with patch.object(
             self.tester,
             "_health_204_through_proxy",
@@ -847,10 +847,10 @@ class ConfigPipelineTests(unittest.TestCase):
                 1080, time.perf_counter(), "xray", None, "health-failed"
             )
 
-        self.assertEqual(result["status"], "inconclusive")
+        self.assertEqual(result["status"], "fail")
         speed.assert_not_called()
 
-    def test_small_health_transfer_failure_is_inconclusive_and_skips_speed(self):
+    def test_small_health_transfer_failure_is_fail_and_skips_speed(self):
         with patch.object(
             self.tester,
             "_health_204_through_proxy",
@@ -891,7 +891,7 @@ class ConfigPipelineTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "pass")
         self.assertIsNone(result["download_speed_kbps"])
-        self.assertIn("SPEED=unavailable", result["details"])
+        self.assertIn("SPEED=FAIL", result["details"])
 
     def test_test_link_cancels_without_persistable_result_when_direct_internet_is_offline(self):
         self.tester.internet_monitor.confirm_online = lambda: False
