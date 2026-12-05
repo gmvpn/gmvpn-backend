@@ -858,10 +858,14 @@ class ConfigPipelineTests(unittest.TestCase):
         )
 
         with patch("app.tester.requests.get", return_value=response) as get:
-            resolved = self.tester._resolve_outbound_server(outbound)
+            resolved = self.tester._resolve_xray_outbound_server(outbound)
 
-        self.assertEqual(resolved["server"], "203.0.113.10")
-        self.assertEqual(resolved["streamSettings"]["tlsSettings"]["serverName"], "front.example")
+        self.assertEqual(
+            resolved["settings"]["vnext"][0]["address"], "203.0.113.10"
+        )
+        self.assertEqual(
+            resolved["streamSettings"]["tlsSettings"]["serverName"], "front.example"
+        )
         self.assertEqual(get.call_count, 2)
         self.assertEqual(
             {call.kwargs["params"]["type"] for call in get.call_args_list},
