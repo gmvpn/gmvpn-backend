@@ -794,7 +794,7 @@ class Database:
 
 
     def get_ranked_subscription_configs(self, limit: int = 500) -> List[str]:
-        """Return only fresh Xray PASS configs independently confirmed by the mobile Probe."""
+        """Return fresh Xray PASS configs whose latest mobile Probe Health and Speed both PASS."""
         with self.connect() as conn:
             rows=conn.execute("""
                 WITH latest_check AS (
@@ -806,7 +806,7 @@ class Database:
                 ),
                 latest_probe AS (
                     SELECT link_hash,job_id,probe_id,overall_status,health_status,
-                           submitted_at,network_json,
+                           speed_status,speed_kbps,submitted_at,network_json,
                            ROW_NUMBER() OVER (
                                PARTITION BY link_hash ORDER BY submitted_at DESC,received_at DESC,id DESC
                            ) AS rn
@@ -824,12 +824,14 @@ class Database:
                 WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
                   AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.overall_status='PASS' AND p.health_status='PASS'
+                  AND p.speed_status='PASS' AND p.speed_kbps IS NOT NULL AND p.speed_kbps>0
                   AND p.submitted_at>=c.checked_at
                   AND p.submitted_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND json_extract(p.network_json,'$.transport')='CELLULAR'
                   AND json_extract(p.network_json,'$.plmn')='43235'
                   AND json_extract(p.network_json,'$.process_bound')=1
-                ORDER BY COALESCE(r.download_speed_kbps,0) DESC,
+                ORDER BY p.speed_kbps DESC,
+                         COALESCE(r.download_speed_kbps,0) DESC,
                          COALESCE(r.probe_latency_ms,999999) ASC,
                          r.pass_streak DESC,r.last_seen DESC,r.id ASC
                 LIMIT ?
