@@ -2393,7 +2393,7 @@ class ConfigTester:
 
     def _probe_through_proxy(self, link, test_id, stage="all"):
         scheme = link.partition("://")[0].strip().lower()
-        # Hysteria2 is handled by sing-box even when Xray is the selected core.
+        # Hysteria2 is converted to Xray's native hysteria outbound (version 2).
         if scheme == "ssr":
             raise UnsupportedCoreProtocolError(
                 "ShadowsocksR is not supported by the configured test cores"
