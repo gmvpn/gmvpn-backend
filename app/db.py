@@ -325,7 +325,17 @@ class Database:
             return bool(row["pending"])
 
     def fetch_pending_configs(self, limit=100, status=None, max_age_seconds=None, cycle_started_at=None) -> List[dict]:
+        # A config must not be retested more than once per hour. During an
+        # unfinished refresh cycle, only configs not yet tested in that cycle
+        # are eligible; this prevents old PASS rows from starving newly
+        # ingested configs and keeps ingestion paused until the cycle drains.
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        params = [cutoff]
+        cycle_filter = ""
+        if cycle_started_at:
+            cycle_filter = " AND (l.checked_at IS NULL OR l.checked_at < ?)"
+            params.append(_db_timestamp(cycle_started_at))
+        params.append(max(0, min(int(limit), 100)))
         with self.connect() as conn:
             rows = conn.execute("""
                 WITH ranked AS (
@@ -340,14 +350,15 @@ class Database:
                        l.checked_at AS last_test_at
                 FROM raw_configs r LEFT JOIN latest l ON l.link_hash=r.link_hash
                 WHERE r.is_active=1 AND (l.checked_at IS NULL OR l.checked_at<=?)
+                """ + cycle_filter + """
                 ORDER BY CASE
-                    WHEN r.last_status='pass' THEN 1
+                    WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 1
                     WHEN COALESCE(r.fail_streak,0)>=2 AND r.last_status IN('fail','inconclusive','error') THEN 2
-                    WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 3
+                    WHEN r.last_status IN('fail','inconclusive','error') THEN 3
                     ELSE 4 END,
                     COALESCE(l.checked_at,'') ASC,r.first_seen ASC,r.id ASC
                 LIMIT ?
-            """, (cutoff, max(0, min(int(limit), 100)))).fetchall()
+            """, tuple(params)).fetchall()
             return [{
                 "link": row["link"], "link_hash": row["link_hash"],
                 "protocol": row["protocol"], "channel": row["channel"],
