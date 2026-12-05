@@ -99,6 +99,8 @@ jobs:
           TG_PROXY_PASS: ${{ secrets.TG_PROXY_PASS }}
           TG_PROXY_RDNS: "true"
           GITHUB_SUBSCRIPTION_URLS: ${{ vars.GITHUB_SUBSCRIPTION_URLS }}
+          SUBSCRIPTION_REPOSITORY: ${{ vars.SUBSCRIPTION_REPOSITORY }}
+          SUBSCRIPTION_TOKEN: ${{ secrets.SUBSCRIPTION_TOKEN }}
           SUBSCRIPTION_LIMIT: "500"
           SUBSCRIPTION_BRANCH: gh-pages
           SUBSCRIPTION_FILE: subscription.txt
