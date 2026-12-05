@@ -441,18 +441,34 @@ class Database:
     def get_config_stats(self) -> dict:
         with self.connect() as conn:
             rows = conn.execute("""
-                SELECT last_status,is_active,COUNT(*) AS total,
-                       SUM(CASE WHEN published_count>0 THEN 1 ELSE 0 END) AS published
-                FROM raw_configs GROUP BY last_status,is_active
+                SELECT r.last_status AS definitive_status,
+                       COALESCE(latest.status,r.last_status,'unknown') AS last_status,
+                       r.is_active,COUNT(*) AS total,
+                       SUM(CASE WHEN r.published_count>0 THEN 1 ELSE 0 END) AS published
+                FROM raw_configs r
+                LEFT JOIN config_checks latest
+                  ON latest.id=(
+                    SELECT c.id FROM config_checks c
+                    WHERE c.link_hash=r.link_hash
+                    ORDER BY c.checked_at DESC,c.id DESC LIMIT 1
+                  )
+                GROUP BY definitive_status,last_status,r.is_active
             """).fetchall()
-        stats = {"total": 0, "active": 0, "inactive": 0, "published": 0, "statuses": {}}
+        stats = {
+            "total": 0, "active": 0, "inactive": 0, "published": 0,
+            "statuses": {}, "definitive_statuses": {},
+        }
         for row in rows:
             status = row["last_status"] or "unknown"
+            definitive = row["definitive_status"] or "unknown"
             count = row["total"]
             stats["total"] += count
             stats["active" if row["is_active"] else "inactive"] += count
             stats["published"] += row["published"] or 0
             stats["statuses"][status] = stats["statuses"].get(status, 0) + count
+            stats["definitive_statuses"][definitive] = (
+                stats["definitive_statuses"].get(definitive, 0) + count
+            )
         return stats
 
     def delete_expired_configs(self, max_age_hours: int = 24) -> int:
