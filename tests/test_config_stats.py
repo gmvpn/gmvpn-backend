@@ -139,6 +139,23 @@ class ConfigStatsTests(unittest.TestCase):
             ["fixture://fast", "fixture://slow"],
         )
 
+    def test_subscription_ignores_legacy_non_xray_pass_results(self):
+        link_hash = self.add_config("fixture://legacy-sing-box")
+        self.database.mark_config_result(
+            link_hash, "pass", probe_latency_ms=10, download_speed_kbps=500,
+            test_core="sing-box",
+        )
+        self.assertEqual(self.database.get_ranked_subscription_configs(limit=10), [])
+
+        self.database.mark_config_result(
+            link_hash, "pass", probe_latency_ms=8, download_speed_kbps=600,
+            test_core="xray",
+        )
+        self.assertEqual(
+            self.database.get_ranked_subscription_configs(limit=10),
+            ["fixture://legacy-sing-box"],
+        )
+
     def test_scheduler_waits_one_hour_after_completed_operation(self):
         self.assertTrue(self.database.scheduler_is_due())
         self.database.mark_run_started()
