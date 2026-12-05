@@ -10,6 +10,7 @@ from app.github_scraper import GitHubCollector
 from app.github_subscription import GitHubSubscriptionCollector
 from app.scraper import TelegramScraper
 from app.subscription_publisher import GitHubSubscriptionPublisher
+from app.probe_queue import ProbeGitHubQueue
 from app.tester import ConfigTester
 
 
@@ -48,6 +49,14 @@ def checkpoint_database(database: Database):
 
 
 async def run_operation(settings: Settings, database: Database):
+    probe_queue = ProbeGitHubQueue(database)
+    if probe_queue.enabled:
+        try:
+            synced = probe_queue.sync_claims_and_results()
+            print(f"📱 Probe results synchronized: {synced}", flush=True)
+        except Exception as exc:
+            print(f"⚠️ Probe queue result sync failed: {type(exc).__name__}: {exc}", flush=True)
+
     cycle_started_at = database.get_config_refresh_cycle_started_at()
     cycle_pending = (
         cycle_started_at is not None
@@ -126,6 +135,13 @@ async def run_operation(settings: Settings, database: Database):
                 break
     else:
         print("⏸️ Direct internet unavailable; test queue preserved for the next run")
+
+    if probe_queue.enabled:
+        try:
+            queued = probe_queue.enqueue(limit=int(os.getenv("PROBE_QUEUE_LIMIT", "10")))
+            print(f"📱 Mobile Probe jobs queued: {queued}", flush=True)
+        except Exception as exc:
+            print(f"⚠️ Probe job enqueue failed: {type(exc).__name__}: {exc}", flush=True)
 
     # Preserve the previous behavior for runs that had no test batch (for example,
     # when direct internet is unavailable or there was nothing pending to test).
