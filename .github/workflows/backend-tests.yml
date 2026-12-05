@@ -2,15 +2,19 @@ name: Backend tests
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - feature/unified-xray-26.10.31
   pull_request:
-    branches: [main]
+    branches:
+      - main
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: backend-ci-\${{ github.ref }}
+  group: backend-ci-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -48,7 +52,6 @@ jobs:
           grep -F "Xray ${XRAY_CORE_VERSION}" "$RUNNER_TEMP/xray-version.txt"
 
       - name: Compile Python modules
-        working-directory: .
         run: python -m compileall -q .
 
       - name: Run unit tests
