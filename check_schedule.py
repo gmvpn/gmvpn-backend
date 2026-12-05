@@ -40,7 +40,9 @@ def main():
                         next_run = next_run.replace(tzinfo=timezone.utc)
                     due = datetime.now(timezone.utc) >= next_run
             if changed:
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                checkpoint = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                if checkpoint and int(checkpoint[0]) != 0:
+                    raise RuntimeError("SQLite WAL checkpoint is busy; refusing to commit stale scheduler state")
         finally:
             conn.close()
 

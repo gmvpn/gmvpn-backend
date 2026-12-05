@@ -10,6 +10,7 @@ from app.github_scraper import GitHubCollector
 from app.github_subscription import GitHubSubscriptionCollector
 from app.scraper import TelegramScraper
 from app.subscription_publisher import GitHubSubscriptionPublisher
+from app.probe_queue import ProbeGitHubQueue
 from app.tester import ConfigTester
 
 
@@ -48,6 +49,18 @@ def checkpoint_database(database: Database):
 
 
 async def run_operation(settings: Settings, database: Database):
+    probe_queue = ProbeGitHubQueue(database)
+    probe_sync_ok = True
+    if probe_queue.enabled:
+        try:
+            synced = probe_queue.sync_claims_and_results()
+            print(f"📱 Probe results synchronized: {synced}", flush=True)
+        except Exception as exc:
+            # Do not publish from a potentially stale local Probe snapshot when
+            # GitHub contains results that could not be reconciled this run.
+            probe_sync_ok = False
+            print(f"⚠️ Probe queue result sync failed; subscription publication is blocked: {type(exc).__name__}: {exc}", flush=True)
+
     cycle_started_at = database.get_config_refresh_cycle_started_at()
     cycle_pending = (
         cycle_started_at is not None
@@ -98,20 +111,27 @@ async def run_operation(settings: Settings, database: Database):
             # Persist the completed batch before publishing it. If publication fails,
             # the database checkpoint remains durable and the next run can retry.
             checkpoint_database(database)
-            published_sha = publisher.publish(
-                limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500"))
-            )
-            publish_attempted = True
-            if published_sha:
-                print(
-                    f"📦 subscription updated after batch={batch_number}, "
-                    f"commit={published_sha}",
-                    flush=True,
+            if tester.internet_monitor.confirm_online() and probe_sync_ok:
+                published_sha = publisher.publish(
+                    limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500"))
                 )
+                publish_attempted = True
+                if published_sha:
+                    print(
+                        f"📦 subscription updated after batch={batch_number}, "
+                        f"commit={published_sha}",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        f"ℹ️ subscription unchanged after batch={batch_number}; "
+                        "no Xray-verified configs available",
+                        flush=True,
+                    )
             else:
+                reason = "Probe result synchronization failed" if not probe_sync_ok else "direct internet was lost"
                 print(
-                    f"ℹ️ subscription unchanged after batch={batch_number}; "
-                    "no healthy configs available",
+                    f"⏸️ subscription publish skipped after batch={batch_number}; {reason}",
                     flush=True,
                 )
 
@@ -120,12 +140,22 @@ async def run_operation(settings: Settings, database: Database):
     else:
         print("⏸️ Direct internet unavailable; test queue preserved for the next run")
 
+    if probe_queue.enabled:
+        try:
+            queued = probe_queue.enqueue(limit=int(os.getenv("PROBE_QUEUE_LIMIT", "10")))
+            print(f"📱 Mobile Probe jobs queued: {queued}", flush=True)
+        except Exception as exc:
+            print(f"⚠️ Probe job enqueue failed: {type(exc).__name__}: {exc}", flush=True)
+
     # Preserve the previous behavior for runs that had no test batch (for example,
     # when direct internet is unavailable or there was nothing pending to test).
-    if not publish_attempted:
+    if not publish_attempted and tester.internet_monitor.confirm_online() and probe_sync_ok:
         published_sha = publisher.publish(
             limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500"))
         )
+    elif not publish_attempted:
+        reason = "Probe result synchronization failed" if not probe_sync_ok else "direct internet is unavailable"
+        print(f"⏸️ Subscription publish skipped because {reason}")
 
     return total_tested, published_sha
 
@@ -141,17 +171,20 @@ def main():
 
     state = database.get_scheduler_state()
     if state["run_status"] == "running":
-        print("⚠️ Previous runner ended without recording completion; applying a one-hour recovery cooldown")
-        database.recover_interrupted_run()
-        checkpoint_database(database)
-        if not args.force:
-            return
-
-    if not args.force and not database.scheduler_is_due():
-        print(f"⏳ Not due yet; next run at {database.get_scheduler_state()['next_run_at']}")
+        print("⏸️ A backend operation is already marked running; refusing to steal its SQLite lease")
         return
 
-    database.mark_run_started()
+    # This is the authoritative guard. It checks cooldown and acquires the
+    # SQLite scheduler lease in one BEGIN IMMEDIATE transaction, so two
+    # independent workflow entrypoints cannot both start the backend.
+    if not database.try_mark_run_started(force=args.force):
+        state = database.get_scheduler_state()
+        if state["run_status"] == "running":
+            print("⏸️ Another backend operation is already running; this invocation will exit")
+        else:
+            print(f"⏳ Not due yet; next run at {state['next_run_at']}")
+        return
+
     checkpoint_database(database)
     try:
         tested, subscription_commit = asyncio.run(run_operation(settings, database))

@@ -1,0 +1,386 @@
+import json
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from app.db import Database
+from app.probe_queue import (
+    CLAIMED_LABEL,
+    CLAIM_MARKER,
+    COMPLETED_LABEL,
+    JOB_LABEL,
+    QUEUE_LABEL,
+    RESULT_MARKER,
+    ProbeGitHubQueue,
+)
+
+
+class ProbeQueueDatabaseTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Database(SimpleNamespace(
+            sqlite_path=str(Path(self.temp.name) / "probe.sqlite3"),
+            max_fail_streak=3,
+        ))
+        self.database.init_schema()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def add_pass_config(self, link="vless://fixture@example.com:443?security=tls"):
+        link_hash = self.database.insert_or_update_config(
+            link, "vless", "fixture", 1, None
+        )
+        self.database.mark_config_result(link_hash, "pass", latency_ms=20)
+        return link_hash
+
+    def add_mobile_result(self, job_id, link_hash, issue_number, health="PASS", speed="PASS", network=None):
+        self.database.save_probe_job(job_id, link_hash, issue_number)
+        self.database.update_probe_job(job_id, "claimed", "phone-1")
+        result = {
+            "schema_version": 1,
+            "job_id": job_id,
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": health,
+            "health_status": health,
+            "speed_status": speed if health == "PASS" else "SKIPPED",
+            "speed_kbps": 250.5 if speed == "PASS" else None,
+            "direct_speed_kbps": 1200.0,
+            "health_ttfb_ms": 180,
+            "speed_ttfb_ms": 210 if health == "PASS" else None,
+            "duration_ms": 2500,
+            "failure_reason": None,
+            "network": network or {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        return self.database.save_probe_result(job_id, link_hash, result)
+
+    def test_only_xray_pass_configs_without_active_or_completed_probe_jobs_are_selected(self):
+        first = self.add_pass_config()
+        second = self.add_pass_config("vmess://fixture-two")
+        self.database.save_probe_job("job-1", first, 101)
+        self.database.update_probe_job("job-1", "claimed", "phone-1")
+        candidates = self.database.get_probe_candidates(limit=10)
+        self.assertEqual([item["link_hash"] for item in candidates], [second])
+
+    def test_inconclusive_results_do_not_advance_fail_streak(self):
+        link_hash = self.add_pass_config()
+        self.database.mark_config_result(link_hash, "fail", details="proxy failed")
+        with self.database.connect() as conn:
+            before = conn.execute(
+                "SELECT fail_streak FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()["fail_streak"]
+        self.database.mark_config_result(link_hash, "inconclusive", details="network changed")
+        with self.database.connect() as conn:
+            after = conn.execute(
+                "SELECT fail_streak,last_status FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+        self.assertEqual(before, 1)
+        self.assertEqual(after["fail_streak"], 1)
+        # Inconclusive is kept in config_checks but does not erase the last
+        # definitive PASS/FAIL state used by candidate selection.
+        self.assertEqual(after["last_status"], "fail")
+        stats = self.database.get_config_stats()
+        self.assertEqual(stats["statuses"]["inconclusive"], 1)
+        self.assertEqual(stats["definitive_statuses"]["fail"], 1)
+
+    def test_three_latest_attempts_without_pass_delete_config_even_with_inconclusive(self):
+        link_hash = self.add_pass_config()
+        self.database.mark_config_result(link_hash, "fail", details="first failure")
+        self.database.mark_config_result(link_hash, "inconclusive", details="network interruption")
+        self.database.mark_config_result(link_hash, "fail", details="second failure")
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+        self.assertIsNone(row)
+
+    def test_health_pass_is_overall_pass_even_when_speed_fails(self):
+        link_hash = self.add_pass_config()
+        self.database.save_probe_job("job-health-pass", link_hash, 102)
+        self.database.update_probe_job("job-health-pass", "claimed", "phone-1")
+        result = {
+            "schema_version": 1,
+            "job_id": "job-health-pass",
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": "PASS",
+            "health_status": "PASS",
+            "speed_status": "FAIL",
+            "speed_kbps": 12.5,
+            "direct_speed_kbps": 900.0,
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        self.assertTrue(self.database.save_probe_result("job-health-pass", link_hash, result))
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT overall_status,health_status,speed_status FROM probe_results WHERE job_id=?",
+                ("job-health-pass",),
+            ).fetchone()
+        self.assertEqual(tuple(row), ("PASS", "PASS", "FAIL"))
+
+    def test_inconsistent_overall_verdict_is_rejected(self):
+        link_hash = self.add_pass_config()
+        self.database.save_probe_job("job-invalid", link_hash, 103)
+        self.database.update_probe_job("job-invalid", "claimed", "phone-1")
+        result = {
+            "schema_version": 1,
+            "job_id": "job-invalid",
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": "FAIL",
+            "health_status": "PASS",
+            "speed_status": "FAIL",
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        with self.assertRaisesRegex(ValueError, "preserve the Health verdict"):
+            self.database.save_probe_result("job-invalid", link_hash, result)
+
+    def test_subscription_requires_fresh_backend_and_mobile_pass(self):
+        link_hash = self.add_pass_config()
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+        self.add_mobile_result("job-publish", link_hash, 201, speed="FAIL")
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [
+            "vless://fixture@example.com:443?security=tls"
+        ])
+        self.database.mark_config_result(link_hash, "inconclusive", details="latest attempt uncertain")
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+        self.database.mark_config_result(link_hash, "pass", details="fresh Xray pass")
+        # A previous mobile PASS is stale relative to the newer Backend PASS.
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+
+    def test_probe_pass_older_than_24_hours_cannot_be_published(self):
+        link_hash = self.add_pass_config()
+        self.add_mobile_result("job-stale-probe", link_hash, 204)
+        stale = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat().replace("+00:00", "Z")
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE probe_results SET submitted_at=? WHERE job_id=?",
+                (stale, "job-stale-probe"),
+            )
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+
+    def test_new_backend_pass_allows_reprobe_after_old_probe_result(self):
+        link_hash = self.add_pass_config()
+        self.add_mobile_result("job-old", link_hash, 202)
+        self.assertEqual(self.database.get_probe_candidates(), [])
+        self.database.mark_config_result(link_hash, "pass", details="new backend pass")
+        self.assertEqual([x["link_hash"] for x in self.database.get_probe_candidates()], [link_hash])
+
+    def test_mobile_result_requires_verified_process_bound_irancell(self):
+        link_hash = self.add_pass_config()
+        self.database.save_probe_job("job-unverified", link_hash, 203)
+        self.database.update_probe_job("job-unverified", "claimed", "phone-1")
+        result = {
+            "schema_version": 1,
+            "job_id": "job-unverified",
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": "PASS",
+            "health_status": "PASS",
+            "speed_status": "PASS",
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": False},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        with self.assertRaisesRegex(ValueError, "verified process-bound IranCell"):
+            self.database.save_probe_result("job-unverified", link_hash, result)
+
+    def test_probe_result_is_persisted_separately_and_is_idempotent(self):
+        link_hash = self.add_pass_config()
+        self.database.save_probe_job("job-1", link_hash, 101)
+        self.database.update_probe_job("job-1", "claimed", "phone-1")
+        result = {
+            "schema_version": 1,
+            "job_id": "job-1",
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": "PASS",
+            "health_status": "PASS",
+            "speed_status": "PASS",
+            "speed_kbps": 250.5,
+            "direct_speed_kbps": 1200.0,
+            "health_ttfb_ms": 180,
+            "speed_ttfb_ms": 210,
+            "duration_ms": 2500,
+            "failure_reason": None,
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        self.assertTrue(self.database.save_probe_result("job-1", link_hash, result))
+        self.assertFalse(self.database.save_probe_result("job-1", link_hash, result))
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT overall_status,health_status,speed_status,speed_kbps,network_json "
+                "FROM probe_results WHERE job_id='job-1'"
+            ).fetchone()
+            job = conn.execute(
+                "SELECT status,probe_id FROM probe_jobs WHERE job_id='job-1'"
+            ).fetchone()
+        self.assertEqual(row["overall_status"], "PASS")
+        self.assertEqual(row["health_status"], "PASS")
+        self.assertEqual(row["speed_status"], "PASS")
+        self.assertEqual(row["speed_kbps"], 250.5)
+        self.assertEqual(json.loads(row["network_json"])["plmn"], "43235")
+        self.assertEqual(job["status"], "completed")
+        self.assertEqual(job["probe_id"], "phone-1")
+
+
+class ProbeGitHubQueueTests(unittest.TestCase):
+    def test_only_earliest_live_claim_can_submit_a_result(self):
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        iso = lambda value: value.isoformat().replace("+00:00", "Z")
+        first = {
+            "probe_id": "phone-first",
+            "claimed_at": iso(now - timedelta(minutes=2)),
+            "lease_until": iso(now + timedelta(minutes=13)),
+        }
+        second = {
+            "probe_id": "phone-second",
+            "claimed_at": iso(now - timedelta(minutes=1)),
+            "lease_until": iso(now + timedelta(minutes=14)),
+        }
+        comments = [
+            {"body": CLAIM_MARKER + json.dumps(first), "created_at": iso(now - timedelta(minutes=2))},
+            {"body": CLAIM_MARKER + json.dumps(second), "created_at": iso(now - timedelta(minutes=1))},
+        ]
+        queue = ProbeGitHubQueue(
+            database=object(), repository="gmvpn/gmvpn-backend", token="test"
+        )
+        self.assertIsNone(queue._claim_for_result(
+            comments, {"probe_id": "phone-second", "submitted_at": iso(now)}
+        ))
+        self.assertEqual(
+            queue._claim_for_result(
+                comments, {"probe_id": "phone-first", "submitted_at": iso(now)}
+            )["probe_id"],
+            "phone-first",
+        )
+
+    def test_issue_payload_parser_rejects_malformed_comments(self):
+        queue = ProbeGitHubQueue(database=object(), repository="gmvpn/gmvpn-backend", token="test")
+        self.assertIsNone(queue._issue_payload("no marker"))
+        self.assertIsNone(queue._issue_payload("<!-- GMVPN_PROBE_JOB {bad} -->"))
+        payload = {"job_id": "job-1", "link_hash": "hash-1"}
+        body = "<!-- GMVPN_PROBE_JOB " + json.dumps(payload) + " -->"
+        self.assertEqual(queue._issue_payload(body), payload)
+
+    def test_enqueue_creates_labeled_issue_and_persists_issue_number(self):
+        database = SimpleNamespace(
+            get_probe_candidates=lambda limit: [{
+                "link": "vless://fixture@example.com:443",
+                "link_hash": "abc123",
+                "protocol": "vless",
+            }],
+            save_probe_job=lambda *args: saved.append(args),
+        )
+        saved = []
+        queue = ProbeGitHubQueue(
+            database=database,
+            repository="gmvpn/gmvpn-backend",
+            token="test-token",
+        )
+        calls = []
+
+        def fake_request(method, path, **kwargs):
+            calls.append((method, path, kwargs))
+            if method == "GET" and path == "/labels":
+                return []
+            if method == "POST" and path == "/issues":
+                return {"number": 55}
+            if method == "GET" and path == "/issues":
+                return []
+            return None
+
+        with patch.object(queue, "_request", side_effect=fake_request):
+            self.assertEqual(queue.enqueue(limit=1), 1)
+
+        self.assertEqual(saved[0][1:], ("abc123", 55))
+        issue_call = next(call for call in calls if call[0:2] == ("POST", "/issues"))
+        issue = issue_call[2]["json"]
+        self.assertIn(QUEUE_LABEL, issue["labels"])
+        self.assertIn(JOB_LABEL, issue["labels"])
+        payload = queue._issue_payload(issue["body"])
+        self.assertEqual(payload["link_hash"], "abc123")
+        self.assertEqual(payload["required_tests"], ["HEALTH", "SPEED"])
+
+    def test_completed_issue_comment_is_saved_only_for_matching_claim_and_closed(self):
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        iso = lambda value: value.isoformat().replace("+00:00", "Z")
+        payload = {
+            "schema_version": 1,
+            "job_id": "job-1",
+            "link_hash": "hash-1",
+            "config_link": "vless://fixture@example.com:443",
+            "protocol": "vless",
+            "required_tests": ["HEALTH", "SPEED"],
+        }
+        issue_body = "<!-- GMVPN_PROBE_JOB " + json.dumps(payload) + " -->"
+        result = {
+            "schema_version": 1,
+            "job_id": "job-1",
+            "link_hash": "hash-1",
+            "probe_id": "phone-1",
+            "status": "PASS",
+            "health_status": "PASS",
+            "speed_status": "FAIL",
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": iso(now),
+        }
+        claim = {
+            "probe_id": "phone-1",
+            "claimed_at": iso(now - timedelta(minutes=1)),
+            "lease_until": iso(now + timedelta(minutes=14)),
+        }
+        calls = []
+        database = SimpleNamespace(
+            hash_link=lambda value: "hash-1",
+            save_probe_job=lambda *args: None,
+            save_probe_result=lambda *args: True,
+            update_probe_job=lambda *args: None,
+        )
+        queue = ProbeGitHubQueue(
+            database=database,
+            repository="gmvpn/gmvpn-backend",
+            token="test-token",
+        )
+
+        def fake_request(method, path, **kwargs):
+            calls.append((method, path, kwargs))
+            if method == "GET" and path == "/labels":
+                return [
+                    {"name": QUEUE_LABEL}, {"name": CLAIMED_LABEL},
+                    {"name": COMPLETED_LABEL}, {"name": JOB_LABEL},
+                ]
+            if method == "GET" and path == "/issues":
+                if kwargs.get("params", {}).get("labels") == CLAIMED_LABEL:
+                    return [{"number": 55, "body": issue_body, "updated_at": iso(now)}]
+                return []
+            if method == "GET" and path == "/issues/55/comments":
+                return [
+                    {"body": CLAIM_MARKER + json.dumps(claim), "created_at": iso(now - timedelta(minutes=1))},
+                    {"body": RESULT_MARKER + json.dumps(result)},
+                ]
+            return None
+
+        with patch.object(queue, "_request", side_effect=fake_request):
+            self.assertEqual(queue.sync_claims_and_results(), 1)
+
+        self.assertTrue(any(
+            method == "PATCH" and path == "/issues/55" and
+            kwargs["json"]["state"] == "closed"
+            for method, path, kwargs in calls
+        ))
+
+
+if __name__ == "__main__":
+    unittest.main()

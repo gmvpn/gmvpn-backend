@@ -118,6 +118,7 @@ class Database:
                         first_seen TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
                         last_seen TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
                         last_status TEXT NOT NULL DEFAULT 'unknown',
+                        last_test_core TEXT NOT NULL DEFAULT 'unknown',
                         pass_streak INTEGER NOT NULL DEFAULT 0,
                         fail_streak INTEGER NOT NULL DEFAULT 0,
                         latency_ms INTEGER,
@@ -135,6 +136,7 @@ class Database:
                     ("first_seen", "TEXT"),
                     ("last_seen", "TEXT"),
                     ("last_status", "TEXT NOT NULL DEFAULT 'unknown'"),
+                    ("last_test_core", "TEXT NOT NULL DEFAULT 'unknown'"),
                     ("pass_streak", "INTEGER NOT NULL DEFAULT 0"),
                     ("fail_streak", "INTEGER NOT NULL DEFAULT 0"),
                     ("latency_ms", "INTEGER"),
@@ -166,6 +168,48 @@ class Database:
                     ("test_duration_ms", "INTEGER"),
                 ]:
                     self._add_column(cur, "config_checks", name, declaration)
+                # Normalize legacy infrastructure errors into the tri-state model.
+                cur.execute("UPDATE config_checks SET status='inconclusive' WHERE status='error'")
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS probe_jobs (
+                        job_id TEXT PRIMARY KEY,
+                        link_hash TEXT NOT NULL REFERENCES raw_configs(link_hash) ON DELETE CASCADE,
+                        issue_number INTEGER UNIQUE,
+                        status TEXT NOT NULL DEFAULT 'queued',
+                        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                        probe_id TEXT,
+                        result_json TEXT
+                    )
+                """)
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_probe_jobs_status
+                    ON probe_jobs(status, created_at)
+                """)
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS probe_results (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        job_id TEXT NOT NULL UNIQUE,
+                        link_hash TEXT NOT NULL REFERENCES raw_configs(link_hash) ON DELETE CASCADE,
+                        probe_id TEXT NOT NULL,
+                        overall_status TEXT NOT NULL,
+                        health_status TEXT,
+                        speed_status TEXT,
+                        speed_kbps REAL,
+                        direct_speed_kbps REAL,
+                        health_ttfb_ms INTEGER,
+                        speed_ttfb_ms INTEGER,
+                        duration_ms INTEGER,
+                        failure_reason TEXT,
+                        network_json TEXT,
+                        submitted_at TEXT NOT NULL,
+                        received_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                    )
+                """)
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_probe_results_link_time
+                    ON probe_results(link_hash, received_at DESC)
+                """)
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS config_refresh_state (
                         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -198,18 +242,38 @@ class Database:
                             (link_hash,),
                         )
                         continue
-                    latest_status = checks[0]["status"]
+                    latest_status = next(
+                        (check["status"] for check in checks
+                         if check["status"] in {"pass", "fail"}),
+                        "unknown",
+                    )
                     fail_streak = 0
                     for check in checks:
                         if check["status"] == "pass":
                             break
-                        fail_streak += 1
+                        if check["status"] == "fail":
+                            fail_streak += 1
                     cur.execute(
                         "UPDATE raw_configs SET last_status=?,fail_streak=?,pass_streak=0,is_active=1 WHERE link_hash=?",
                         (latest_status, fail_streak, link_hash),
                     )
-                cur.execute("DELETE FROM raw_configs WHERE last_status='blocked' AND fail_streak>=?", (self.settings.max_fail_streak,))
-                cur.execute("DELETE FROM raw_configs WHERE fail_streak>=?", (self.settings.max_fail_streak,))
+                cur.execute("""
+                    WITH recent AS (
+                        SELECT link_hash,status,
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                               ) AS rn
+                        FROM config_checks
+                    )
+                    DELETE FROM raw_configs
+                    WHERE link_hash IN (
+                        SELECT link_hash FROM recent
+                        WHERE rn<=?
+                        GROUP BY link_hash
+                        HAVING COUNT(*)=? AND
+                               SUM(CASE WHEN status='pass' THEN 1 ELSE 0 END)=0
+                    )
+                """, (self.settings.max_fail_streak, self.settings.max_fail_streak))
 
     def ensure_dedup_schema(self):
         with self.connect() as conn:
@@ -323,7 +387,17 @@ class Database:
             return bool(row["pending"])
 
     def fetch_pending_configs(self, limit=100, status=None, max_age_seconds=None, cycle_started_at=None) -> List[dict]:
+        # A config must not be retested more than once per hour. During an
+        # unfinished refresh cycle, only configs not yet tested in that cycle
+        # are eligible; this prevents old PASS rows from starving newly
+        # ingested configs and keeps ingestion paused until the cycle drains.
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        params = [cutoff]
+        cycle_filter = ""
+        if cycle_started_at:
+            cycle_filter = " AND (l.checked_at IS NULL OR l.checked_at < ?)"
+            params.append(_db_timestamp(cycle_started_at))
+        params.append(max(0, min(int(limit), 100)))
         with self.connect() as conn:
             rows = conn.execute("""
                 WITH ranked AS (
@@ -338,14 +412,15 @@ class Database:
                        l.checked_at AS last_test_at
                 FROM raw_configs r LEFT JOIN latest l ON l.link_hash=r.link_hash
                 WHERE r.is_active=1 AND (l.checked_at IS NULL OR l.checked_at<=?)
+                """ + cycle_filter + """
                 ORDER BY CASE
-                    WHEN r.last_status='pass' THEN 1
+                    WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 1
                     WHEN COALESCE(r.fail_streak,0)>=2 AND r.last_status IN('fail','inconclusive','error') THEN 2
-                    WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 3
+                    WHEN r.last_status IN('fail','inconclusive','error') THEN 3
                     ELSE 4 END,
                     COALESCE(l.checked_at,'') ASC,r.first_seen ASC,r.id ASC
                 LIMIT ?
-            """, (cutoff, max(0, min(int(limit), 100)))).fetchall()
+            """, tuple(params)).fetchall()
             return [{
                 "link": row["link"], "link_hash": row["link_hash"],
                 "protocol": row["protocol"], "channel": row["channel"],
@@ -383,18 +458,34 @@ class Database:
     def get_config_stats(self) -> dict:
         with self.connect() as conn:
             rows = conn.execute("""
-                SELECT last_status,is_active,COUNT(*) AS total,
-                       SUM(CASE WHEN published_count>0 THEN 1 ELSE 0 END) AS published
-                FROM raw_configs GROUP BY last_status,is_active
+                SELECT r.last_status AS definitive_status,
+                       COALESCE(latest.status,r.last_status,'unknown') AS last_status,
+                       r.is_active,COUNT(*) AS total,
+                       SUM(CASE WHEN r.published_count>0 THEN 1 ELSE 0 END) AS published
+                FROM raw_configs r
+                LEFT JOIN config_checks latest
+                  ON latest.id=(
+                    SELECT c.id FROM config_checks c
+                    WHERE c.link_hash=r.link_hash
+                    ORDER BY c.checked_at DESC,c.id DESC LIMIT 1
+                  )
+                GROUP BY definitive_status,last_status,r.is_active
             """).fetchall()
-        stats = {"total": 0, "active": 0, "inactive": 0, "published": 0, "statuses": {}}
+        stats = {
+            "total": 0, "active": 0, "inactive": 0, "published": 0,
+            "statuses": {}, "definitive_statuses": {},
+        }
         for row in rows:
             status = row["last_status"] or "unknown"
+            definitive = row["definitive_status"] or "unknown"
             count = row["total"]
             stats["total"] += count
             stats["active" if row["is_active"] else "inactive"] += count
             stats["published"] += row["published"] or 0
             stats["statuses"][status] = stats["statuses"].get(status, 0) + count
+            stats["definitive_statuses"][definitive] = (
+                stats["definitive_statuses"].get(definitive, 0) + count
+            )
         return stats
 
     def delete_expired_configs(self, max_age_hours: int = 24) -> int:
@@ -428,8 +519,11 @@ class Database:
 
     def mark_config_result(self, link_hash, status, latency_ms=None, details="",
                            probe_latency_ms=None, download_speed_kbps=None,
-                           test_duration_ms=None):
-        if status not in {"pass", "fail", "inconclusive", "error"}:
+                           test_duration_ms=None, test_core="xray"):
+        # Legacy infrastructure "error" is normalized into the tri-state model.
+        if status == "error":
+            status = "inconclusive"
+        if status not in {"pass", "fail", "inconclusive"}:
             raise ValueError(f"Unsupported config test status: {status}")
         with self.connect() as conn:
             conn.execute("""
@@ -438,21 +532,212 @@ class Database:
                     download_speed_kbps,test_duration_ms,details,checked_at
                 ) VALUES(?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
             """, (link_hash,status,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,details))
+            if status in {"pass", "fail"}:
+                conn.execute("""
+                    UPDATE raw_configs SET last_status=?,last_test_core=?,
+                        latency_ms=?,probe_latency_ms=?,download_speed_kbps=?,
+                        test_duration_ms=?,
+                        pass_streak=CASE WHEN ?='pass' THEN pass_streak+1 ELSE 0 END,
+                        fail_streak=CASE WHEN ?='pass' THEN 0 ELSE fail_streak+1 END
+                    WHERE link_hash=?
+                """, (
+                    status,test_core,latency_ms,probe_latency_ms,download_speed_kbps,
+                    test_duration_ms,status,status,link_hash
+                ))
+            # Delete only when the latest N recorded attempts contain no PASS.
+            # INCONCLUSIVE counts as an attempt in this rolling window, but it
+            # never increments the FAIL streak or overwrites the last verdict.
+            window = max(1, int(self.settings.max_fail_streak))
+            recent = conn.execute(
+                "SELECT status FROM config_checks WHERE link_hash=? "
+                "ORDER BY checked_at DESC,id DESC LIMIT ?",
+                (link_hash, window),
+            ).fetchall()
+            if len(recent) == window and not any(row["status"] == "pass" for row in recent):
+                conn.execute("DELETE FROM raw_configs WHERE link_hash=?", (link_hash,))
+            # INCONCLUSIVE remains in immutable config_checks history and does
+            # not overwrite a definitive PASS/FAIL, its metrics, or either streak.
+
+    def get_probe_candidates(self, limit: int = 10) -> List[dict]:
+        """Select configs whose latest Backend attempt is PASS and which need a fresh mobile result."""
+        with self.connect() as conn:
+            rows = conn.execute("""
+                WITH latest_check AS (
+                    SELECT link_hash,status,checked_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                           ) AS rn
+                    FROM config_checks
+                ),
+                latest_probe AS (
+                    SELECT link_hash,submitted_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY link_hash ORDER BY submitted_at DESC,received_at DESC,id DESC
+                           ) AS rn
+                    FROM probe_results
+                )
+                SELECT r.link,r.link_hash,r.protocol,r.download_speed_kbps
+                FROM raw_configs r
+                JOIN latest_check c ON c.link_hash=r.link_hash AND c.rn=1 AND c.status='pass'
+                LEFT JOIN latest_probe p ON p.link_hash=r.link_hash AND p.rn=1
+                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
+                  AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
+                  AND (p.link_hash IS NULL OR p.submitted_at < c.checked_at)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM probe_jobs j
+                    WHERE j.link_hash=r.link_hash AND j.status IN ('queued','claimed')
+                  )
+                ORDER BY COALESCE(r.download_speed_kbps,0) DESC,
+                         r.last_seen DESC,r.id ASC
+                LIMIT ?
+            """, (max(0,min(int(limit),50)),)).fetchall()
+            return [dict(row) for row in rows]
+
+    def save_probe_job(self, job_id: str, link_hash: str, issue_number: int):
+        if not job_id or not link_hash or int(issue_number) <= 0:
+            raise ValueError("Probe job identity is invalid")
+        with self.connect() as conn:
+            config = conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+            if not config:
+                raise ValueError("Probe job references an unknown config hash")
+            existing = conn.execute(
+                "SELECT link_hash,issue_number FROM probe_jobs WHERE job_id=?", (job_id,)
+            ).fetchone()
+            if existing and (
+                existing["link_hash"] != link_hash or
+                int(existing["issue_number"] or 0) != int(issue_number)
+            ):
+                raise ValueError("Probe job identity conflicts with the persisted job")
             conn.execute("""
-                UPDATE raw_configs SET last_status=?,latency_ms=?,probe_latency_ms=?,
-                    download_speed_kbps=?,test_duration_ms=?,
-                    pass_streak=CASE WHEN ?='pass' THEN pass_streak+1 ELSE 0 END,
-                    fail_streak=CASE WHEN ?='pass' THEN 0 ELSE fail_streak+1 END
-                WHERE link_hash=?
-            """, (status,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,status,status,link_hash))
-            conn.execute("DELETE FROM raw_configs WHERE link_hash=? AND fail_streak>=?",
-                         (link_hash,self.settings.max_fail_streak))
+                INSERT INTO probe_jobs(job_id,link_hash,issue_number,status)
+                VALUES(?,?,?,'queued')
+                ON CONFLICT(job_id) DO UPDATE SET
+                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+            """, (job_id, link_hash, int(issue_number)))
+
+    def update_probe_job(self, job_id: str, status: str, probe_id=None, result_json=None):
+        if status not in {"queued", "claimed", "completed", "expired", "error"}:
+            raise ValueError(f"Unsupported Probe job status: {status}")
+        with self.connect() as conn:
+            conn.execute("""
+                UPDATE probe_jobs SET status=?,probe_id=COALESCE(?,probe_id),
+                    result_json=COALESCE(?,result_json),
+                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                WHERE job_id=?
+            """, (status, probe_id, result_json, job_id))
+
+    def save_probe_result(self, job_id: str, link_hash: str, result: dict) -> bool:
+        required = ("job_id","link_hash","probe_id","status","health_status","speed_status","submitted_at")
+        if not isinstance(result,dict) or any(result.get(key) in (None,"") for key in required):
+            raise ValueError("Probe result is missing required identity/status/timestamp fields")
+        if result["job_id"] != job_id or result["link_hash"] != link_hash:
+            raise ValueError("Probe result identity does not match its queued job")
+        if result.get("schema_version") != 1:
+            raise ValueError("Unsupported Probe result schema_version")
+
+        overall = str(result["status"]).upper()
+        health = str(result["health_status"]).upper()
+        speed = str(result["speed_status"]).upper()
+        allowed = {"PASS","FAIL","INCONCLUSIVE"}
+        if overall not in allowed or health not in allowed:
+            raise ValueError("Unsupported overall or Health Probe verdict")
+        if speed not in allowed | {"SKIPPED"}:
+            raise ValueError("Unsupported Speed Probe verdict")
+        if overall != health:
+            raise ValueError("Overall Probe verdict must preserve the Health verdict")
+        if (health == "PASS" and speed == "SKIPPED") or (health != "PASS" and speed != "SKIPPED"):
+            raise ValueError("Speed must run only after Health PASS")
+
+        for key in ("speed_kbps","direct_speed_kbps"):
+            value=result.get(key)
+            if value is not None and (
+                isinstance(value,bool) or not isinstance(value,(int,float))
+                or not math.isfinite(float(value)) or value < 0
+            ):
+                raise ValueError(f"Probe result field {key} must be a finite non-negative number or null")
+        for key in ("health_ttfb_ms","speed_ttfb_ms","duration_ms"):
+            value=result.get(key)
+            if value is not None and (
+                isinstance(value,bool) or not isinstance(value,int) or value < 0
+            ):
+                raise ValueError(f"Probe result field {key} must be a non-negative integer or null")
+
+        network=result.get("network")
+        if not isinstance(network,dict):
+            raise ValueError("Probe result is missing cellular network metadata")
+        network_verified=(
+            network.get("transport") == "CELLULAR" and
+            str(network.get("plmn")) == "43235" and
+            network.get("process_bound") is True
+        )
+        # An INCONCLUSIVE report may describe a lost/unverified route, but it
+        # can never authorize publication. PASS/FAIL require direct IranCell proof.
+        if overall != "INCONCLUSIVE" and not network_verified:
+            raise ValueError("Probe result lacks verified process-bound IranCell cellular evidence")
+
+        try:
+            submitted=datetime.fromisoformat(str(result["submitted_at"]).replace("Z","+00:00"))
+            if submitted.tzinfo is None:
+                submitted=submitted.replace(tzinfo=timezone.utc)
+            submitted=submitted.astimezone(timezone.utc)
+        except (TypeError,ValueError):
+            raise ValueError("Probe submitted_at must be a valid ISO-8601 timestamp")
+        now=datetime.now(timezone.utc)
+        if submitted > now + timedelta(minutes=5):
+            raise ValueError("Probe result timestamp is too far in the future")
+
+        with self.connect() as conn:
+            exists=conn.execute(
+                "SELECT 1 FROM probe_results WHERE job_id=?", (job_id,)
+            ).fetchone()
+            if exists:
+                return False
+            job=conn.execute(
+                "SELECT link_hash,status,probe_id,created_at FROM probe_jobs WHERE job_id=?",
+                (job_id,)
+            ).fetchone()
+            if not job or job["link_hash"] != link_hash:
+                raise ValueError("Probe result does not belong to a persisted job")
+            if job["status"] != "claimed" or job["probe_id"] != result["probe_id"]:
+                raise ValueError("Probe result was not submitted by the device holding the job claim")
+            created=datetime.fromisoformat(job["created_at"].replace("Z","+00:00"))
+            if created.tzinfo is None:
+                created=created.replace(tzinfo=timezone.utc)
+            if submitted < created.astimezone(timezone.utc):
+                raise ValueError("Probe result predates its queued job")
+            conn.execute("""
+                INSERT INTO probe_results(
+                    job_id,link_hash,probe_id,overall_status,health_status,speed_status,
+                    speed_kbps,direct_speed_kbps,health_ttfb_ms,speed_ttfb_ms,
+                    duration_ms,failure_reason,network_json,submitted_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,(
+                job_id,link_hash,result["probe_id"],overall,health,speed,
+                result.get("speed_kbps"),result.get("direct_speed_kbps"),
+                result.get("health_ttfb_ms"),result.get("speed_ttfb_ms"),
+                result.get("duration_ms"),result.get("failure_reason"),
+                __import__("json").dumps(network,ensure_ascii=False),
+                submitted.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            ))
+            conn.execute("""
+                UPDATE probe_jobs SET status='completed',probe_id=?,result_json=?,
+                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                WHERE job_id=?
+            """,(result["probe_id"],__import__("json").dumps(result,ensure_ascii=False),job_id))
+            return True
+
+    def get_probe_result_count(self) -> int:
+        with self.connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS n FROM probe_results").fetchone()
+            return int(row["n"])
 
     def get_publish_candidates(self, limit: int = 50) -> List[str]:
         with self.connect() as conn:
             rows = conn.execute("""
                 SELECT r.link FROM raw_configs r
-                WHERE r.is_active=1 AND r.last_status='pass'
+                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
                   AND EXISTS(
                     SELECT 1 FROM config_checks c
                     WHERE c.link_hash=r.link_hash AND c.status='pass'
@@ -478,8 +763,25 @@ class Database:
             """, hashes)
 
     def archive_failed(self):
+        window = max(1, int(self.settings.max_fail_streak))
         with self.connect() as conn:
-            conn.execute("DELETE FROM raw_configs WHERE fail_streak>=?", (self.settings.max_fail_streak,))
+            conn.execute("""
+                WITH recent AS (
+                    SELECT link_hash,status,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                           ) AS rn
+                    FROM config_checks
+                )
+                DELETE FROM raw_configs
+                WHERE link_hash IN (
+                    SELECT link_hash FROM recent
+                    WHERE rn<=?
+                    GROUP BY link_hash
+                    HAVING COUNT(*)=? AND
+                           SUM(CASE WHEN status='pass' THEN 1 ELSE 0 END)=0
+                )
+            """, (window, window))
 
     def clean_duplicate_links(self):
         # link_hash and link are unique in the SQLite schema; this is retained
@@ -492,24 +794,46 @@ class Database:
 
 
     def get_ranked_subscription_configs(self, limit: int = 500) -> List[str]:
-        """Return the complete currently healthy pool, ranked by measured quality."""
+        """Return only fresh Xray PASS configs independently confirmed by the mobile Probe."""
         with self.connect() as conn:
-            rows = conn.execute("""
+            rows=conn.execute("""
+                WITH latest_check AS (
+                    SELECT link_hash,status,checked_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                           ) AS rn
+                    FROM config_checks
+                ),
+                latest_probe AS (
+                    SELECT link_hash,job_id,probe_id,overall_status,health_status,
+                           submitted_at,network_json,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY link_hash ORDER BY submitted_at DESC,received_at DESC,id DESC
+                           ) AS rn
+                    FROM probe_results
+                )
                 SELECT r.link
                 FROM raw_configs r
-                WHERE r.is_active=1 AND r.last_status='pass'
-                  AND EXISTS(
-                    SELECT 1 FROM config_checks c
-                    WHERE c.link_hash=r.link_hash AND c.status='pass'
-                  )
-                ORDER BY
-                    COALESCE(r.download_speed_kbps,0) DESC,
-                    COALESCE(r.probe_latency_ms,999999) ASC,
-                    r.pass_streak DESC,
-                    r.last_seen DESC,
-                    r.id ASC
+                JOIN latest_check c
+                  ON c.link_hash=r.link_hash AND c.rn=1 AND c.status='pass'
+                JOIN latest_probe p
+                  ON p.link_hash=r.link_hash AND p.rn=1
+                JOIN probe_jobs j
+                  ON j.job_id=p.job_id AND j.link_hash=r.link_hash
+                 AND j.status='completed' AND j.probe_id=p.probe_id
+                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
+                  AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
+                  AND p.overall_status='PASS' AND p.health_status='PASS'
+                  AND p.submitted_at>=c.checked_at
+                  AND p.submitted_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
+                  AND json_extract(p.network_json,'$.transport')='CELLULAR'
+                  AND json_extract(p.network_json,'$.plmn')='43235'
+                  AND json_extract(p.network_json,'$.process_bound')=1
+                ORDER BY COALESCE(r.download_speed_kbps,0) DESC,
+                         COALESCE(r.probe_latency_ms,999999) ASC,
+                         r.pass_streak DESC,r.last_seen DESC,r.id ASC
                 LIMIT ?
-            """, (max(0, int(limit)),)).fetchall()
+            """,(max(0,int(limit)),)).fetchall()
             return [row["link"] for row in rows]
 
     def get_scheduler_state(self) -> dict:
@@ -545,8 +869,29 @@ class Database:
             ).fetchone()
             return bool(row["due"])
 
-    def mark_run_started(self):
+    def try_mark_run_started(self, force: bool = False) -> bool:
+        """Atomically acquire the single-run scheduler lease.
+
+        BEGIN IMMEDIATE serializes competing schedulers before they inspect or
+        update scheduler_state. A forced run may bypass cooldown, never an
+        already-running operation.
+        """
         with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT run_status,next_run_at FROM scheduler_state WHERE id=1"
+            ).fetchone()
+            if row and row["run_status"] == "running":
+                conn.rollback()
+                return False
+            if row and row["next_run_at"] and not force:
+                due = conn.execute(
+                    "SELECT datetime(?)<=datetime('now') AS due",
+                    (row["next_run_at"],),
+                ).fetchone()
+                if not due["due"]:
+                    conn.rollback()
+                    return False
             conn.execute("""
                 INSERT INTO scheduler_state(id,last_run_started_at,run_status)
                 VALUES(1,strftime('%Y-%m-%dT%H:%M:%fZ','now'),'running')
@@ -554,6 +899,13 @@ class Database:
                     last_run_started_at=excluded.last_run_started_at,
                     run_status='running'
             """)
+            conn.commit()
+            return True
+
+    def mark_run_started(self):
+        """Compatibility wrapper; new scheduled entrypoints use the atomic claim."""
+        if not self.try_mark_run_started(force=True):
+            raise RuntimeError("A backend operation is already running")
 
     def mark_run_finished(self, success: bool = True):
         status = "completed" if success else "failed"
@@ -591,6 +943,10 @@ class Database:
         conn = sqlite3.connect(self.db_path, timeout=60)
         try:
             conn.execute("PRAGMA busy_timeout=60000")
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            checkpoint = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if checkpoint and int(checkpoint[0]) != 0:
+                raise RuntimeError(
+                    "SQLite WAL checkpoint remained busy; refusing to persist an incomplete database snapshot"
+                )
         finally:
             conn.close()

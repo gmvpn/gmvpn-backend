@@ -74,14 +74,17 @@ class GitHubSubscriptionPublisher:
 
     def publish(self, limit: int = 500) -> Optional[str]:
         links = self.database.get_ranked_subscription_configs(limit=limit)
-        if not links:
-            print("No healthy configs; keeping the previous public subscription unchanged")
-            return None
-
-        payload = self.encode_subscription(links)
-        decoded = base64.b64decode(payload).decode("utf-8").splitlines()
-        if not decoded or len(decoded) != len(set(decoded)):
-            raise ValueError("Subscription validation failed")
+        if links:
+            payload = self.encode_subscription(links)
+            decoded = base64.b64decode(payload).decode("utf-8").splitlines()
+            if not decoded or len(decoded) != len(set(decoded)):
+                raise ValueError("Subscription validation failed")
+        else:
+            # Fail closed during the Xray migration: a feed from a previous core
+            # must not remain publicly active when no Xray-verified configs exist.
+            payload = b""
+            decoded = []
+            print("No fresh Xray and mobile Probe-verified configs; the public subscription will be cleared")
 
         headers = self._headers()
         self._ensure_branch(headers)
@@ -100,7 +103,7 @@ class GitHubSubscriptionPublisher:
             current.raise_for_status()
 
         body = {
-            "message": f"Publish ranked subscription ({len(decoded)} configs)",
+            "message": (f"Publish ranked Xray and Probe-verified subscription ({len(decoded)} configs)" if decoded else "Clear subscription: no fresh Xray and Probe-verified configs"),
             "content": payload.decode("ascii"),
             "branch": self.branch,
         }
@@ -110,5 +113,6 @@ class GitHubSubscriptionPublisher:
         response = requests.put(content_url, headers=headers, json=body, timeout=30)
         response.raise_for_status()
         commit_sha = response.json()["commit"]["sha"]
-        print(f"Published {len(decoded)} ranked configs to {self.repository}/{self.branch}/{self.path}")
+        action = "Published" if decoded else "Cleared"
+        print(f"{action} subscription ({len(decoded)} Xray and IranCell Probe-verified configs) at {self.repository}/{self.branch}/{self.path}")
         return commit_sha

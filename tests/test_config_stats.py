@@ -29,6 +29,23 @@ class ConfigStatsTests(unittest.TestCase):
             self.database.mark_config_result(link_hash, status, latency_ms=12)
         return link_hash
 
+    def add_mobile_pass(self, job_id, link_hash, issue_number):
+        self.database.save_probe_job(job_id, link_hash, issue_number)
+        self.database.update_probe_job(job_id, "claimed", "phone-1")
+        result = {
+            "schema_version": 1,
+            "job_id": job_id,
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": "PASS",
+            "health_status": "PASS",
+            "speed_status": "PASS",
+            "speed_kbps": 250.0,
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        self.database.save_probe_result(job_id, link_hash, result)
+
     def test_pending_configs_use_global_priority_and_one_hour_retest_floor(self):
         pass_hash = self.add_config("fixture://pass", "pass")
         fail_hash = self.add_config("fixture://fail", "fail")
@@ -61,6 +78,31 @@ class ConfigStatsTests(unittest.TestCase):
             [],
         )
 
+    def test_cycle_queue_excludes_configs_already_tested_in_current_cycle(self):
+        older_hash = self.add_config("fixture://before-cycle", "pass")
+        current_hash = self.add_config("fixture://during-cycle", "pass")
+        cycle_started = datetime.now(timezone.utc) - timedelta(hours=2)
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE config_checks SET checked_at=? WHERE link_hash=?",
+                ((cycle_started - timedelta(hours=1)).isoformat(), older_hash),
+            )
+            conn.execute(
+                "UPDATE config_checks SET checked_at=? WHERE link_hash=?",
+                ((cycle_started + timedelta(minutes=30)).isoformat(), current_hash),
+            )
+        pending = self.database.fetch_pending_configs(
+            limit=10, cycle_started_at=cycle_started.isoformat()
+        )
+        self.assertEqual([item["link_hash"] for item in pending], [older_hash])
+
+    def test_never_tested_configs_are_prioritized_over_old_non_passes(self):
+        failed_hash = self.add_config("fixture://failed-priority", "fail")
+        self.database.mark_config_result(failed_hash, "fail", details="second failure")
+        unknown_hash = self.add_config("fixture://never-tested")
+        pending = self.database.fetch_pending_configs(limit=10)
+        self.assertEqual(pending[0]["link_hash"], unknown_hash)
+
     def test_pass_result_is_persisted_and_resets_non_pass_streak(self):
         link_hash = self.add_config("fixture://streak")
         self.database.mark_config_result(link_hash, "error", details="temporary")
@@ -79,16 +121,21 @@ class ConfigStatsTests(unittest.TestCase):
         self.assertEqual(row["pass_streak"], 1)
         self.assertEqual(count, 2)
 
-    def test_error_result_counts_toward_non_pass_threshold(self):
+    def test_error_result_is_normalized_to_inconclusive_and_does_not_count_as_fail(self):
         link_hash = self.add_config("fixture://error")
-        self.database.mark_config_result(link_hash, "error", details="sing-box missing")
+        self.database.mark_config_result(link_hash, "error", details="Xray binary missing")
         with self.database.connect() as conn:
             row = conn.execute(
                 "SELECT last_status,fail_streak FROM raw_configs WHERE link_hash=?",
                 (link_hash,),
             ).fetchone()
-        self.assertEqual(row["last_status"], "error")
-        self.assertEqual(row["fail_streak"], 1)
+        self.assertEqual(row["last_status"], "unknown")
+        self.assertEqual(row["fail_streak"], 0)
+        with self.database.connect() as conn:
+            check = conn.execute(
+                "SELECT status FROM config_checks WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+        self.assertEqual(check["status"], "inconclusive")
 
     def test_database_returns_totals_and_counts_by_status(self):
         self.add_config("fixture://pass", "pass")
@@ -134,9 +181,44 @@ class ConfigStatsTests(unittest.TestCase):
         self.database.mark_config_result(slow_hash, "pass", probe_latency_ms=90, download_speed_kbps=120)
         self.database.mark_config_result(fast_hash, "pass", probe_latency_ms=25, download_speed_kbps=850)
         self.database.mark_config_result(failed_hash, "fail", probe_latency_ms=10, download_speed_kbps=2000)
+        self.add_mobile_pass("job-slow", slow_hash, 701)
+        self.add_mobile_pass("job-fast", fast_hash, 702)
         self.assertEqual(
             self.database.get_ranked_subscription_configs(limit=10),
             ["fixture://fast", "fixture://slow"],
+        )
+
+    def test_backend_pass_older_than_24_hours_is_not_a_probe_candidate(self):
+        link_hash = self.add_config("fixture://stale-xray")
+        self.database.mark_config_result(link_hash, "pass", latency_ms=10)
+        stale = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE config_checks SET checked_at=? WHERE link_hash=?",
+                (stale, link_hash),
+            )
+        self.add_mobile_pass("job-stale-xray", link_hash, 704)
+        self.assertEqual(self.database.get_probe_candidates(), [])
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+
+    def test_subscription_ignores_legacy_non_xray_pass_results(self):
+        link_hash = self.add_config("fixture://legacy-core")
+        self.database.mark_config_result(
+            link_hash, "pass", probe_latency_ms=10, download_speed_kbps=500,
+            test_core="legacy-core",
+        )
+        self.assertEqual(self.database.get_ranked_subscription_configs(limit=10), [])
+
+        self.database.mark_config_result(
+            link_hash, "pass", probe_latency_ms=8, download_speed_kbps=600,
+            test_core="xray",
+        )
+        # An Xray PASS alone is not enough; mobile Health must independently pass.
+        self.assertEqual(self.database.get_ranked_subscription_configs(limit=10), [])
+        self.add_mobile_pass("job-legacy-core", link_hash, 703)
+        self.assertEqual(
+            self.database.get_ranked_subscription_configs(limit=10),
+            ["fixture://legacy-core"],
         )
 
     def test_scheduler_waits_one_hour_after_completed_operation(self):

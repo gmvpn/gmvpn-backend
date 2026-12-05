@@ -46,13 +46,23 @@ class SubscriptionPublisherTests(unittest.TestCase):
         self.assertEqual(body["branch"], "gh-pages")
         self.assertEqual(get.call_count, 2)
 
-    def test_empty_healthy_pool_does_not_replace_previous_subscription(self):
+    def test_empty_xray_pool_clears_previous_subscription(self):
         database = SimpleNamespace(get_ranked_subscription_configs=lambda limit: [])
-        settings = SimpleNamespace(github_token="")
+        settings = SimpleNamespace(github_token="test-token")
         publisher = GitHubSubscriptionPublisher(settings, database)
-        with patch("app.subscription_publisher.requests.put") as put:
-            self.assertIsNone(publisher.publish())
-        put.assert_not_called()
+        branch = FakeResponse(200, {"object": {"sha": "branch-sha"}})
+        current_file = FakeResponse(200, {"sha": "old-subscription-sha"})
+        cleared = FakeResponse(200, {"commit": {"sha": "clear-commit"}})
+
+        with patch("app.subscription_publisher.requests.get", side_effect=[branch, current_file]), \
+             patch("app.subscription_publisher.requests.put", return_value=cleared) as put:
+            commit = publisher.publish()
+
+        self.assertEqual(commit, "clear-commit")
+        body = put.call_args.kwargs["json"]
+        self.assertEqual(body["content"], "")
+        self.assertEqual(body["sha"], "old-subscription-sha")
+        self.assertIn("Clear subscription", body["message"])
 
 
 class ScheduledRunnerPublishingTests(unittest.IsolatedAsyncioTestCase):
