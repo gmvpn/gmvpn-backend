@@ -1648,6 +1648,7 @@ class ConfigTester:
         started,
         test_id,
         stage="all",
+        after_config_check=None,
     ):
         if not os.path.isfile(binary):
             _tester_debug("CORE_BINARY_MISSING", test_id=test_id, core=core_name, binary=binary)
@@ -1729,6 +1730,20 @@ class ConfigTester:
                         f"TEST_ID={test_id}: {detail}"
                     ),
                 }
+
+            # Xray's own parser is authoritative. Only after it accepts the
+            # generated config do we perform external DNS resolution and
+            # substitute the resolved address before starting the core.
+            if after_config_check is not None:
+                config = after_config_check(config)
+                with open(config_path, "w", encoding="utf-8") as config_file:
+                    json.dump(config, config_file, ensure_ascii=False)
+                _tester_debug(
+                    "CORE_CONFIG_POST_VALIDATION_PREPARED",
+                    test_id=test_id,
+                    core=core_name,
+                    config_file_bytes=os.path.getsize(config_path),
+                )
 
             with tempfile.TemporaryFile(
                 mode="w+t",
@@ -1901,25 +1916,6 @@ class ConfigTester:
 
         outbound = self._build_xray_outbound(link)
 
-        outbound = self._resolve_xray_outbound_server(
-            outbound
-        )
-
-        server = outbound["settings"]["vnext"][0]["address"] if outbound["protocol"] in {"vmess", "vless"} else (
-            outbound["settings"]["servers"][0]["address"] if outbound["protocol"] in {"trojan", "shadowsocks"}
-            else outbound["settings"].get("address")
-        )
-        port = outbound["settings"]["vnext"][0]["port"] if outbound["protocol"] in {"vmess", "vless"} else (
-            outbound["settings"]["servers"][0]["port"] if outbound["protocol"] in {"trojan", "shadowsocks"}
-            else outbound["settings"].get("port")
-        )
-        if self.debug_enabled and outbound["protocol"] != "hysteria":
-            _tester_debug("PROXY_SERVER_TCP_DIAGNOSTIC", test_id=test_id, core="xray",
-                          server=server, port=port, **_diagnose_tcp_reachability(server, port))
-        elif self.debug_enabled:
-            _tester_debug("PROXY_SERVER_TCP_DIAGNOSTIC_SKIPPED", test_id=test_id, core="xray",
-                          protocol=outbound["protocol"], reason="UDP-based transport; TCP probe is not applicable")
-
         local_port = self._unused_port()
 
         config = {
@@ -1942,6 +1938,46 @@ class ConfigTester:
             ],
         }
 
+        def resolve_after_xray_validation(validated_config):
+            # Do not let DNS/network failures mask a malformed or unsupported
+            # Xray config. The pinned Xray binary must accept the exact
+            # generated outbound before any external DNS lookup is attempted.
+            resolved_outbound = self._resolve_xray_outbound_server(
+                validated_config["outbounds"][0]
+            )
+            validated_config["outbounds"][0] = resolved_outbound
+
+            protocol = resolved_outbound["protocol"]
+            if protocol in {"vmess", "vless"}:
+                server = resolved_outbound["settings"]["vnext"][0]["address"]
+                port = resolved_outbound["settings"]["vnext"][0]["port"]
+            elif protocol in {"trojan", "shadowsocks"}:
+                server = resolved_outbound["settings"]["servers"][0]["address"]
+                port = resolved_outbound["settings"]["servers"][0]["port"]
+            else:
+                server = resolved_outbound["settings"].get("address")
+                port = resolved_outbound["settings"].get("port")
+
+            if self.debug_enabled and protocol != "hysteria":
+                _tester_debug(
+                    "PROXY_SERVER_TCP_DIAGNOSTIC",
+                    test_id=test_id,
+                    core="xray",
+                    server=server,
+                    port=port,
+                    **_diagnose_tcp_reachability(server, port),
+                )
+            elif self.debug_enabled:
+                _tester_debug(
+                    "PROXY_SERVER_TCP_DIAGNOSTIC_SKIPPED",
+                    test_id=test_id,
+                    core="xray",
+                    protocol=protocol,
+                    reason="UDP-based transport; TCP probe is not applicable",
+                )
+
+            return validated_config
+
         return self._run_core_probe(
             self.xray_bin,
             "xray",
@@ -1949,6 +1985,7 @@ class ConfigTester:
             started,
             test_id,
             stage=stage,
+            after_config_check=resolve_after_xray_validation,
         )
 
     # =========================================================
