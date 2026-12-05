@@ -68,10 +68,21 @@ class ProbeGitHubQueue:
                     raise
 
     def _list_issues(self, labels, state="open"):
-        return self._request(
-            "GET", "/issues",
-            params={"state": state, "labels": ",".join(labels), "per_page": 100},
-        )
+        issues = []
+        for page in range(1, 11):
+            batch = self._request(
+                "GET", "/issues",
+                params={
+                    "state": state, "labels": ",".join(labels),
+                    "per_page": 100, "page": page,
+                },
+            )
+            if not batch:
+                break
+            issues.extend(batch)
+            if len(batch) < 100:
+                break
+        return issues
 
     @staticmethod
     def _issue_payload(body):
