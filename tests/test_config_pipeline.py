@@ -541,7 +541,7 @@ class ConfigPipelineTests(unittest.TestCase):
     def test_invalid_configs_and_tester_errors_are_distinguished(self):
         with patch.object(self.tester, "_probe_through_proxy", side_effect=ValueError("unsupported fixture")):
             self.assertEqual(self.tester.test_link("vless://uuid@example.com:443?security=tls")["status"], "fail")
-        with patch.object(self.tester, "_probe_through_proxy", side_effect=FileNotFoundError("sing-box missing")):
+        with patch.object(self.tester, "_probe_through_proxy", side_effect=FileNotFoundError("Xray binary missing")):
             self.assertEqual(self.tester.test_link("vless://uuid@example.com:443?security=tls")["status"], "error")
 
     def test_unexpected_http_403_is_preserved_without_protocol_assumption(self):
@@ -558,10 +558,10 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertIn("HTTP response status: 403", result["details"])
         self.assertNotIn("VLESS", result["details"])
 
-    def test_sing_box_timeouts_are_configurable(self):
+    def test_xray_timeouts_are_configurable(self):
         with patch.dict("os.environ", {
-            "SING_BOX_CHECK_TIMEOUT": "45",
-            "SING_BOX_STARTUP_TIMEOUT": "40",
+            "XRAY_CHECK_TIMEOUT": "45",
+            "XRAY_STARTUP_TIMEOUT": "40",
         }):
             tester = ConfigTester(None)
 
@@ -764,7 +764,7 @@ class ConfigPipelineTests(unittest.TestCase):
             return_value=(True, 220.0, "256 KiB speed sample passed"),
         ) as speed:
             result = self.tester._probe_requests(
-                1080, time.perf_counter(), "sing-box", None, "health-pass"
+                1080, time.perf_counter(), "xray", None, "health-pass"
             )
 
         self.assertEqual(result["status"], "pass")
@@ -782,7 +782,7 @@ class ConfigPipelineTests(unittest.TestCase):
             "_download_speed_through_proxy",
         ) as speed:
             result = self.tester._probe_requests(
-                1080, time.perf_counter(), "sing-box", None, "health-failed"
+                1080, time.perf_counter(), "xray", None, "health-failed"
             )
 
         self.assertEqual(result["status"], "inconclusive")
@@ -802,7 +802,7 @@ class ConfigPipelineTests(unittest.TestCase):
             "_download_speed_through_proxy",
         ) as speed:
             result = self.tester._probe_requests(
-                1080, time.perf_counter(), "sing-box", None, "small-transfer-failed"
+                1080, time.perf_counter(), "xray", None, "small-transfer-failed"
             )
 
         self.assertEqual(result["status"], "inconclusive")
@@ -824,7 +824,7 @@ class ConfigPipelineTests(unittest.TestCase):
             return_value=(False, 0.0, "both 256 KiB endpoints failed"),
         ):
             result = self.tester._probe_requests(
-                1080, time.perf_counter(), "sing-box", None, "speed-failed"
+                1080, time.perf_counter(), "xray", None, "speed-failed"
             )
 
         self.assertEqual(result["status"], "pass")
