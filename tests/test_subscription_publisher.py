@@ -33,8 +33,7 @@ class SubscriptionPublisherTests(unittest.TestCase):
         missing_file = FakeResponse(404)
         saved = FakeResponse(201, {"commit": {"sha": "published-commit"}})
 
-        with patch("app.subscription_publisher.requests.get", side_effect=[branch, missing_file]) as get, \\
-             patch("app.subscription_publisher.requests.put", return_value=saved) as put:
+        with patch("app.subscription_publisher.requests.get", side_effect=[branch, missing_file]) as get, patch("app.subscription_publisher.requests.put", return_value=saved) as put:
             commit = publisher.publish(limit=10)
 
         self.assertEqual(commit, "published-commit")
@@ -78,7 +77,6 @@ class ScheduledRunnerPublishingTests(unittest.IsolatedAsyncioTestCase):
                 self.remaining = [100, 100, 20]
 
             def run_pending_tests(self, limit, cycle_started_at):
-                self.assert_limit = limit
                 return self.remaining.pop(0)
 
         class FakePublisher:
@@ -101,9 +99,7 @@ class ScheduledRunnerPublishingTests(unittest.IsolatedAsyncioTestCase):
         def checkpoint(_database):
             events.append(("checkpoint", None))
 
-        with patch("run_scheduled.ConfigTester", FakeTester), \\
-             patch("run_scheduled.GitHubSubscriptionPublisher", FakePublisher), \\
-             patch("run_scheduled.checkpoint_database", side_effect=checkpoint):
+        with patch("run_scheduled.ConfigTester", FakeTester), patch("run_scheduled.GitHubSubscriptionPublisher", FakePublisher), patch("run_scheduled.checkpoint_database", side_effect=checkpoint):
             tested, last_commit = await run_operation(settings, database)
 
         self.assertEqual(tested, 220)
