@@ -9,6 +9,7 @@ from unittest.mock import patch
 from app.db import Database
 from app.probe_queue import (
     CLAIMED_LABEL,
+    CLAIM_MARKER,
     COMPLETED_LABEL,
     JOB_LABEL,
     QUEUE_LABEL,
