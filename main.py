@@ -51,7 +51,8 @@ def main():
             raise RuntimeError("Set TG_API_ID and TG_API_HASH in the environment or .env file")
         if not settings.publish_channel:
             raise RuntimeError("Set PUBLISH_CHANNEL in the environment or .env file")
-        publisher = TelegramPublisher(settings, database)
+        tester = ConfigTester(database)
+        publisher = TelegramPublisher(settings, database, tester.internet_monitor)
         async def _run_publish():
             return await publisher.publish_pending(limit=settings.publish_limit)
         published = asyncio.run(_run_publish())
@@ -78,7 +79,7 @@ def main():
         scraper = TelegramScraper(settings, database)
         subscription = GitHubSubscriptionCollector(settings, database)
         tester = ConfigTester(database)
-        publisher = TelegramPublisher(settings, database)
+        publisher = TelegramPublisher(settings, database, tester.internet_monitor)
         async def _run_cycle():
             # Start a new cycle only after every active config from the previous
             # cycle has a persisted test result.
