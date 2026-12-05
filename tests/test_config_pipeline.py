@@ -893,6 +893,20 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertIsNone(result["download_speed_kbps"])
         self.assertIn("SPEED=FAIL", result["details"])
 
+    def test_speed_stage_reports_fail_when_no_proxy_target_completes(self):
+        with patch.object(
+            self.tester,
+            "_download_speed_through_proxy",
+            return_value=(False, 18.0, "partial transfer only"),
+        ):
+            result = self.tester._probe_requests(
+                1080, time.perf_counter(), "xray", None, "speed-failed",
+                stage="speed",
+            )
+        self.assertEqual(result["status"], "fail")
+        self.assertEqual(result["download_speed_kbps"], 18.0)
+        self.assertIn("SPEED=FAIL", result["details"])
+
     def test_test_link_cancels_without_persistable_result_when_direct_internet_is_offline(self):
         self.tester.internet_monitor.confirm_online = lambda: False
         result = self.tester.test_link(
