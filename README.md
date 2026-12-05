@@ -17,7 +17,7 @@ The source repository `mahdishouryabi/codespaces-blank` is only the import origi
 3. The next operation is scheduled one hour after the previous operation finishes. A manual workflow dispatch can optionally bypass the cooldown.
 4. SQLite uses WAL, a 60-second busy timeout, foreign keys, NORMAL synchronous mode and serialized write transactions.
 5. The runner checks out `backend-data` and stores the database on the runner's local disk. It checkpoints the WAL and commits the database after every test batch.
-6. Only configs whose current status is PASS are included in the ranked subscription. If there are no healthy configs or publishing fails, the previous subscription is retained.
+6. A config enters the public subscription only when its latest Backend Xray attempt is PASS and its latest mobile Probe Health result is PASS, tied to that same Backend PASS. Probe evidence must be no older than 24 hours and must prove process-bound IranCell cellular (PLMN 43235). Speed remains a separate metric and does not override Health acceptance. If no config satisfies every gate, the public feed is cleared; if GitHub result synchronization or publication fails, no new feed is published.
 
 The five-minute cron is only a due-check. It does not mean that tests run every five minutes; normal execution begins at the first check after the one-hour cooldown expires.
 
@@ -42,7 +42,7 @@ GitHub code search uses the built-in token. The workflow downloads only the pinn
 
 ## Mobile Probe queue
 
-The scheduled backend creates mobile verification jobs as GitHub Issues in this private repository. Only Xray-PASS candidates are queued. Each job contains the config link and requires the Android Probe to run Health followed by Speed on verified IranCell mobile data.
+The scheduled backend creates mobile verification jobs as GitHub Issues in this private repository. Only configs whose latest Backend Xray attempt is PASS are queued. Each job is bound to the exact config hash and requires the Android Probe to run Health followed by Speed on verified IranCell mobile data. A previous Probe result cannot authorize a newer Backend test: the Probe result timestamp must be at or after the latest Backend PASS.
 
 - Queue labels: `probe:queued`, `probe:claimed`, `probe:completed`, and `probe:job`.
 - Probe claims one issue at a time and posts a structured result comment.
@@ -50,7 +50,7 @@ The scheduled backend creates mobile verification jobs as GitHub Issues in this 
 - Verdict contract is tri-state: **PASS**, **FAIL**, or **INCONCLUSIVE**. Health PASS requires proxied HTTP 204 plus a complete 8 KiB transfer. Both proxy targets failing while direct internet is healthy is FAIL; an unavailable direct control, lost route, infrastructure error, or 120-second total Health+Speed budget per config is INCONCLUSIVE.
 - Speed is independent of acceptance: a complete 256 KiB proxy transfer is Speed PASS; incomplete transfer is Speed FAIL when direct internet is healthy. There is no minimum-speed threshold. A confirmed Health PASS remains the overall PASS even if Speed fails or times out; Speed is recorded separately.
 - INCONCLUSIVE/ERROR checks are kept in immutable history but do not overwrite the last definitive verdict or increment the FAIL streak. Only definitive FAILs advance that streak; a PASS resets it. A config is deleted when its latest three recorded attempts contain no PASS; INCONCLUSIVE counts as an attempt in this rolling three-result window, but not as a FAIL.
-- Backend imports completed results into separate `probe_jobs` and `probe_results` SQLite tables and validates overall/Health/Speed consistency. Mobile DPI results do not overwrite the GitHub Xray test result.
+- Backend imports completed results into separate `probe_jobs` and `probe_results` SQLite tables. It validates job/config identity, the winning unexpired claim and Probe ID, schema/version, verdict consistency, timestamps, and process-bound IranCell network evidence. Invalid reports are rejected and the issue is closed for a fresh job. Mobile DPI results do not overwrite the GitHub Xray test result.
 - The Probe credential must be a fine-grained token restricted to this private repository with **Issues: Read and write** only. Do not put the built-in Actions token or a full repository token in the APK.
 - The Probe app encrypts its replaceable credential with Android Keystore. Configure the token once on the phone; rotate/revoke it from GitHub if needed.
 
@@ -62,7 +62,7 @@ The database path is supplied as `SQLITE_PATH`. Scheduled runs use `../state/bac
 
 ## Public subscription visibility
 
-The subscription publisher writes a base64 feed to `gh-pages/subscription.txt` in the repository configured by `SUBSCRIPTION_REPOSITORY`. The public feed repository is `https://github.com/gmvpn/gmvpn-subscription`.
+The subscription publisher writes a base64 feed containing only fresh, independently verified configs to `gh-pages/subscription.txt` in the repository configured by `SUBSCRIPTION_REPOSITORY`. The public feed repository is `https://github.com/gmvpn/gmvpn-subscription`.
 
 This backend repository is **private** so its source and SQLite data remain private. Do not make it public: repository visibility applies to every branch, including `backend-data`, which contains the full database.
 
