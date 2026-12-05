@@ -78,10 +78,13 @@ async def run_operation(settings: Settings, database: Database):
 
     database.delete_expired_configs(max_age_hours=24)
     tester = ConfigTester(database)
+    publisher = GitHubSubscriptionPublisher(settings, database)
     total_tested = 0
+    batch_number = 0
+    published_sha = None
+    publish_attempted = False
 
     if tester.internet_monitor.confirm_online():
-        batch_number = 0
         while tester.internet_monitor.confirm_online():
             tested = await __import__("asyncio").to_thread(
                 tester.run_pending_tests,
@@ -91,15 +94,39 @@ async def run_operation(settings: Settings, database: Database):
             batch_number += 1
             total_tested += tested
             print(f"🧪 batch={batch_number}, tested={tested}, total={total_tested}", flush=True)
+
+            # Persist the completed batch before publishing it. If publication fails,
+            # the database checkpoint remains durable and the next run can retry.
             checkpoint_database(database)
+            published_sha = publisher.publish(
+                limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500"))
+            )
+            publish_attempted = True
+            if published_sha:
+                print(
+                    f"📦 subscription updated after batch={batch_number}, "
+                    f"commit={published_sha}",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"ℹ️ subscription unchanged after batch={batch_number}; "
+                    "no healthy configs available",
+                    flush=True,
+                )
+
             if tested < BATCH_SIZE:
                 break
     else:
         print("⏸️ Direct internet unavailable; test queue preserved for the next run")
 
-    # Subscription publishing replaces the former API as the client-facing feed.
-    publisher = GitHubSubscriptionPublisher(settings, database)
-    published_sha = publisher.publish(limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500")))
+    # Preserve the previous behavior for runs that had no test batch (for example,
+    # when direct internet is unavailable or there was nothing pending to test).
+    if not publish_attempted:
+        published_sha = publisher.publish(
+            limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500"))
+        )
+
     return total_tested, published_sha
 
 
