@@ -246,7 +246,7 @@ class Database:
             """, (dedup_hash,))
             semantic_match = cur.fetchone()
             if semantic_match:
-                canonical_hash = semantic_match["link_hash"]
+                canonical_hash = semantic_match["link_hash"] if hasattr(semantic_match, "keys") else semantic_match[0]
                 cur.execute("""
                     UPDATE raw_configs SET protocol=?,channel=?,message_id=?,message_date=?,
                         last_seen=strftime('%Y-%m-%dT%H:%M:%fZ','now'),is_active=1
