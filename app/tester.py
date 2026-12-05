@@ -2337,7 +2337,7 @@ class ConfigTester:
                             "test_duration_ms": None, "test_id": None,
                             "details": f"Tester health worker error: {type(exc).__name__}: {exc}",
                         }
-                    return result, config_started
+                    return result, time.monotonic() - config_started
 
                 with ThreadPoolExecutor(max_workers=self.test_workers) as pool:
                     futures = {
@@ -2346,15 +2346,15 @@ class ConfigTester:
                     }
                     for future in as_completed(futures):
                         item = futures[future]
-                        result, config_started = future.result()
-                        health_results[item["link_hash"]] = (item, result, config_started)
+                        result, health_elapsed_seconds = future.result()
+                        health_results[item["link_hash"]] = (item, result, health_elapsed_seconds)
 
                 if not self.internet_monitor.confirm_online():
                     interrupted = True
 
                 speed_queue = [
-                    (item, result, config_started)
-                    for item, result, config_started in health_results.values()
+                    (item, result, health_elapsed_seconds)
+                    for item, result, health_elapsed_seconds in health_results.values()
                     if result.get("status") == "pass"
                 ]
                 print(
@@ -2366,7 +2366,7 @@ class ConfigTester:
                 speed_completed = set()
                 # Only this loop performs 256 KiB speed tests: strictly one
                 # at a time, with no health worker from this group running.
-                for queue_index, (item, health_result, config_started) in enumerate(speed_queue, start=1):
+                for queue_index, (item, health_result, health_elapsed_seconds) in enumerate(speed_queue, start=1):
                     if interrupted or not self.internet_monitor.confirm_online():
                         interrupted = True
                         break
@@ -2374,7 +2374,10 @@ class ConfigTester:
                         f"🚀 Speed test {queue_index}/{len(speed_queue)}",
                         flush=True,
                     )
-                    remaining_seconds = 120.0 - (time.monotonic() - config_started)
+                    # Queue wait between the Health and Speed batches is not
+                    # test execution time; only Health's own runtime consumes
+                    # the shared 120-second per-config budget.
+                    remaining_seconds = 120.0 - health_elapsed_seconds
                     if remaining_seconds <= 0:
                         speed_result = {
                             "status": "inconclusive",
@@ -2423,7 +2426,7 @@ class ConfigTester:
                 # Persist each config once, after its health group and eligible
                 # speed queue have both finished. Preserve health PASS on an
                 # internet interruption, but do not persist explicit CANCELs.
-                for item, result, _config_started in health_results.values():
+                for item, result, _health_elapsed_seconds in health_results.values():
                     if result.get("status") == "cancel":
                         interrupted = True
                         continue
