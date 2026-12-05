@@ -489,3 +489,108 @@ class Database:
                 DELETE FROM raw_configs
                 WHERE id NOT IN (SELECT MIN(id) FROM raw_configs GROUP BY link_hash)
             """)
+
+
+    def get_ranked_subscription_configs(self, limit: int = 500) -> List[str]:
+        """Return the complete currently healthy pool, ranked by measured quality."""
+        with self.connect() as conn:
+            rows = conn.execute("""
+                SELECT r.link
+                FROM raw_configs r
+                WHERE r.is_active=1 AND r.last_status='pass'
+                  AND EXISTS(
+                    SELECT 1 FROM config_checks c
+                    WHERE c.link_hash=r.link_hash AND c.status='pass'
+                  )
+                ORDER BY
+                    COALESCE(r.download_speed_kbps,0) DESC,
+                    COALESCE(r.probe_latency_ms,999999) ASC,
+                    r.pass_streak DESC,
+                    r.last_seen DESC,
+                    r.id ASC
+                LIMIT ?
+            """, (max(0, int(limit)),)).fetchall()
+            return [row["link"] for row in rows]
+
+    def get_scheduler_state(self) -> dict:
+        with self.connect() as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS scheduler_state(
+                    id INTEGER PRIMARY KEY CHECK(id=1),
+                    last_run_started_at TEXT,
+                    last_test_finished_at TEXT,
+                    next_run_at TEXT,
+                    run_status TEXT NOT NULL DEFAULT 'idle'
+                )
+            """)
+            row = conn.execute("SELECT * FROM scheduler_state WHERE id=1").fetchone()
+            return dict(row) if row else {
+                "id": 1,
+                "last_run_started_at": None,
+                "last_test_finished_at": None,
+                "next_run_at": None,
+                "run_status": "idle",
+            }
+
+    def scheduler_is_due(self) -> bool:
+        state = self.get_scheduler_state()
+        if state["run_status"] == "running":
+            return False
+        if not state["next_run_at"]:
+            return True
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT datetime(?)<=datetime('now') AS due",
+                (state["next_run_at"],),
+            ).fetchone()
+            return bool(row["due"])
+
+    def mark_run_started(self):
+        with self.connect() as conn:
+            conn.execute("""
+                INSERT INTO scheduler_state(id,last_run_started_at,run_status)
+                VALUES(1,strftime('%Y-%m-%dT%H:%M:%fZ','now'),'running')
+                ON CONFLICT(id) DO UPDATE SET
+                    last_run_started_at=excluded.last_run_started_at,
+                    run_status='running'
+            """)
+
+    def mark_run_finished(self, success: bool = True):
+        status = "completed" if success else "failed"
+        with self.connect() as conn:
+            conn.execute("""
+                INSERT INTO scheduler_state(
+                    id,last_test_finished_at,next_run_at,run_status
+                ) VALUES(
+                    1,
+                    strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                    strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 hour'),
+                    ?
+                )
+                ON CONFLICT(id) DO UPDATE SET
+                    last_test_finished_at=excluded.last_test_finished_at,
+                    next_run_at=excluded.next_run_at,
+                    run_status=excluded.run_status
+            """, (status,))
+
+    def recover_interrupted_run(self):
+        """A new serialized workflow can only see 'running' after a prior runner died."""
+        with self.connect() as conn:
+            conn.execute("""
+                UPDATE scheduler_state
+                SET run_status='failed',
+                    last_test_finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                    next_run_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 hour')
+                WHERE id=1 AND run_status='running'
+            """)
+
+    def checkpoint(self):
+        """Fold the WAL into the main database before Git checkpoint/commit."""
+        if self.db_path == ":memory:":
+            return
+        conn = sqlite3.connect(self.db_path, timeout=60)
+        try:
+            conn.execute("PRAGMA busy_timeout=60000")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            conn.close()
