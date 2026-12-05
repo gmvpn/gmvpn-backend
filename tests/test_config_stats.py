@@ -158,5 +158,24 @@ class ConfigStatsTests(unittest.TestCase):
         self.assertFalse(self.database.scheduler_is_due())
 
 
+    def test_sqlite_serializes_concurrent_writers_without_losing_rows(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        def insert(index):
+            return self.database.insert_or_update_config(
+                f"fixture://parallel/{index}", "fixture", "parallel-test", index, None
+            )
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            hashes = list(pool.map(insert, range(24)))
+
+        self.assertEqual(len(set(hashes)), 24)
+        with self.database.connect() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) AS n FROM raw_configs WHERE channel='parallel-test'"
+            ).fetchone()["n"]
+        self.assertEqual(count, 24)
+
+
 if __name__ == "__main__":
     unittest.main()
