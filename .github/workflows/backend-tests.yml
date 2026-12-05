@@ -9,13 +9,13 @@ on:
       - feature/scheduler-sqlite-serialization
       - feature/probe-verdict-rules
       - feature/probe-subscription-gate
-      - feature/probe-subscription-gate
   pull_request:
     branches:
       - main
       - feature/probe-github-job-queue
       - feature/scheduler-sqlite-serialization
       - feature/probe-verdict-rules
+      - feature/probe-subscription-gate
   workflow_dispatch:
 
 permissions:
