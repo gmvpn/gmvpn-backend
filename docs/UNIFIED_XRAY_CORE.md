@@ -23,14 +23,14 @@ The authoritative machine-readable pin is `toolchain/xray-version.env`. Keep the
 - The backend tester defaults to Xray and rejects any non-Xray `TEST_CORE` value.
 - Android Probe must use libXray built from tag `v1.261031.0`.
 - GoatVPN must use the same libXray tag and the checked-in AAR provenance file at `app/libs/libXray.version`.
-- Do not silently fall back to sing-box or another core.
+- No fallback or secondary proxy core is permitted.
 - The release and Android package are different platform artifacts, but they must derive from the same Xray Core source commit.
 
 ## Protocol compatibility
 
 An Xray-only policy means that protocols unsupported by the pinned Xray release or by GMVPN's Xray outbound builder cannot be reported as PASS. Hysteria2 share links are converted to Xray's native Hysteria v2 outbound; ShadowsocksR is explicitly unsupported and remains INCONCLUSIVE. Unsupported configs must never be tested by a secondary core.
 
-Each config's current result records `last_test_core`. Rows migrated from the former sing-box workflow default to `unknown`; both subscription queries require `last_test_core='xray'`. If no Xray-verified configs remain, the publisher clears the public subscription instead of leaving a stale sing-box-only feed active. Publication is skipped while direct internet is unavailable.
+Each config's current result records `last_test_core`. Pre-standardization rows default to `unknown`; both subscription queries require `last_test_core='xray'`. If no Xray-verified configs remain, the publisher clears the public subscription instead of leaving a stale feed active. Publication is skipped while direct internet is unavailable.
 
 ## Required verification
 
@@ -38,4 +38,4 @@ Each config's current result records `last_test_core`. Rows migrated from the fo
 2. Confirm the Android libXray source tag and embedded Xray Core commit match this file.
 3. Run backend tests with `TEST_CORE=xray`.
 4. Run protocol/config test vectors through the backend tester, Android Probe, and GoatVPN adapter.
-5. Preserve BASIC test semantics, but never let historical sing-box PASS results satisfy Xray subscription eligibility; clear the public feed if no Xray-verified configs exist.
+5. Preserve BASIC test semantics, but never let historical non-Xray PASS results satisfy Xray subscription eligibility; clear the public feed if no Xray-verified configs exist.
