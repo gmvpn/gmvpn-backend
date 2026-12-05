@@ -17,7 +17,7 @@ The source repository `mahdishouryabi/codespaces-blank` is only the import origi
 3. The next operation is scheduled one hour after the previous operation finishes. A manual workflow dispatch can optionally bypass the cooldown.
 4. SQLite uses WAL, a 60-second busy timeout, foreign keys, NORMAL synchronous mode and serialized write transactions.
 5. The runner checks out `backend-data` and stores the database on the runner's local disk. It checkpoints the WAL and commits the database after every test batch.
-6. A config enters the public subscription only when its latest Backend Xray attempt is PASS and its latest mobile Probe Health result is PASS, tied to that same Backend PASS. Probe evidence must be no older than 24 hours and must prove process-bound IranCell cellular (PLMN 43235). Speed remains a separate metric and does not override Health acceptance. If no config satisfies every gate, the public feed is cleared; if GitHub result synchronization or publication fails, no new feed is published.
+6. A config enters the public subscription only when its latest Backend Xray attempt is PASS and its latest mobile Probe Health result is PASS, tied to that same Backend PASS. Both Backend and Probe evidence must be no older than 24 hours; accepted Probe evidence must prove process-bound IranCell cellular (PLMN 43235). Speed remains a separate metric and does not override Health acceptance. If no config satisfies every gate, the public feed is cleared; if GitHub result synchronization or publication fails, no new feed is published.
 
 The five-minute cron is only a due-check. It does not mean that tests run every five minutes; normal execution begins at the first check after the one-hour cooldown expires.
 
