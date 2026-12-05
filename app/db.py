@@ -118,6 +118,7 @@ class Database:
                         first_seen TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
                         last_seen TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
                         last_status TEXT NOT NULL DEFAULT 'unknown',
+                        last_test_core TEXT NOT NULL DEFAULT 'unknown',
                         pass_streak INTEGER NOT NULL DEFAULT 0,
                         fail_streak INTEGER NOT NULL DEFAULT 0,
                         latency_ms INTEGER,
@@ -135,6 +136,7 @@ class Database:
                     ("first_seen", "TEXT"),
                     ("last_seen", "TEXT"),
                     ("last_status", "TEXT NOT NULL DEFAULT 'unknown'"),
+                    ("last_test_core", "TEXT NOT NULL DEFAULT 'unknown'"),
                     ("pass_streak", "INTEGER NOT NULL DEFAULT 0"),
                     ("fail_streak", "INTEGER NOT NULL DEFAULT 0"),
                     ("latency_ms", "INTEGER"),
@@ -323,7 +325,17 @@ class Database:
             return bool(row["pending"])
 
     def fetch_pending_configs(self, limit=100, status=None, max_age_seconds=None, cycle_started_at=None) -> List[dict]:
+        # A config must not be retested more than once per hour. During an
+        # unfinished refresh cycle, only configs not yet tested in that cycle
+        # are eligible; this prevents old PASS rows from starving newly
+        # ingested configs and keeps ingestion paused until the cycle drains.
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        params = [cutoff]
+        cycle_filter = ""
+        if cycle_started_at:
+            cycle_filter = " AND (l.checked_at IS NULL OR l.checked_at < ?)"
+            params.append(_db_timestamp(cycle_started_at))
+        params.append(max(0, min(int(limit), 100)))
         with self.connect() as conn:
             rows = conn.execute("""
                 WITH ranked AS (
@@ -338,14 +350,15 @@ class Database:
                        l.checked_at AS last_test_at
                 FROM raw_configs r LEFT JOIN latest l ON l.link_hash=r.link_hash
                 WHERE r.is_active=1 AND (l.checked_at IS NULL OR l.checked_at<=?)
+                """ + cycle_filter + """
                 ORDER BY CASE
-                    WHEN r.last_status='pass' THEN 1
+                    WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 1
                     WHEN COALESCE(r.fail_streak,0)>=2 AND r.last_status IN('fail','inconclusive','error') THEN 2
-                    WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 3
+                    WHEN r.last_status IN('fail','inconclusive','error') THEN 3
                     ELSE 4 END,
                     COALESCE(l.checked_at,'') ASC,r.first_seen ASC,r.id ASC
                 LIMIT ?
-            """, (cutoff, max(0, min(int(limit), 100)))).fetchall()
+            """, tuple(params)).fetchall()
             return [{
                 "link": row["link"], "link_hash": row["link_hash"],
                 "protocol": row["protocol"], "channel": row["channel"],
@@ -428,7 +441,7 @@ class Database:
 
     def mark_config_result(self, link_hash, status, latency_ms=None, details="",
                            probe_latency_ms=None, download_speed_kbps=None,
-                           test_duration_ms=None):
+                           test_duration_ms=None, test_core="xray"):
         if status not in {"pass", "fail", "inconclusive", "error"}:
             raise ValueError(f"Unsupported config test status: {status}")
         with self.connect() as conn:
@@ -439,12 +452,12 @@ class Database:
                 ) VALUES(?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
             """, (link_hash,status,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,details))
             conn.execute("""
-                UPDATE raw_configs SET last_status=?,latency_ms=?,probe_latency_ms=?,
+                UPDATE raw_configs SET last_status=?,last_test_core=?,latency_ms=?,probe_latency_ms=?,
                     download_speed_kbps=?,test_duration_ms=?,
                     pass_streak=CASE WHEN ?='pass' THEN pass_streak+1 ELSE 0 END,
                     fail_streak=CASE WHEN ?='pass' THEN 0 ELSE fail_streak+1 END
                 WHERE link_hash=?
-            """, (status,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,status,status,link_hash))
+            """, (status,test_core,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,status,status,link_hash))
             conn.execute("DELETE FROM raw_configs WHERE link_hash=? AND fail_streak>=?",
                          (link_hash,self.settings.max_fail_streak))
 
@@ -452,7 +465,7 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("""
                 SELECT r.link FROM raw_configs r
-                WHERE r.is_active=1 AND r.last_status='pass'
+                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
                   AND EXISTS(
                     SELECT 1 FROM config_checks c
                     WHERE c.link_hash=r.link_hash AND c.status='pass'
@@ -497,7 +510,7 @@ class Database:
             rows = conn.execute("""
                 SELECT r.link
                 FROM raw_configs r
-                WHERE r.is_active=1 AND r.last_status='pass'
+                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
                   AND EXISTS(
                     SELECT 1 FROM config_checks c
                     WHERE c.link_hash=r.link_hash AND c.status='pass'

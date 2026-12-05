@@ -26,7 +26,7 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.ref_name }}
           path: src
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
@@ -62,24 +62,25 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Install sing-box
+      - name: Install pinned Xray Core
         if: steps.due.outputs.due == 'true'
+        working-directory: src
         run: |
-          mkdir -p "$RUNNER_TEMP/gmvpn-tools/sing-box"
-          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-amd64.tar.gz" \
-            | tar -xz --strip-components=1 -C "$RUNNER_TEMP/gmvpn-tools/sing-box"
-          chmod +x "$RUNNER_TEMP/gmvpn-tools/sing-box/sing-box"
-          "$RUNNER_TEMP/gmvpn-tools/sing-box/sing-box" version
-
-      - name: Install Xray
-        if: steps.due.outputs.due == 'true'
-        run: |
+          set -euo pipefail
+          source toolchain/xray-version.env
+          tag_commit="$(git ls-remote https://github.com/XTLS/Xray-core.git "refs/tags/v${XRAY_CORE_VERSION}^{}" | awk '{print $1}')"
+          if [ -z "$tag_commit" ]; then
+            tag_commit="$(git ls-remote https://github.com/XTLS/Xray-core.git "refs/tags/v${XRAY_CORE_VERSION}" | awk '{print $1}')"
+          fi
+          test "$tag_commit" = "$XRAY_CORE_COMMIT"
           mkdir -p "$RUNNER_TEMP/gmvpn-tools/xray"
           curl -fsSL -o "$RUNNER_TEMP/xray.zip" \
-            "https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-64.zip"
+            "https://github.com/XTLS/Xray-core/releases/download/v${XRAY_CORE_VERSION}/Xray-linux-64.zip"
           unzip -o "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/gmvpn-tools/xray"
           chmod +x "$RUNNER_TEMP/gmvpn-tools/xray/xray"
-          "$RUNNER_TEMP/gmvpn-tools/xray/xray" version
+          "$RUNNER_TEMP/gmvpn-tools/xray/xray" version | tee "$RUNNER_TEMP/xray-version.txt"
+          grep -F "Xray ${XRAY_CORE_VERSION}" "$RUNNER_TEMP/xray-version.txt"
+          echo "Pinned Xray source commit: ${XRAY_CORE_COMMIT}"
 
       - name: Run when due
         if: steps.due.outputs.due == 'true'
@@ -104,9 +105,8 @@ jobs:
           SUBSCRIPTION_LIMIT: "500"
           SUBSCRIPTION_BRANCH: gh-pages
           SUBSCRIPTION_FILE: subscription.txt
-          SING_BOX_BIN: ${{ runner.temp }}/gmvpn-tools/sing-box/sing-box
           XRAY_BIN: ${{ runner.temp }}/gmvpn-tools/xray/xray
-          TEST_CORE: sing-box
+          TEST_CORE: xray
           TEST_WORKERS: "1"
           PROXY_TEST_WORKERS: "1"
           PROXY_TEST_HARD_TIMEOUT: "120"
