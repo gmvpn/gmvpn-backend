@@ -513,6 +513,10 @@ class Database:
                     WHERE j.link_hash=r.link_hash
                       AND j.status IN ('queued','claimed','completed')
                   )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM probe_results p
+                    WHERE p.link_hash=r.link_hash
+                  )
                 ORDER BY COALESCE(r.download_speed_kbps,0) DESC,
                          r.last_seen DESC, r.id ASC
                 LIMIT ?
