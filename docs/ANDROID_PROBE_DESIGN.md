@@ -1,6 +1,6 @@
 # GMVPN Android Probe — Architecture Design
 
-Status: design proposal; no production behavior changed.
+Status: design proposal with core decision; no production behavior changed.
 Target device: Xiaomi Redmi Note 9S, Android 12 / MIUI 14, IranCell mobile data.
 Backend baseline: `main` at the time of this design.
 
@@ -69,7 +69,7 @@ Suggested modules:
 
 ## 4. Core integration and version policy
 
-The current workflow's selected core is sing-box 1.14.4. V1 should therefore use an Android libbox build pinned to sing-box 1.14.4, not a newer binary or a different implementation.
+The current workflow's selected core is sing-box 1.14.4 (baseline fact; migration target is Xray as specified below). V1 should therefore use an Android libbox build pinned to sing-box 1.14.4, not a newer binary or a different implementation.
 
 Prefer the Android libbox AAR/JNI integration over trying to execute a desktop Linux binary on Android. Run the native core in the Probe app process so process-level cellular binding applies to its sockets as well as Kotlin networking. The integration must prove this with the acceptance tests below.
 
@@ -92,11 +92,11 @@ Use Android's supported per-process network binding. Android documentation state
 
 ## 6. Test parity contract
 
-The Android test must mirror the audited backend behavior, not invent new acceptance thresholds.
+The Android test must mirror the audited backend behavior, not invent new acceptance thresholds. Port the existing test profile to Xray-native config generation; do not convert to sing-box JSON and then assume the Xray core can consume it.
 
 | Item | V1 behavior |
 |---|---|
-| Core | sing-box 1.14.4 |
+| Core | Xray-core pinned to the same release as Android libXray (proposed 26.11.9) |
 | Proxy inbound | local SOCKS, loopback only |
 | DNS | Cloudflare DoH, A + AAAA, A preferred, bound to IranCell |
 | Direct monitor | gstatic 204 + Cloudflare 204; both failing cancels |
@@ -175,7 +175,7 @@ A mobile FAIL must not erase a BASIC PASS; a BASIC FAIL must not be upgraded by 
 ## 11. Rollout
 
 Phase A: Android app shell, cellular binding diagnostics, and route verification only.
-Phase B: pinned libbox integration and one known test config.
+Phase B: pinned libXray integration and one known test config.
 Phase C: parity implementation for health and speed, still no production queue.
 Phase D: private GitHub issue queue and result ingestion.
 Phase E: separate SQLite DPI tables and reporting.
