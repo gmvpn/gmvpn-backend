@@ -28,7 +28,7 @@ jobs:
         with:
           ref: main
           path: src
-          token: \${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
       - name: Checkout persistent SQLite branch
@@ -36,7 +36,7 @@ jobs:
         with:
           ref: backend-data
           path: state
-          token: \${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
       - name: Set up Python
@@ -74,29 +74,29 @@ jobs:
         env:
           SQLITE_PATH: ../state/backend.sqlite3
           BACKEND_DATA_DIR: ../state
-          GITHUB_REPOSITORY: \${{ github.repository }}
-          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
-          TG_API_ID: \${{ secrets.TG_API_ID }}
-          TG_API_HASH: \${{ secrets.TG_API_HASH }}
-          TG_SESSION_STRING: \${{ secrets.TG_SESSION_STRING }}
-          TG_CHANNELS: \${{ vars.TG_CHANNELS }}
-          TG_PROXY_HOST: \${{ secrets.TG_PROXY_HOST }}
-          TG_PROXY_PORT: \${{ secrets.TG_PROXY_PORT }}
-          TG_PROXY_USER: \${{ secrets.TG_PROXY_USER }}
-          TG_PROXY_PASS: \${{ secrets.TG_PROXY_PASS }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION_STRING: ${{ secrets.TG_SESSION_STRING }}
+          TG_CHANNELS: ${{ vars.TG_CHANNELS }}
+          TG_PROXY_HOST: ${{ secrets.TG_PROXY_HOST }}
+          TG_PROXY_PORT: ${{ secrets.TG_PROXY_PORT }}
+          TG_PROXY_USER: ${{ secrets.TG_PROXY_USER }}
+          TG_PROXY_PASS: ${{ secrets.TG_PROXY_PASS }}
           TG_PROXY_RDNS: "true"
-          GITHUB_SUBSCRIPTION_URLS: \${{ vars.GITHUB_SUBSCRIPTION_URLS }}
+          GITHUB_SUBSCRIPTION_URLS: ${{ vars.GITHUB_SUBSCRIPTION_URLS }}
           SUBSCRIPTION_LIMIT: "500"
           SUBSCRIPTION_BRANCH: gh-pages
           SUBSCRIPTION_FILE: subscription.txt
-          SING_BOX_BIN: \${{ runner.temp }}/gmvpn-tools/sing-box/sing-box
-          XRAY_BIN: \${{ runner.temp }}/gmvpn-tools/xray/xray
+          SING_BOX_BIN: ${{ runner.temp }}/gmvpn-tools/sing-box/sing-box
+          XRAY_BIN: ${{ runner.temp }}/gmvpn-tools/xray/xray
           TEST_CORE: sing-box
           TEST_WORKERS: "1"
           PROXY_TEST_WORKERS: "1"
           LOG_LEVEL: INFO
         run: |
-          if [ "\${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}" = "true" ]; then
+          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}" = "true" ]; then
             python run_scheduled.py --force
           else
             python run_scheduled.py
