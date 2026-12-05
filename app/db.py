@@ -664,11 +664,16 @@ class Database:
                 raise ValueError(f"Probe result field {key} must be a non-negative integer or null")
 
         network=result.get("network")
-        if not isinstance(network,dict) or (
-            network.get("transport") != "CELLULAR" or
-            str(network.get("plmn")) != "43235" or
-            network.get("process_bound") is not True
-        ):
+        if not isinstance(network,dict):
+            raise ValueError("Probe result is missing cellular network metadata")
+        network_verified=(
+            network.get("transport") == "CELLULAR" and
+            str(network.get("plmn")) == "43235" and
+            network.get("process_bound") is True
+        )
+        # An INCONCLUSIVE report may describe a lost/unverified route, but it
+        # can never authorize publication. PASS/FAIL require direct IranCell proof.
+        if overall != "INCONCLUSIVE" and not network_verified:
             raise ValueError("Probe result lacks verified process-bound IranCell cellular evidence")
 
         try:
