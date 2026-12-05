@@ -47,7 +47,7 @@ The scheduled backend creates mobile verification jobs as GitHub Issues in this 
 - Queue labels: `probe:queued`, `probe:claimed`, `probe:completed`, and `probe:job`.
 - Probe claims one issue at a time and posts a structured result comment.
 - Claims have a 15-minute lease; expired claims return to the queue on the next backend run.
-- Verdict contract is tri-state: **PASS**, **FAIL**, or **INCONCLUSIVE**. Health PASS requires proxied HTTP 204 plus a complete 8 KiB transfer. Both proxy targets failing while direct internet is healthy is FAIL; an unavailable direct control, lost route, infrastructure error, or 120-second per-stage timeout is INCONCLUSIVE.
+- Verdict contract is tri-state: **PASS**, **FAIL**, or **INCONCLUSIVE**. Health PASS requires proxied HTTP 204 plus a complete 8 KiB transfer. Both proxy targets failing while direct internet is healthy is FAIL; an unavailable direct control, lost route, infrastructure error, or 120-second total Health+Speed budget per config is INCONCLUSIVE.
 - Speed is independent of acceptance: a complete 256 KiB proxy transfer is Speed PASS; incomplete transfer is Speed FAIL when direct internet is healthy. There is no minimum-speed threshold. A confirmed Health PASS remains the overall PASS even if Speed fails or times out; Speed is recorded separately.
 - INCONCLUSIVE/ERROR checks are kept in immutable history but do not overwrite the last definitive verdict, increment fail streaks, or delete configs. Only definitive FAILs advance the failure streak; a PASS resets it.
 - Backend imports completed results into separate `probe_jobs` and `probe_results` SQLite tables and validates overall/Health/Speed consistency. Mobile DPI results do not overwrite the GitHub Xray test result.
