@@ -197,6 +197,7 @@ class ConfigStatsTests(unittest.TestCase):
                 "UPDATE config_checks SET checked_at=? WHERE link_hash=?",
                 (stale, link_hash),
             )
+        self.add_mobile_pass("job-stale-xray", link_hash, 704)
         self.assertEqual(self.database.get_probe_candidates(), [])
         self.assertEqual(self.database.get_ranked_subscription_configs(), [])
 
