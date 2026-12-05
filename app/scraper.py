@@ -3,6 +3,7 @@ import hashlib
 import os
 
 from telethon import TelegramClient
+from telethon.sessions import StringSession
 from telethon.network.connection.tcpfull import ConnectionTcpFull
 from telethon.tl.types import MessageMediaDocument
 
@@ -42,8 +43,13 @@ class TelegramScraper:
                 self.settings.telegram_proxy_pass,
             )
 
+        session = (
+            StringSession(self.settings.telegram_session_string)
+            if self.settings.telegram_session_string
+            else self.settings.telegram_session
+        )
         return TelegramClient(
-            self.settings.telegram_session,
+            session,
             self.settings.telegram_api_id,
             self.settings.telegram_api_hash,
             **client_kwargs,
