@@ -29,7 +29,7 @@ def _isolated_config_test_worker(link, stage, result_connection):
     try:
         if os.name == "posix":
             # The core process inherits this group so a timeout can kill the
-            # tester and its sing-box/Xray child together.
+            # tester and its Xray child together.
             try:
                 os.setsid()
             except OSError:
@@ -300,11 +300,6 @@ class ConfigTester:
         self.internet_monitor = DirectInternetMonitor()
         self.debug_enabled = os.getenv("TESTER_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
 
-        self.sing_box_bin = os.getenv(
-            "SING_BOX_BIN",
-            r"C:\Users\mahdi\Desktop\v2rayproject\codespaces-blank\sing-box-1.14.4-windows-amd64\sing-box.exe"
-        ).strip().strip('"')
-
         self.xray_bin = os.getenv(
             "XRAY_BIN",
             r"C:\Users\mahdi\Desktop\v2rayproject\codespaces-blank\xray\xray.exe"
@@ -406,12 +401,12 @@ class ConfigTester:
         self.health_connect_timeout = (3, 5)
         self.check_timeout = max(
             10.0,
-            float(os.getenv("XRAY_CHECK_TIMEOUT", os.getenv("SING_BOX_CHECK_TIMEOUT", "30")))
+            float(os.getenv("XRAY_CHECK_TIMEOUT", "30"))
         )
 
         self.startup_timeout = max(
             5.0,
-            float(os.getenv("XRAY_STARTUP_TIMEOUT", os.getenv("SING_BOX_STARTUP_TIMEOUT", "30")))
+            float(os.getenv("XRAY_STARTUP_TIMEOUT", "30"))
         )
 
     # =========================================================
@@ -557,360 +552,6 @@ class ConfigTester:
             "parsed": parsed,
             "query": query,
         }
-
-    # =========================================================
-    # SING-BOX TLS
-    # =========================================================
-
-    @staticmethod
-    def _tls(server_name, query, enabled=True):
-        if not enabled:
-            return None
-
-        reality_enabled = (
-            ConfigTester._first(
-                query,
-                "security"
-            ).lower() == "reality"
-        )
-
-        tls = {
-            "enabled": True,
-            "server_name": server_name,
-        }
-
-        alpn = ConfigTester._first(query, "alpn")
-
-        if alpn:
-            tls["alpn"] = [
-                value.strip()
-                for value in alpn.split(",")
-                if value.strip()
-            ]
-
-        fingerprint = ConfigTester._first(query, "fp")
-
-        if reality_enabled and not fingerprint:
-            fingerprint = "chrome"
-
-        if fingerprint:
-            supported_fingerprints = {
-                "chrome",
-                "firefox",
-                "edge",
-                "safari",
-                "360",
-                "qq",
-                "ios",
-                "android",
-                "random",
-                "randomized",
-            }
-
-            if fingerprint.lower() not in supported_fingerprints:
-                raise ValueError(
-                    f"Unsupported uTLS fingerprint: {fingerprint}"
-                )
-
-            tls["utls"] = {
-                "enabled": True,
-                "fingerprint": fingerprint.lower(),
-            }
-
-        if reality_enabled:
-            public_key = ConfigTester._first(
-                query,
-                "pbk",
-                "publicKey"
-            )
-
-            if not public_key:
-                raise ValueError(
-                    "Reality config is missing its public key (pbk)"
-                )
-
-            tls["reality"] = {
-                "enabled": True,
-                "public_key": public_key,
-                "short_id": ConfigTester._first(
-                    query,
-                    "sid",
-                    "shortId"
-                ),
-            }
-
-        return tls
-
-    # =========================================================
-    # SING-BOX TRANSPORT
-    # =========================================================
-
-    @staticmethod
-    def _transport(network, query):
-        network = (network or "tcp").lower()
-
-        path = ConfigTester._first(
-            query,
-            "path",
-            "serviceName"
-        )
-
-        host = ConfigTester._first(query, "host")
-
-        if network in {"tcp", "raw", ""}:
-            return None
-
-        if network in {"ws", "websocket"}:
-            transport = {
-                "type": "ws",
-                "path": path or "/",
-            }
-
-            if host:
-                transport["headers"] = {
-                    "Host": host.rstrip(".")
-                }
-
-            return transport
-
-        if network == "grpc":
-            return {
-                "type": "grpc",
-                "service_name": path.lstrip("/"),
-            }
-
-        if network in {"http", "h2"}:
-            transport = {
-                "type": "http",
-                "path": path or "/",
-            }
-
-            if host:
-                transport["host"] = [host]
-
-            return transport
-
-        if network == "httpupgrade":
-            transport = {
-                "type": "httpupgrade",
-                "path": path or "/",
-            }
-
-            if host:
-                transport["host"] = host
-
-            return transport
-
-        raise UnsupportedCoreProtocolError(
-            f"Unsupported sing-box transport: {network}"
-        )
-
-    # =========================================================
-    # SING-BOX OUTBOUND BUILDER
-    # =========================================================
-
-    def _build_outbound(self, link):
-        scheme, separator, body = link.partition("://")
-
-        if not separator:
-            raise ValueError("Malformed config URL")
-
-        scheme = scheme.lower()
-        normalized = parse_config(link)
-
-        if scheme == "vmess":
-            vmess = self._parse_vmess(link)
-
-            host = vmess["host"]
-            query = vmess["query"]
-
-            outbound = {
-                "type": "vmess",
-                "tag": "proxy-out",
-                "server": host,
-                "server_port": vmess["port"],
-                "uuid": vmess["uuid"],
-                "security": vmess["security"],
-                "alter_id": vmess["alter_id"],
-            }
-
-            security = ConfigTester._first(
-                query,
-                "security"
-            ).lower()
-
-            tls = self._tls(
-                ConfigTester._first(
-                    query,
-                    "sni",
-                    default=host
-                ),
-                query,
-                security in {"tls", "reality"},
-            )
-
-            if tls:
-                outbound["tls"] = tls
-
-            transport = self._transport(
-                vmess["network"],
-                query
-            )
-
-            if transport:
-                outbound["transport"] = transport
-
-            return outbound
-
-        parsed = urlsplit(link)
-
-        query = parse_qs(
-            parsed.query,
-            keep_blank_values=True
-        )
-
-        if scheme in {
-            "vless",
-            "trojan",
-            "hysteria2",
-            "hy2",
-        }:
-            host = normalized["server"]
-            port = normalized["port"]
-
-            if scheme == "vless":
-                outbound = {
-                    "type": "vless",
-                    "tag": "proxy-out",
-                    "server": host,
-                    "server_port": port,
-                    "uuid": normalized["uuid"],
-                }
-
-                flow = self._first(query, "flow")
-
-                if flow:
-                    if flow != "xtls-rprx-vision":
-                        raise UnsupportedCoreProtocolError(
-                            f"Unsupported VLESS flow: {flow}"
-                        )
-
-                    outbound["flow"] = flow
-
-                security = self._first(
-                    query,
-                    "security"
-                ).lower()
-
-                tls = self._tls(
-                    self._first(
-                        query,
-                        "sni",
-                        "serverName",
-                        default=host
-                    ),
-                    query,
-                    security in {"tls", "reality"},
-                )
-
-                if tls:
-                    outbound["tls"] = tls
-
-                transport = self._transport(
-                    self._first(
-                        query,
-                        "type",
-                        default="tcp"
-                    ),
-                    query
-                )
-
-                if transport:
-                    outbound["transport"] = transport
-
-                return outbound
-
-            if scheme == "trojan":
-                outbound = {
-                    "type": "trojan",
-                    "tag": "proxy-out",
-                    "server": host,
-                    "server_port": port,
-                    "password": normalized["password"],
-                    "tls": self._tls(
-                        self._first(
-                            query,
-                            "sni",
-                            "peer",
-                            "serverName",
-                            default=host
-                        ),
-                        query
-                    ),
-                }
-
-                transport = self._transport(
-                    self._first(
-                        query,
-                        "type",
-                        default="tcp"
-                    ),
-                    query
-                )
-
-                if transport:
-                    outbound["transport"] = transport
-
-                return outbound
-
-            outbound = {
-                "type": "hysteria2",
-                "tag": "proxy-out",
-                "server": host,
-                "server_port": port,
-                "password": normalized["auth"],
-                "tls": self._tls(
-                    self._first(
-                        query,
-                        "sni",
-                        "peer",
-                        default=host
-                    ),
-                    query
-                ),
-            }
-
-            obfs = self._first(query, "obfs")
-
-            if obfs:
-                outbound["obfs"] = {
-                    "type": obfs,
-                    "password": self._first(
-                        query,
-                        "obfs-password",
-                        "obfsPassword"
-                    ),
-                }
-
-            return outbound
-
-        if scheme == "ss":
-            if normalized.get("plugin"):
-                raise UnsupportedCoreProtocolError("Shadowsocks plugins are not supported by sing-box tester")
-            return {
-                "type": "shadowsocks", "tag": "proxy-out",
-                "server": normalized["server"], "server_port": normalized["port"],
-                "method": normalized["method"], "password": normalized["password"],
-            }
-
-        if scheme == "ssr":
-            raise ValueError(
-                "ShadowsocksR is not supported by sing-box"
-            )
-
-        raise UnsupportedCoreProtocolError(
-            f"Unsupported sing-box protocol: {scheme}"
-        )
 
     # =========================================================
     # XRAY TLS / REALITY
@@ -2034,9 +1675,7 @@ class ConfigTester:
                 ),
             }
 
-        local_port = config["inbounds"][0][
-            "port" if core_name == "xray" else "listen_port"
-        ]
+        local_port = config["inbounds"][0]["port"]
 
         with tempfile.TemporaryDirectory(
             prefix=f"proxy-check-{test_id}-"
@@ -2063,36 +1702,20 @@ class ConfigTester:
                           config_file_bytes=os.path.getsize(config_path),
                           debug_log_level=(config.get("log") or {}).get("loglevel")
                               or (config.get("log") or {}).get("level"))
-            if core_name == "sing-box":
-                check_command = [
-                    binary,
-                    "check",
-                    "-c",
-                    config_path,
-                ]
+            check_command = [
+                binary,
+                "run",
+                "-test",
+                "-c",
+                config_path,
+            ]
 
-                run_command = [
-                    binary,
-                    "run",
-                    "-c",
-                    config_path,
-                ]
-
-            else:
-                check_command = [
-                    binary,
-                    "run",
-                    "-test",
-                    "-c",
-                    config_path,
-                ]
-
-                run_command = [
-                    binary,
-                    "run",
-                    "-c",
-                    config_path,
-                ]
+            run_command = [
+                binary,
+                "run",
+                "-c",
+                config_path,
+            ]
 
             _tester_debug("CORE_CONFIG_CHECK_START", test_id=test_id, core=core_name, binary=binary, timeout_s=self.check_timeout)
             check_started = time.perf_counter()
@@ -2286,55 +1909,6 @@ class ConfigTester:
                                   runtime_log_tail=self._read_core_log(core_log, limit=12000))
 
     # =========================================================
-    # SING-BOX TEST
-    # =========================================================
-
-    def _probe_through_sing_box(self, link, test_id, stage="all"):
-        started = time.perf_counter()
-
-        outbound = self._build_outbound(link)
-
-        outbound = self._resolve_outbound_server(
-            outbound
-        )
-
-        if self.debug_enabled and outbound.get("type") != "hysteria2":
-            _tester_debug("PROXY_SERVER_TCP_DIAGNOSTIC", test_id=test_id, core="sing-box",
-                          server=outbound.get("server"), port=outbound.get("server_port"),
-                          **_diagnose_tcp_reachability(outbound.get("server"), outbound.get("server_port")))
-        elif self.debug_enabled:
-            _tester_debug("PROXY_SERVER_TCP_DIAGNOSTIC_SKIPPED", test_id=test_id, core="sing-box",
-                          protocol=outbound.get("type"), reason="UDP-based transport; TCP probe is not applicable")
-        local_port = self._unused_port()
-
-        config = {
-            "log": {
-                "level": "debug" if self.debug_enabled else "warning"
-            },
-            "inbounds": [{
-                "type": "socks",
-                "tag": "test-in",
-                "listen": "127.0.0.1",
-                "listen_port": local_port,
-            }],
-            "outbounds": [
-                outbound
-            ],
-            "route": {
-                "final": "proxy-out"
-            },
-        }
-
-        return self._run_core_probe(
-            self.sing_box_bin,
-            "sing-box",
-            config,
-            started,
-            test_id,
-            stage=stage,
-        )
-
-    # =========================================================
     # XRAY TEST
     # =========================================================
 
@@ -2399,28 +1973,11 @@ class ConfigTester:
 
     def _probe_through_proxy(self, link, test_id, stage="all"):
         scheme = link.partition("://")[0].strip().lower()
-        # Hysteria2 is converted to Xray's native hysteria outbound (version 2).
         if scheme == "ssr":
             raise UnsupportedCoreProtocolError(
-                "ShadowsocksR is not supported by the configured test cores"
+                "ShadowsocksR is not supported by Xray Core"
             )
-        if self.test_core == "sing-box":
-            return self._probe_through_sing_box(
-                link,
-                test_id,
-                stage=stage,
-            )
-
-        if self.test_core == "xray":
-            return self._probe_through_xray(
-                link,
-                test_id,
-                stage=stage,
-            )
-
-        raise ValueError(
-            f"Unknown test core: {self.test_core}"
-        )
+        return self._probe_through_xray(link, test_id, stage=stage)
 
     # =========================================================
     # SINGLE CONFIG TEST
