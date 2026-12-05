@@ -155,6 +155,17 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         # A previous mobile PASS is stale relative to the newer Backend PASS.
         self.assertEqual(self.database.get_ranked_subscription_configs(), [])
 
+    def test_probe_pass_older_than_24_hours_cannot_be_published(self):
+        link_hash = self.add_pass_config()
+        self.add_mobile_result("job-stale-probe", link_hash, 204)
+        stale = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat().replace("+00:00", "Z")
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE probe_results SET submitted_at=? WHERE job_id=?",
+                (stale, "job-stale-probe"),
+            )
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+
     def test_new_backend_pass_allows_reprobe_after_old_probe_result(self):
         link_hash = self.add_pass_config()
         self.add_mobile_result("job-old", link_hash, 202)
