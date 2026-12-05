@@ -288,8 +288,11 @@ class ProbeGitHubQueue:
         active = self._list_issues([JOB_LABEL], state="open")
         active_hashes = set()
         for issue in active:
-            payload = self._issue_payload(issue.get("body"))
-            if payload and payload.get("link_hash"):
+            labels={item.get("name") for item in issue.get("labels",[]) if isinstance(item,dict)}
+            if QUEUE_LABEL not in labels and CLAIMED_LABEL not in labels:
+                continue
+            payload=self._validated_issue_payload(issue)
+            if payload:
                 active_hashes.add(payload["link_hash"])
 
         created = 0
