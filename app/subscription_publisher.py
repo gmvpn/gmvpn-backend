@@ -19,7 +19,7 @@ class GitHubSubscriptionPublisher:
         self.repository = (
             os.getenv("SUBSCRIPTION_REPOSITORY")
             or os.getenv("GITHUB_REPOSITORY")
-            or "mahdishouryabi/gmvpn-backend"
+            or "gmvpn/gmvpn-backend"
         ).strip()
         self.token = os.getenv("SUBSCRIPTION_TOKEN", "").strip() or settings.github_token
         self.branch = os.getenv("SUBSCRIPTION_BRANCH", "gh-pages").strip()
