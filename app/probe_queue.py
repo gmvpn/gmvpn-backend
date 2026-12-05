@@ -100,103 +100,168 @@ class ProbeGitHubQueue:
         except (TypeError, ValueError):
             return None
 
+    def _validated_issue_payload(self, issue):
+        payload = self._issue_payload(issue.get("body"))
+        if not isinstance(payload,dict) or payload.get("schema_version") != 1:
+            return None
+        job_id=str(payload.get("job_id") or "")
+        link_hash=str(payload.get("link_hash") or "")
+        config_link=str(payload.get("config_link") or "")
+        issue_number=int(issue.get("number") or 0)
+        if not job_id or not link_hash or not config_link or issue_number <= 0:
+            return None
+        if self.database.hash_link(config_link) != link_hash:
+            LOG.warning("Ignoring Probe issue %s: config hash does not match config_link",issue_number)
+            return None
+        try:
+            # Repairs the small crash window after GitHub issue creation but
+            # before the corresponding SQLite job row was committed.
+            self.database.save_probe_job(job_id,link_hash,issue_number)
+        except Exception:
+            LOG.exception("Ignoring unpersistable Probe issue %s",issue_number)
+            return None
+        return payload
+
+    @staticmethod
+    def _parse_iso(value):
+        try:
+            parsed=datetime.fromisoformat(str(value).replace("Z","+00:00"))
+            if parsed.tzinfo is None:
+                parsed=parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(timezone.utc)
+        except (TypeError,ValueError):
+            return None
+
+    @staticmethod
+    def _result_from_comments(comments,payload):
+        for comment in comments:
+            body=comment.get("body","")
+            if not body.startswith(RESULT_MARKER):
+                continue
+            try:
+                result=json.loads(body[len(RESULT_MARKER):])
+            except (TypeError,ValueError):
+                continue
+            if (
+                result.get("job_id")==payload.get("job_id") and
+                result.get("link_hash")==payload.get("link_hash")
+            ):
+                return result
+        return None
+
+    def _claim_for_result(self,comments,result):
+        submitted=self._parse_iso(result.get("submitted_at"))
+        if submitted is None:
+            return None
+        claims=[]
+        for comment in comments:
+            body=comment.get("body","")
+            if not body.startswith(CLAIM_MARKER):
+                continue
+            try:
+                claim=json.loads(body[len(CLAIM_MARKER):])
+            except (TypeError,ValueError):
+                continue
+            probe_id=str(claim.get("probe_id") or "")
+            claimed_at=self._parse_iso(claim.get("claimed_at") or comment.get("created_at"))
+            lease_until=self._parse_iso(claim.get("lease_until"))
+            if not probe_id or claimed_at is None or lease_until is None:
+                continue
+            if claimed_at <= submitted <= lease_until and probe_id==str(result.get("probe_id") or ""):
+                claims.append((self._parse_iso(comment.get("created_at")) or claimed_at,claim))
+        if not claims:
+            return None
+        return min(claims,key=lambda item:item[0])[1]
+
+    def _active_claim(self,comments):
+        now=datetime.now(timezone.utc)
+        claims=[]
+        for comment in comments:
+            body=comment.get("body","")
+            if not body.startswith(CLAIM_MARKER):
+                continue
+            try:
+                claim=json.loads(body[len(CLAIM_MARKER):])
+            except (TypeError,ValueError):
+                continue
+            probe_id=str(claim.get("probe_id") or "")
+            claimed_at=self._parse_iso(claim.get("claimed_at") or comment.get("created_at"))
+            lease_until=self._parse_iso(claim.get("lease_until"))
+            if probe_id and claimed_at and lease_until and claimed_at <= now < lease_until:
+                claims.append((self._parse_iso(comment.get("created_at")) or claimed_at,claim))
+        return min(claims,key=lambda item:item[0])[1] if claims else None
+
+    def _sync_issue_result(self,issue,payload,comments):
+        result=self._result_from_comments(comments,payload)
+        if not result:
+            return False
+        claim=self._claim_for_result(comments,result)
+        if not claim:
+            LOG.warning("Ignoring Probe result without a matching unexpired claim for issue %s",issue["number"])
+            return False
+        self.database.update_probe_job(payload["job_id"],"claimed",claim["probe_id"])
+        try:
+            self.database.save_probe_result(payload["job_id"],payload["link_hash"],result)
+        except (TypeError,ValueError):
+            LOG.exception("Rejected invalid Probe result for issue %s",issue["number"])
+            return False
+        self._request("PATCH",f"/issues/{issue['number']}",json={
+            "state":"closed","labels":[JOB_LABEL,COMPLETED_LABEL],
+        })
+        return True
+
     def sync_claims_and_results(self):
         if not self.enabled:
             return 0
         self._ensure_labels()
-        synced = 0
+        synced=0
+        seen=set()
 
         for issue in self._list_issues([CLAIMED_LABEL]):
-            payload = self._issue_payload(issue.get("body"))
+            payload=self._validated_issue_payload(issue)
             if not payload:
                 continue
-            comments = self._request("GET", f"/issues/{issue['number']}/comments",
-                                     params={"per_page": 100})
-            claim = None
-            result = None
-            for comment in comments:
-                body = comment.get("body", "")
-                if body.startswith(CLAIM_MARKER):
-                    try:
-                        claim = json.loads(body[len(CLAIM_MARKER):])
-                    except ValueError:
-                        pass
-                if body.startswith(RESULT_MARKER):
-                    try:
-                        result = json.loads(body[len(RESULT_MARKER):])
-                    except ValueError:
-                        pass
-
-            if result:
-                if result.get("job_id") != payload.get("job_id"):
-                    LOG.warning("Ignoring Probe result with mismatched job id on issue %s", issue["number"])
-                    continue
-                if result.get("link_hash") != payload.get("link_hash"):
-                    LOG.warning("Ignoring Probe result with mismatched config hash on issue %s", issue["number"])
-                    continue
-                if self.database.save_probe_result(
-                    payload["job_id"], payload["link_hash"], result
-                ):
-                    synced += 1
-                self._request("PATCH", f"/issues/{issue['number']}", json={
-                    "state": "closed",
-                    "labels": [JOB_LABEL, COMPLETED_LABEL],
-                })
+            issue_number=int(issue["number"])
+            seen.add(issue_number)
+            comments=self._request(
+                "GET",f"/issues/{issue_number}/comments",params={"per_page":100}
+            )
+            if self._sync_issue_result(issue,payload,comments):
+                synced+=1
                 continue
 
-            lease_expired = False
-            if claim and claim.get("lease_until"):
-                try:
-                    lease = datetime.fromisoformat(
-                        claim["lease_until"].replace("Z", "+00:00")
-                    )
-                except ValueError:
-                    lease = datetime.now(timezone.utc) - timedelta(minutes=1)
-                lease_expired = lease <= datetime.now(timezone.utc)
-            elif not claim:
-                # Recover the narrow crash window where Probe changed the
-                # label but died before it could post its claim comment.
-                try:
-                    updated = datetime.fromisoformat(
-                        issue.get("updated_at", "").replace("Z", "+00:00")
-                    )
-                    lease_expired = updated <= datetime.now(timezone.utc) - timedelta(minutes=15)
-                except ValueError:
-                    lease_expired = False
-
+            claim=self._active_claim(comments)
+            lease_expired=False
+            if not claim:
+                # Recover the crash window where Probe added the claimed label
+                # but died before posting its claim comment.
+                updated=self._parse_iso(issue.get("updated_at"))
+                lease_expired=updated is not None and updated <= datetime.now(timezone.utc)-timedelta(minutes=15)
             if lease_expired:
-                self._request("PATCH", f"/issues/{issue['number']}", json={
-                    "labels": [JOB_LABEL, QUEUE_LABEL],
+                self._request("PATCH",f"/issues/{issue_number}",json={
+                    "labels":[JOB_LABEL,QUEUE_LABEL],
                 })
-                self._request("POST", f"/issues/{issue['number']}/comments",
-                              json={"body": "Probe claim lease expired; job returned to queue."})
-                self.database.update_probe_job(payload["job_id"], "queued")
+                self._request("POST",f"/issues/{issue_number}/comments",json={
+                    "body":"Probe claim lease expired; job returned to queue."
+                })
+                self.database.update_probe_job(payload["job_id"],"queued")
             elif claim:
-                self.database.update_probe_job(
-                    payload["job_id"], "claimed", claim.get("probe_id")
-                )
+                self.database.update_probe_job(payload["job_id"],"claimed",claim.get("probe_id"))
 
-        # A completed label is also accepted if the issue was closed by Probe.
-        for issue in self._list_issues([COMPLETED_LABEL], state="all"):
-            payload = self._issue_payload(issue.get("body"))
+        # Probe removes the claimed label after submitting a report. Completed
+        # issues remain open until this backend has validated and imported it.
+        for issue in self._list_issues([COMPLETED_LABEL],state="all"):
+            issue_number=int(issue.get("number") or 0)
+            if issue_number <= 0 or issue_number in seen:
+                continue
+            payload=self._validated_issue_payload(issue)
             if not payload:
                 continue
-            comments = self._request("GET", f"/issues/{issue['number']}/comments",
-                                     params={"per_page": 100})
-            for comment in comments:
-                body = comment.get("body", "")
-                if not body.startswith(RESULT_MARKER):
-                    continue
-                try:
-                    result = json.loads(body[len(RESULT_MARKER):])
-                except ValueError:
-                    continue
-                if result.get("job_id") == payload.get("job_id") and                         result.get("link_hash") == payload.get("link_hash"):
-                    if self.database.save_probe_result(
-                        payload["job_id"], payload["link_hash"], result
-                    ):
-                        synced += 1
-                    break
+            comments=self._request(
+                "GET",f"/issues/{issue_number}/comments",params={"per_page":100}
+            )
+            if self._sync_issue_result(issue,payload,comments):
+                synced+=1
         return synced
 
     def enqueue(self, limit=10):
