@@ -19,6 +19,7 @@ class Settings:
     telegram_api_id: int
     telegram_api_hash: str
     telegram_session: str
+    telegram_session_string: str = ""
     telegram_proxy_host: str = "127.0.0.1"
     telegram_proxy_port: int = 10809
     telegram_proxy_user: Optional[str] = None
@@ -63,6 +64,7 @@ class Settings:
             telegram_api_id=int(os.getenv("TG_API_ID", "0")),
             telegram_api_hash=os.getenv("TG_API_HASH", ""),
             telegram_session=os.getenv("TG_SESSION", "tg_proxy_scraper"),
+            telegram_session_string=os.getenv("TG_SESSION_STRING", "").strip(),
             telegram_proxy_host=proxy_host or "127.0.0.1",
             telegram_proxy_port=int(proxy_port) if proxy_port.isdigit() else 0,
             telegram_proxy_user=os.getenv("TG_PROXY_USER") or None,
