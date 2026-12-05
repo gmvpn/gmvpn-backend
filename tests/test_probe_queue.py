@@ -142,18 +142,38 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "preserve the Health verdict"):
             self.database.save_probe_result("job-invalid", link_hash, result)
 
-    def test_subscription_requires_fresh_backend_and_mobile_pass(self):
+    def test_subscription_requires_probe_speed_pass_and_fresh_backend_pass(self):
         link_hash = self.add_pass_config()
         self.assertEqual(self.database.get_ranked_subscription_configs(), [])
-        self.add_mobile_result("job-publish", link_hash, 201, speed="FAIL")
-        self.assertEqual(self.database.get_ranked_subscription_configs(), [
-            "vless://fixture@example.com:443?security=tls"
-        ])
+        self.add_mobile_result("job-speed-fail", link_hash, 201, speed="FAIL")
+        # Health PASS alone must never publish a config when Probe Speed failed.
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
         self.database.mark_config_result(link_hash, "inconclusive", details="latest attempt uncertain")
         self.assertEqual(self.database.get_ranked_subscription_configs(), [])
         self.database.mark_config_result(link_hash, "pass", details="fresh Xray pass")
-        # A previous mobile PASS is stale relative to the newer Backend PASS.
+        # A previous mobile result is stale relative to the newer Backend PASS.
         self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+        self.add_mobile_result("job-speed-pass", link_hash, 202, speed="PASS")
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [
+            "vless://fixture@example.com:443?security=tls"
+        ])
+
+    def test_subscription_is_sorted_by_probe_speed_descending(self):
+        slower_hash = self.add_pass_config("vless://slower@example.com:443")
+        faster_hash = self.add_pass_config("vless://faster@example.com:443")
+        self.add_mobile_result("job-slower", slower_hash, 211, speed="PASS")
+        self.add_mobile_result("job-faster", faster_hash, 212, speed="PASS")
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE probe_results SET speed_kbps=75 WHERE job_id='job-slower'"
+            )
+            conn.execute(
+                "UPDATE probe_results SET speed_kbps=450 WHERE job_id='job-faster'"
+            )
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [
+            "vless://faster@example.com:443",
+            "vless://slower@example.com:443",
+        ])
 
     def test_probe_pass_older_than_24_hours_cannot_be_published(self):
         link_hash = self.add_pass_config()
