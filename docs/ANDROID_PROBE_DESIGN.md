@@ -79,7 +79,7 @@ Reasons:
 
 Version policy:
 - Pin one exact Xray-core release for Linux CI and Android libXray; do not use floating `latest` versions.
-- Proposed baseline: Xray-core/libXray `26.11.9`, subject to a build-and-parity check before adoption. The current GoatVPN AAR and workflow versions must be inventoried and upgraded together.
+- Pinned implementation baseline: Xray-core `26.10.31`, source commit `a4a3dff5b20c2faae567b742c172c7b95e75c083`, with Android libXray tag `v1.261031.0`. The backend and GoatVPN implementation branches now carry this same version contract; keep the two machine-readable pin files synchronized.
 - Android must use the official `libXray` AAR/API already integrated by GoatVPN. Do not add libbox or a second Go-based core to the same process.
 - The Probe app should reuse the same core adapter/lifecycle patterns as GoatVPN where safe, while keeping Probe's process/network policy isolated.
 
@@ -87,6 +87,12 @@ Compatibility trade-off:
 - The backend parser currently recognizes `hysteria2` and `ssr`. Xray is not a drop-in engine for those protocols. They must be explicitly classified as unsupported and excluded from Xray test jobs and subscription eligibility; never report them as Xray PASS.
 - Xray supports the main V2Ray-family types relevant to the app: VLESS, VMess, Trojan, and Shadowsocks. XHTTP/REALITY compatibility must be verified with real test vectors against the pinned release.
 - If retaining Hysteria2 as a first-class published protocol is a hard requirement, this Xray-only decision must be reconsidered. Do not quietly run a second engine, because that would violate the one-core parity goal.
+
+### Implementation status (2026-12-05)
+
+The first implementation branch now builds a separate `:probe` APK using the same checked-in `app/libs/libXray.aar` as GoatVPN. It currently verifies the active data SIM's IranCell PLMN (`43235`), binds the Probe process to the cellular Network, starts a foreground service, and verifies that libXray loads. It does **not** yet poll GitHub jobs or execute Health/Speed config tests. Do not treat this foundation APK as a completed DPI Probe.
+
+The Xray-only backend branch also records the core used for each new config result. Subscription queries must require an Xray result so old sing-box PASS history cannot leak into the published feed before a config has been retested under Xray.
 
 ## 5. Strict cellular-only network policy
 
@@ -109,7 +115,7 @@ The Android test must mirror the audited backend behavior, not invent new accept
 
 | Item | V1 behavior |
 |---|---|
-| Core | Xray-core pinned to the same release as Android libXray (proposed 26.11.9) |
+| Core | Xray-core 26.10.31 / source commit a4a3dff5b20c2faae567b742c172c7b95e75c083; Android libXray v1.261031.0 |
 | Proxy inbound | local SOCKS, loopback only |
 | DNS | Cloudflare DoH, A + AAAA, A preferred, bound to IranCell |
 | Direct monitor | gstatic 204 + Cloudflare 204; both failing cancels |
