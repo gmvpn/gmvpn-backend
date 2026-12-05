@@ -240,10 +240,11 @@ class Database:
         link_hash = self.hash_link(link)
         dedup_hash = calculate_dedup_hash(link)
         if dedup_hash is not None:
-            semantic_match = cur.execute("""
+            cur.execute("""
                 SELECT link_hash FROM raw_configs
                 WHERE dedup_hash=? ORDER BY first_seen ASC,id ASC LIMIT 1
-            """, (dedup_hash,)).fetchone()
+            """, (dedup_hash,))
+            semantic_match = cur.fetchone()
             if semantic_match:
                 canonical_hash = semantic_match["link_hash"]
                 cur.execute("""
