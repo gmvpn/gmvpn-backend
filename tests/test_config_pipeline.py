@@ -547,7 +547,7 @@ class ConfigPipelineTests(unittest.TestCase):
         with patch.object(self.tester, "_probe_through_proxy", side_effect=ValueError("unsupported fixture")):
             self.assertEqual(self.tester.test_link("vless://uuid@example.com:443?security=tls")["status"], "fail")
         with patch.object(self.tester, "_probe_through_proxy", side_effect=FileNotFoundError("Xray binary missing")):
-            self.assertEqual(self.tester.test_link("vless://uuid@example.com:443?security=tls")["status"], "error")
+            self.assertEqual(self.tester.test_link("vless://uuid@example.com:443?security=tls")["status"], "inconclusive")
 
     def test_unexpected_http_403_is_preserved_without_protocol_assumption(self):
         with patch.object(
@@ -559,7 +559,7 @@ class ConfigPipelineTests(unittest.TestCase):
                 "vless://uuid@example.com:443?security=tls&type=ws"
             )
 
-        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["status"], "inconclusive")
         self.assertIn("HTTP response status: 403", result["details"])
         self.assertNotIn("VLESS", result["details"])
 
@@ -587,7 +587,7 @@ class ConfigPipelineTests(unittest.TestCase):
                 after_config_check=callback,
             )
 
-        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["status"], "fail")
         self.assertIn("rejected config", result["details"].lower())
         self.assertEqual(run.call_args.args[0][:3], ["xray", "run", "-test"])
         callback.assert_not_called()
@@ -867,7 +867,7 @@ class ConfigPipelineTests(unittest.TestCase):
                 1080, time.perf_counter(), "xray", None, "small-transfer-failed"
             )
 
-        self.assertEqual(result["status"], "inconclusive")
+        self.assertEqual(result["status"], "fail")
         self.assertEqual(result["probe_latency_ms"], 35)
         speed.assert_not_called()
 
@@ -890,7 +890,7 @@ class ConfigPipelineTests(unittest.TestCase):
             )
 
         self.assertEqual(result["status"], "pass")
-        self.assertIsNone(result["download_speed_kbps"])
+        self.assertEqual(result["download_speed_kbps"], 0.0)
         self.assertIn("SPEED=FAIL", result["details"])
 
     def test_speed_stage_reports_fail_when_no_proxy_target_completes(self):
