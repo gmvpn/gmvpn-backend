@@ -406,12 +406,12 @@ class ConfigTester:
         self.health_connect_timeout = (3, 5)
         self.check_timeout = max(
             10.0,
-            float(os.getenv("SING_BOX_CHECK_TIMEOUT", "30"))
+            float(os.getenv("XRAY_CHECK_TIMEOUT", "30"))
         )
 
         self.startup_timeout = max(
             5.0,
-            float(os.getenv("SING_BOX_STARTUP_TIMEOUT", "30"))
+            float(os.getenv("XRAY_STARTUP_TIMEOUT", "30"))
         )
 
     # =========================================================
@@ -2717,6 +2717,7 @@ class ConfigTester:
                 probe_latency_ms=result.get("probe_latency_ms"),
                 download_speed_kbps=result.get("download_speed_kbps"),
                 test_duration_ms=result.get("test_duration_ms"),
+                test_core=self.test_core,
             )
             tested += 1
 
