@@ -67,13 +67,26 @@ Suggested modules:
 - `SpeedTester`: 256 KiB download, fallback, partial throughput, and timeout semantics.
 - `ProbeDiagnostics`: redacted logs and per-stage timing.
 
-## 4. Core integration and version policy
+## 4. Core decision: Xray across all three environments
 
-The current workflow's selected core is sing-box 1.14.4 (baseline fact; migration target is Xray as specified below). V1 should therefore use an Android libbox build pinned to sing-box 1.14.4, not a newer binary or a different implementation.
+**Decision: standardize on Xray-core for GitHub testing, Android Probe, and the user-facing GoatVPN app.**
 
-Prefer the Android libbox AAR/JNI integration over trying to execute a desktop Linux binary on Android. Run the native core in the Probe app process so process-level cellular binding applies to its sockets as well as Kotlin networking. The integration must prove this with the acceptance tests below.
+Reasons:
+- GoatVPN already integrates `libXray.aar`; keeping Xray avoids replacing the production VPN engine and rewriting its lifecycle, traffic protection, and service integration.
+- The backend already installs Xray, and its tester has a core-selection path. The current workflow selects sing-box, so the test path and config builder must be switched and verified.
+- Xray is the native implementation for the Xray-specific transport ecosystem, including XHTTP and REALITY combinations documented by Project X. The upstream sing-box V2Ray transport list currently documents HTTP, WebSocket, QUIC, gRPC, and HTTPUpgrade, but not XHTTP.
+- Using the same Xray core family in the tester and client reduces false positives caused by differences between two protocol implementations.
 
-Xray is installed by the current workflow but is not the selected production test core. Do not bundle a second Go-based core into the same process in V1. Upstream libXray documents that independently built Go libraries embed separate Go runtimes and must not be loaded together in one process. If Xray support is later required, isolate it in a separate Android process/service or deliberately build a single combined Go runtime.
+Version policy:
+- Pin one exact Xray-core release for Linux CI and Android libXray; do not use floating `latest` versions.
+- Proposed baseline: Xray-core/libXray `26.11.9`, subject to a build-and-parity check before adoption. The current GoatVPN AAR and workflow versions must be inventoried and upgraded together.
+- Android must use the official `libXray` AAR/API already integrated by GoatVPN. Do not add libbox or a second Go-based core to the same process.
+- The Probe app should reuse the same core adapter/lifecycle patterns as GoatVPN where safe, while keeping Probe's process/network policy isolated.
+
+Compatibility trade-off:
+- The backend parser currently recognizes `hysteria2` and `ssr`. Xray is not a drop-in engine for those protocols. They must be explicitly classified as unsupported and excluded from Xray test jobs and subscription eligibility; never report them as Xray PASS.
+- Xray supports the main V2Ray-family types relevant to the app: VLESS, VMess, Trojan, and Shadowsocks. XHTTP/REALITY compatibility must be verified with real test vectors against the pinned release.
+- If retaining Hysteria2 as a first-class published protocol is a hard requirement, this Xray-only decision must be reconsidered. Do not quietly run a second engine, because that would violate the one-core parity goal.
 
 ## 5. Strict cellular-only network policy
 
