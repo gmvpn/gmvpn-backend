@@ -106,7 +106,7 @@ class ConfigStatsTests(unittest.TestCase):
 
     def test_error_result_counts_toward_non_pass_threshold(self):
         link_hash = self.add_config("fixture://error")
-        self.database.mark_config_result(link_hash, "error", details="sing-box missing")
+        self.database.mark_config_result(link_hash, "error", details="Xray binary missing")
         with self.database.connect() as conn:
             row = conn.execute(
                 "SELECT last_status,fail_streak FROM raw_configs WHERE link_hash=?",
@@ -165,10 +165,10 @@ class ConfigStatsTests(unittest.TestCase):
         )
 
     def test_subscription_ignores_legacy_non_xray_pass_results(self):
-        link_hash = self.add_config("fixture://legacy-sing-box")
+        link_hash = self.add_config("fixture://legacy-core")
         self.database.mark_config_result(
             link_hash, "pass", probe_latency_ms=10, download_speed_kbps=500,
-            test_core="sing-box",
+            test_core="legacy-core",
         )
         self.assertEqual(self.database.get_ranked_subscription_configs(limit=10), [])
 
@@ -178,7 +178,7 @@ class ConfigStatsTests(unittest.TestCase):
         )
         self.assertEqual(
             self.database.get_ranked_subscription_configs(limit=10),
-            ["fixture://legacy-sing-box"],
+            ["fixture://legacy-core"],
         )
 
     def test_scheduler_waits_one_hour_after_completed_operation(self):
