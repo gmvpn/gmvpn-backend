@@ -188,6 +188,18 @@ class ConfigStatsTests(unittest.TestCase):
             ["fixture://fast", "fixture://slow"],
         )
 
+    def test_backend_pass_older_than_24_hours_is_not_a_probe_candidate(self):
+        link_hash = self.add_config("fixture://stale-xray")
+        self.database.mark_config_result(link_hash, "pass", latency_ms=10)
+        stale = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE config_checks SET checked_at=? WHERE link_hash=?",
+                (stale, link_hash),
+            )
+        self.assertEqual(self.database.get_probe_candidates(), [])
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+
     def test_subscription_ignores_legacy_non_xray_pass_results(self):
         link_hash = self.add_config("fixture://legacy-core")
         self.database.mark_config_result(
