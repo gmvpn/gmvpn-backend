@@ -514,11 +514,17 @@ class ConfigTester:
             "headerType": [normalized.get("headerType") or ""],
             "seed": [normalized.get("seed") or ""],
         }
+        alter_id = int(normalized.get("aid") or 0)
+        if alter_id != 0:
+            raise UnsupportedCoreProtocolError(
+                f"Legacy VMess alterId={alter_id} is not supported by the Android libXray share-link parser"
+            )
+
         return {
             "host": normalized["server"],
             "port": normalized["port"],
             "uuid": normalized["uuid"],
-            "alter_id": int(normalized.get("aid") or 0),
+            "alter_id": alter_id,
             "security": normalized.get("cipher") or "auto",
             "network": normalized.get("network") or "tcp",
             "query": query,
