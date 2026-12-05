@@ -255,8 +255,23 @@ class Database:
                         "UPDATE raw_configs SET last_status=?,fail_streak=?,pass_streak=0,is_active=1 WHERE link_hash=?",
                         (latest_status, fail_streak, link_hash),
                     )
-                cur.execute("DELETE FROM raw_configs WHERE last_status='blocked' AND fail_streak>=?", (self.settings.max_fail_streak,))
-                cur.execute("DELETE FROM raw_configs WHERE fail_streak>=?", (self.settings.max_fail_streak,))
+                cur.execute("""
+                    WITH recent AS (
+                        SELECT link_hash,status,
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                               ) AS rn
+                        FROM config_checks
+                    )
+                    DELETE FROM raw_configs
+                    WHERE link_hash IN (
+                        SELECT link_hash FROM recent
+                        WHERE rn<=?
+                        GROUP BY link_hash
+                        HAVING COUNT(*)=? AND
+                               SUM(CASE WHEN status='pass' THEN 1 ELSE 0 END)=0
+                    )
+                """, (self.settings.max_fail_streak, self.settings.max_fail_streak))
 
     def ensure_dedup_schema(self):
         with self.connect() as conn:
@@ -527,13 +542,19 @@ class Database:
                     status,test_core,latency_ms,probe_latency_ms,download_speed_kbps,
                     test_duration_ms,status,status,link_hash
                 ))
-                if status == "fail":
-                    conn.execute(
-                        "DELETE FROM raw_configs WHERE link_hash=? AND fail_streak>=?",
-                        (link_hash,self.settings.max_fail_streak)
-                    )
-            # INCONCLUSIVE/ERROR remains in config_checks only. It cannot
-            # overwrite a definitive PASS/FAIL, its metrics, or either streak.
+            # Delete only when the latest N recorded attempts contain no PASS.
+            # INCONCLUSIVE counts as an attempt in this rolling window, but it
+            # never increments the FAIL streak or overwrites the last verdict.
+            window = max(1, int(self.settings.max_fail_streak))
+            recent = conn.execute(
+                "SELECT status FROM config_checks WHERE link_hash=? "
+                "ORDER BY checked_at DESC,id DESC LIMIT ?",
+                (link_hash, window),
+            ).fetchall()
+            if len(recent) == window and not any(row["status"] == "pass" for row in recent):
+                conn.execute("DELETE FROM raw_configs WHERE link_hash=?", (link_hash,))
+            # INCONCLUSIVE remains in immutable config_checks history and does
+            # not overwrite a definitive PASS/FAIL, its metrics, or either streak.
 
     def get_probe_candidates(self, limit: int = 10) -> List[dict]:
         """Select Xray-PASS configs not yet sent to a mobile Probe."""
@@ -679,8 +700,25 @@ class Database:
             """, hashes)
 
     def archive_failed(self):
+        window = max(1, int(self.settings.max_fail_streak))
         with self.connect() as conn:
-            conn.execute("DELETE FROM raw_configs WHERE fail_streak>=?", (self.settings.max_fail_streak,))
+            conn.execute("""
+                WITH recent AS (
+                    SELECT link_hash,status,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                           ) AS rn
+                    FROM config_checks
+                )
+                DELETE FROM raw_configs
+                WHERE link_hash IN (
+                    SELECT link_hash FROM recent
+                    WHERE rn<=?
+                    GROUP BY link_hash
+                    HAVING COUNT(*)=? AND
+                           SUM(CASE WHEN status='pass' THEN 1 ELSE 0 END)=0
+                )
+            """, (window, window))
 
     def clean_duplicate_links(self):
         # link_hash and link are unique in the SQLite schema; this is retained
