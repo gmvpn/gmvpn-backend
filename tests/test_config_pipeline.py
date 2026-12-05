@@ -386,12 +386,16 @@ class ConfigPipelineTests(unittest.TestCase):
         match = CONFIG_REGEX.search(link)
         self.assertIsNotNone(match)
         self.assertEqual(canonical_protocol(match.group()), "hysteria2")
-        outbound = self.tester._build_outbound(match.group())
-        self.assertEqual(outbound["type"], "hysteria2")
+        outbound = self.tester._build_xray_outbound(match.group())
+        self.assertEqual(outbound["protocol"], "hysteria")
+        self.assertEqual(outbound["settings"]["version"], 2)
 
     def test_vless_ws_path_is_not_decoded_twice(self):
-        query = parse_qs("type=ws&path=%252Fws&host=edge.example")
-        transport = self.tester._transport(query["type"][0], query)
+        outbound = self.tester._build_xray_outbound(
+            "vless://11111111-1111-4111-8111-111111111111@example.com:443"
+            "?security=none&type=ws&path=%252Fws&host=edge.example"
+        )
+        transport = outbound["streamSettings"]["wsSettings"]
         self.assertEqual(transport["path"], "%2Fws")
         self.assertEqual(transport["headers"]["Host"], "edge.example")
 
@@ -410,12 +414,13 @@ class ConfigPipelineTests(unittest.TestCase):
             "sni": "sni.example",
         }
         payload = base64.urlsafe_b64encode(json.dumps(config).encode()).decode().rstrip("=")
-        outbound = self.tester._build_outbound(f"vmess://{payload}")
-        self.assertEqual(outbound["tls"]["server_name"], "sni.example")
-        self.assertEqual(outbound["tls"]["utls"]["fingerprint"], "chrome")
-        self.assertEqual(outbound["tls"]["alpn"], ["h2", "http/1.1"])
-        self.assertNotIn("insecure", outbound["tls"])
-        self.assertEqual(outbound["transport"]["path"], "%2Fws")
+        outbound = self.tester._build_xray_outbound(f"vmess://{payload}")
+        tls = outbound["streamSettings"]["tlsSettings"]
+        self.assertEqual(tls["serverName"], "sni.example")
+        self.assertEqual(tls["fingerprint"], "chrome")
+        self.assertEqual(tls["alpn"], ["h2", "http/1.1"])
+        self.assertNotIn("allowInsecure", tls)
+        self.assertEqual(outbound["streamSettings"]["wsSettings"]["path"], "%2Fws")
 
     def test_publisher_changes_share_link_remark_only(self):
         original = "vless://uuid@example.com:443?security=tls&type=ws&path=%2Fws#old"
@@ -840,7 +845,7 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertIn("not persisted", result["details"])
 
     def test_proxy_server_uses_pinned_doh_and_keeps_tls_server_name(self):
-        outbound = self.tester._build_outbound(
+        outbound = self.tester._build_xray_outbound(
             "vless://11111111-1111-4111-8111-111111111111@example.com:443"
             "?security=tls&sni=front.example"
         )
@@ -856,7 +861,7 @@ class ConfigPipelineTests(unittest.TestCase):
             resolved = self.tester._resolve_outbound_server(outbound)
 
         self.assertEqual(resolved["server"], "203.0.113.10")
-        self.assertEqual(resolved["tls"]["server_name"], "front.example")
+        self.assertEqual(resolved["streamSettings"]["tlsSettings"]["serverName"], "front.example")
         self.assertEqual(get.call_count, 2)
         self.assertEqual(
             {call.kwargs["params"]["type"] for call in get.call_args_list},
@@ -912,9 +917,9 @@ class ConfigPipelineTests(unittest.TestCase):
             "tls": "tls", "net": "ws", "host": "cdn.example",
         }
         payload = base64.b64encode(json.dumps(config).encode()).decode().rstrip("=")
-        outbound = self.tester._build_outbound(f"vmess://{payload}")
-        self.assertEqual(outbound["tls"]["server_name"], "origin.example")
-        self.assertEqual(outbound["transport"]["headers"]["Host"], "cdn.example")
+        outbound = self.tester._build_xray_outbound(f"vmess://{payload}")
+        self.assertEqual(outbound["streamSettings"]["tlsSettings"]["serverName"], "origin.example")
+        self.assertEqual(outbound["streamSettings"]["wsSettings"]["headers"]["Host"], "cdn.example")
 
     def test_vmess_explicit_sni_and_required_fields(self):
         config = {
@@ -924,7 +929,7 @@ class ConfigPipelineTests(unittest.TestCase):
         }
         payload = base64.urlsafe_b64encode(json.dumps(config).encode()).decode().rstrip("=")
         link = f"vmess://{payload}"
-        self.assertEqual(self.tester._build_outbound(link)["tls"]["server_name"], "tls.example")
+        self.assertEqual(self.tester._build_xray_outbound(link)["streamSettings"]["tlsSettings"]["serverName"], "tls.example")
         self.assertEqual(parse_config(link)["sni"], "tls.example")
         config.pop("id")
         broken = base64.urlsafe_b64encode(json.dumps(config).encode()).decode().rstrip("=")
