@@ -16,7 +16,11 @@ class GitHubSubscriptionPublisher:
     def __init__(self, settings: Settings, database: Database):
         self.settings = settings
         self.database = database
-        self.repository = os.getenv("GITHUB_REPOSITORY", "mahdishouryabi/gmvpn-backend").strip()
+        self.repository = os.getenv(
+            "SUBSCRIPTION_REPOSITORY",
+            os.getenv("GITHUB_REPOSITORY", "mahdishouryabi/gmvpn-backend"),
+        ).strip()
+        self.token = os.getenv("SUBSCRIPTION_TOKEN", "").strip() or settings.github_token
         self.branch = os.getenv("SUBSCRIPTION_BRANCH", "gh-pages").strip()
         self.path = os.getenv("SUBSCRIPTION_FILE", "subscription.txt").strip()
 
@@ -28,9 +32,10 @@ class GitHubSubscriptionPublisher:
         return base64.b64encode(("\n".join(unique) + "\n").encode("utf-8"))
 
     def _headers(self):
-        token = self.settings.github_token
-        if not token:
-            raise RuntimeError("GITHUB_TOKEN is required to publish the public subscription")
+        if not self.token:
+            raise RuntimeError(
+                "SUBSCRIPTION_TOKEN (or GITHUB_TOKEN for same-repository publishing) is required"
+            )
         return {
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
