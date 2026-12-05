@@ -6,9 +6,11 @@ on:
       - main
       - feature/unified-xray-26.10.31
       - feature/probe-github-job-queue
+      - feature/scheduler-sqlite-serialization
   pull_request:
     branches:
       - main
+      - feature/probe-github-job-queue
   workflow_dispatch:
 
 permissions:

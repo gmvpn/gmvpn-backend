@@ -682,8 +682,29 @@ class Database:
             ).fetchone()
             return bool(row["due"])
 
-    def mark_run_started(self):
+    def try_mark_run_started(self, force: bool = False) -> bool:
+        """Atomically acquire the single-run scheduler lease.
+
+        BEGIN IMMEDIATE serializes competing schedulers before they inspect or
+        update scheduler_state. A forced run may bypass cooldown, never an
+        already-running operation.
+        """
         with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT run_status,next_run_at FROM scheduler_state WHERE id=1"
+            ).fetchone()
+            if row and row["run_status"] == "running":
+                conn.rollback()
+                return False
+            if row and row["next_run_at"] and not force:
+                due = conn.execute(
+                    "SELECT datetime(?)<=datetime('now') AS due",
+                    (row["next_run_at"],),
+                ).fetchone()
+                if not due["due"]:
+                    conn.rollback()
+                    return False
             conn.execute("""
                 INSERT INTO scheduler_state(id,last_run_started_at,run_status)
                 VALUES(1,strftime('%Y-%m-%dT%H:%M:%fZ','now'),'running')
@@ -691,6 +712,13 @@ class Database:
                     last_run_started_at=excluded.last_run_started_at,
                     run_status='running'
             """)
+            conn.commit()
+            return True
+
+    def mark_run_started(self):
+        """Compatibility wrapper; new scheduled entrypoints use the atomic claim."""
+        if not self.try_mark_run_started(force=True):
+            raise RuntimeError("A backend operation is already running")
 
     def mark_run_finished(self, success: bool = True):
         status = "completed" if success else "failed"
@@ -728,6 +756,10 @@ class Database:
         conn = sqlite3.connect(self.db_path, timeout=60)
         try:
             conn.execute("PRAGMA busy_timeout=60000")
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            checkpoint = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if checkpoint and int(checkpoint[0]) != 0:
+                raise RuntimeError(
+                    "SQLite WAL checkpoint remained busy; refusing to persist an incomplete database snapshot"
+                )
         finally:
             conn.close()
