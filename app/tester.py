@@ -315,9 +315,9 @@ class ConfigTester:
             "xray"
         ).strip().lower()
 
-        if self.test_core not in {"sing-box", "xray"}:
+        if self.test_core != "xray":
             raise ValueError(
-                f"Unsupported TEST_CORE: {self.test_core}"
+                f"GMVPN is standardized on Xray Core only; unsupported TEST_CORE: {self.test_core}"
             )
 
         # Xray diagnostic log level.
