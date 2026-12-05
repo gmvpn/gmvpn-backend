@@ -406,12 +406,12 @@ class ConfigTester:
         self.health_connect_timeout = (3, 5)
         self.check_timeout = max(
             10.0,
-            float(os.getenv("XRAY_CHECK_TIMEOUT", "30"))
+            float(os.getenv("XRAY_CHECK_TIMEOUT", os.getenv("SING_BOX_CHECK_TIMEOUT", "30")))
         )
 
         self.startup_timeout = max(
             5.0,
-            float(os.getenv("XRAY_STARTUP_TIMEOUT", "30"))
+            float(os.getenv("XRAY_STARTUP_TIMEOUT", os.getenv("SING_BOX_STARTUP_TIMEOUT", "30")))
         )
 
     # =========================================================
