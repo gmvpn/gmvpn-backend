@@ -581,6 +581,7 @@ class Database:
                 JOIN latest_check c ON c.link_hash=r.link_hash AND c.rn=1 AND c.status='pass'
                 LEFT JOIN latest_probe p ON p.link_hash=r.link_hash AND p.rn=1
                 WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
+                  AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND (p.link_hash IS NULL OR p.submitted_at < c.checked_at)
                   AND NOT EXISTS (
                     SELECT 1 FROM probe_jobs j
@@ -821,6 +822,7 @@ class Database:
                   ON j.job_id=p.job_id AND j.link_hash=r.link_hash
                  AND j.status='completed' AND j.probe_id=p.probe_id
                 WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
+                  AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.overall_status='PASS' AND p.health_status='PASS'
                   AND p.submitted_at>=c.checked_at
                   AND p.submitted_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
