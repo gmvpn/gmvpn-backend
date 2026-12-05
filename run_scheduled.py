@@ -111,6 +111,35 @@ async def run_operation(settings: Settings, database: Database):
             # Persist the completed batch before publishing it. If publication fails,
             # the database checkpoint remains durable and the next run can retry.
             checkpoint_database(database)
+
+            # Feed every currently eligible Xray-PASS config to the mobile Probe
+            # immediately after this batch, rather than waiting for the full run.
+            # enqueue() is idempotent for queued/claimed jobs; repeat in bounded
+            # chunks because the database candidate query caps each call at 50.
+            if probe_queue.enabled and tester.internet_monitor.confirm_online():
+                try:
+                    probe_limit = max(
+                        1, min(int(os.getenv("PROBE_QUEUE_LIMIT", "50")), 50)
+                    )
+                    queued_total = 0
+                    while True:
+                        queued = probe_queue.enqueue(limit=probe_limit)
+                        queued_total += queued
+                        if queued < probe_limit:
+                            break
+                    print(
+                        f"📱 Mobile Probe jobs queued after batch={batch_number}: "
+                        f"{queued_total}",
+                        flush=True,
+                    )
+                except Exception as exc:
+                    # Keep this batch durable; a later batch/run can retry queueing.
+                    print(
+                        f"⚠️ Probe enqueue failed after batch={batch_number}: "
+                        f"{type(exc).__name__}: {exc}",
+                        flush=True,
+                    )
+
             if tester.internet_monitor.confirm_online() and probe_sync_ok:
                 published_sha = publisher.publish(
                     limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500"))
