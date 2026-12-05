@@ -127,5 +127,36 @@ class ConfigStatsTests(unittest.TestCase):
         self.assertEqual(remaining, 0)
 
 
+    def test_ranked_subscription_contains_all_healthy_configs_by_speed(self):
+        slow_hash = self.add_config("fixture://slow")
+        fast_hash = self.add_config("fixture://fast")
+        failed_hash = self.add_config("fixture://failed")
+        self.database.mark_config_result(slow_hash, "pass", probe_latency_ms=90, download_speed_kbps=120)
+        self.database.mark_config_result(fast_hash, "pass", probe_latency_ms=25, download_speed_kbps=850)
+        self.database.mark_config_result(failed_hash, "fail", probe_latency_ms=10, download_speed_kbps=2000)
+        self.assertEqual(
+            self.database.get_ranked_subscription_configs(limit=10),
+            ["fixture://fast", "fixture://slow"],
+        )
+
+    def test_scheduler_waits_one_hour_after_completed_operation(self):
+        self.assertTrue(self.database.scheduler_is_due())
+        self.database.mark_run_started()
+        self.assertEqual(self.database.get_scheduler_state()["run_status"], "running")
+        self.database.mark_run_finished(success=True)
+        state = self.database.get_scheduler_state()
+        self.assertEqual(state["run_status"], "completed")
+        self.assertIsNotNone(state["last_test_finished_at"])
+        self.assertIsNotNone(state["next_run_at"])
+        self.assertFalse(self.database.scheduler_is_due())
+
+    def test_interrupted_run_recovery_sets_one_hour_cooldown(self):
+        self.database.mark_run_started()
+        self.database.recover_interrupted_run()
+        state = self.database.get_scheduler_state()
+        self.assertEqual(state["run_status"], "failed")
+        self.assertFalse(self.database.scheduler_is_due())
+
+
 if __name__ == "__main__":
     unittest.main()
