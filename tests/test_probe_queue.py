@@ -267,18 +267,40 @@ class ProbeGitHubQueueTests(unittest.TestCase):
         self.assertEqual(payload["link_hash"], "abc123")
         self.assertEqual(payload["required_tests"], ["HEALTH", "SPEED"])
 
-    def test_completed_issue_comment_is_saved_and_issue_closed(self):
-        payload = {"job_id": "job-1", "link_hash": "hash-1"}
+    def test_completed_issue_comment_is_saved_only_for_matching_claim_and_closed(self):
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        iso = lambda value: value.isoformat().replace("+00:00", "Z")
+        payload = {
+            "schema_version": 1,
+            "job_id": "job-1",
+            "link_hash": "hash-1",
+            "config_link": "vless://fixture@example.com:443",
+            "protocol": "vless",
+            "required_tests": ["HEALTH", "SPEED"],
+        }
         issue_body = "<!-- GMVPN_PROBE_JOB " + json.dumps(payload) + " -->"
         result = {
+            "schema_version": 1,
             "job_id": "job-1",
             "link_hash": "hash-1",
             "probe_id": "phone-1",
             "status": "PASS",
-            "submitted_at": "2026-12-05T10:00:00Z",
+            "health_status": "PASS",
+            "speed_status": "FAIL",
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": iso(now),
+        }
+        claim = {
+            "probe_id": "phone-1",
+            "claimed_at": iso(now - timedelta(minutes=1)),
+            "lease_until": iso(now + timedelta(minutes=14)),
         }
         calls = []
         database = SimpleNamespace(
+            hash_link=lambda value: "hash-1",
+            save_probe_job=lambda *args: None,
             save_probe_result=lambda *args: True,
             update_probe_job=lambda *args: None,
         )
@@ -297,10 +319,13 @@ class ProbeGitHubQueueTests(unittest.TestCase):
                 ]
             if method == "GET" and path == "/issues":
                 if kwargs.get("params", {}).get("labels") == CLAIMED_LABEL:
-                    return [{"number": 55, "body": issue_body}]
+                    return [{"number": 55, "body": issue_body, "updated_at": iso(now)}]
                 return []
             if method == "GET" and path == "/issues/55/comments":
-                return [{"body": RESULT_MARKER + json.dumps(result)}]
+                return [
+                    {"body": CLAIM_MARKER + json.dumps(claim), "created_at": iso(now - timedelta(minutes=1))},
+                    {"body": RESULT_MARKER + json.dumps(result)},
+                ]
             return None
 
         with patch.object(queue, "_request", side_effect=fake_request):
