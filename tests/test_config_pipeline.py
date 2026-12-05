@@ -563,6 +563,63 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertIn("HTTP response status: 403", result["details"])
         self.assertNotIn("VLESS", result["details"])
 
+    def test_xray_config_rejection_happens_before_dns_resolution(self):
+        callback = unittest.mock.Mock()
+        config = {
+            "inbounds": [{"port": 1080}],
+            "outbounds": [{"protocol": "vless"}],
+        }
+        rejected = SimpleNamespace(
+            returncode=1,
+            stdout="",
+            stderr="invalid Xray outbound",
+        )
+
+        with patch("app.tester.os.path.isfile", return_value=True), patch(
+            "app.tester.subprocess.run", return_value=rejected
+        ) as run, patch("app.tester.subprocess.Popen") as popen:
+            result = self.tester._run_core_probe(
+                "xray",
+                "xray",
+                config,
+                time.perf_counter(),
+                "xray-reject-before-dns",
+                after_config_check=callback,
+            )
+
+        self.assertEqual(result["status"], "error")
+        self.assertIn("rejected config", result["details"].lower())
+        self.assertEqual(run.call_args.args[0][:3], ["xray", "run", "-test"])
+        callback.assert_not_called()
+        popen.assert_not_called()
+
+    def test_dns_resolution_callback_runs_only_after_xray_accepts_config(self):
+        callback = unittest.mock.Mock(
+            side_effect=RuntimeError("DNS stage reached after Xray validation")
+        )
+        config = {
+            "inbounds": [{"port": 1080}],
+            "outbounds": [{"protocol": "vless"}],
+        }
+        accepted = SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch("app.tester.os.path.isfile", return_value=True), patch(
+            "app.tester.subprocess.run", return_value=accepted
+        ) as run, patch("app.tester.subprocess.Popen") as popen:
+            with self.assertRaisesRegex(RuntimeError, "DNS stage reached"):
+                self.tester._run_core_probe(
+                    "xray",
+                    "xray",
+                    config,
+                    time.perf_counter(),
+                    "xray-accepted-before-dns",
+                    after_config_check=callback,
+                )
+
+        self.assertEqual(run.call_args.args[0][:3], ["xray", "run", "-test"])
+        callback.assert_called_once()
+        popen.assert_not_called()
+
     def test_xray_timeouts_are_configurable(self):
         with patch.dict("os.environ", {
             "XRAY_CHECK_TIMEOUT": "45",
