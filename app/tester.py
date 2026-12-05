@@ -3,8 +3,10 @@ import binascii
 import ipaddress
 import json
 import logging
+import multiprocessing
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -20,6 +22,76 @@ from app.config_parser import parse_config
 
 
 logger = logging.getLogger(__name__)
+
+def _isolated_config_test_worker(link, stage, result_connection):
+    """Run one config test in a killable process boundary."""
+    tester = None
+    try:
+        if os.name == "posix":
+            # The core process inherits this group so a timeout can kill the
+            # tester and its sing-box/Xray child together.
+            try:
+                os.setsid()
+            except OSError:
+                pass
+        tester = ConfigTester(None)
+        result = tester.test_link(link, stage=stage)
+        result_connection.send(result)
+    except BaseException as exc:
+        try:
+            result_connection.send({
+                "status": "error",
+                "latency_ms": None,
+                "probe_latency_ms": None,
+                "download_speed_kbps": None,
+                "test_duration_ms": None,
+                "details": f"Isolated tester worker failed: {type(exc).__name__}: {exc}",
+            })
+        except Exception:
+            pass
+    finally:
+        if tester is not None:
+            try:
+                tester.internet_monitor.stop()
+            except Exception:
+                pass
+        result_connection.close()
+
+
+def _terminate_isolated_process(process):
+    """Terminate a timed-out worker and its complete child process tree."""
+    if not process.is_alive():
+        process.join(timeout=0)
+        return
+
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            process.terminate()
+        process.join(timeout=3)
+        if process.is_alive():
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                process.kill()
+            process.join(timeout=3)
+    else:
+        # Windows runners/local execution: taskkill /T includes the core child.
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+        except Exception:
+            process.terminate()
+        process.join(timeout=3)
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=3)
+
 
 
 def _tester_debug(event, **fields):
@@ -2536,6 +2608,87 @@ class ConfigTester:
     # PENDING TEST QUEUE
     # =========================================================
 
+    def _run_test_with_hard_timeout(self, link, stage):
+        """Run production tests in a process that can be forcibly terminated.
+
+        Tests that deliberately replace test_link (unit tests/custom callers)
+        keep their in-process behavior. Production ConfigTester.test_link runs
+        in a spawned child, so a stuck resolver, socket call, or core cannot
+        strand a ThreadPoolExecutor thread forever.
+        """
+        bound_method = getattr(self.test_link, "__func__", None)
+        if bound_method is not ConfigTester.test_link:
+            return self.test_link(link, stage=stage)
+
+        try:
+            timeout = float(os.getenv("PROXY_TEST_HARD_TIMEOUT", "120"))
+        except (TypeError, ValueError):
+            timeout = 120.0
+        timeout = max(10.0, timeout)
+        started = time.perf_counter()
+
+        context = multiprocessing.get_context("spawn")
+        receive_connection, send_connection = context.Pipe(duplex=False)
+        process = context.Process(
+            target=_isolated_config_test_worker,
+            args=(link, stage, send_connection),
+            name="ConfigTestWorker",
+        )
+
+        try:
+            process.start()
+            send_connection.close()
+
+            if receive_connection.poll(timeout):
+                try:
+                    result = receive_connection.recv()
+                except EOFError:
+                    result = {
+                        "status": "error",
+                        "latency_ms": None,
+                        "probe_latency_ms": None,
+                        "download_speed_kbps": None,
+                        "test_duration_ms": None,
+                        "details": (
+                            "Tester worker exited without returning a result "
+                            f"(exit_code={process.exitcode})"
+                        ),
+                    }
+                process.join(timeout=2)
+                if process.is_alive():
+                    _terminate_isolated_process(process)
+                return result
+
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            _terminate_isolated_process(process)
+            message = (
+                f"INCONCLUSIVE: per-config hard timeout after {timeout:.0f}s; "
+                "isolated tester and its core process tree were terminated"
+            )
+            print(
+                f"⏱️ CONFIG TEST TIMEOUT | stage={stage} | "
+                f"duration_ms={elapsed_ms} | action=worker_process_tree_terminated",
+                flush=True,
+            )
+            return {
+                "status": "inconclusive",
+                "latency_ms": None,
+                "probe_latency_ms": None,
+                "download_speed_kbps": None,
+                "test_duration_ms": elapsed_ms,
+                "details": message,
+            }
+        finally:
+            receive_connection.close()
+            try:
+                send_connection.close()
+            except Exception:
+                pass
+            if process.pid is not None and process.is_alive():
+                _terminate_isolated_process(process)
+            if process.pid is not None:
+                process.close()
+
     def run_pending_tests(self, limit: int = 100, cycle_started_at=None):
         limit = max(0, min(limit, 100))
         if limit == 0:
@@ -2583,7 +2736,7 @@ class ConfigTester:
                 health_results = {}
                 with ThreadPoolExecutor(max_workers=self.test_workers) as pool:
                     futures = {
-                        pool.submit(self.test_link, item["link"], stage="health"): item
+                        pool.submit(self._run_test_with_hard_timeout, item["link"], stage="health"): item
                         for item in group
                     }
                     for future in as_completed(futures):
@@ -2625,7 +2778,7 @@ class ConfigTester:
                         flush=True,
                     )
                     try:
-                        speed_result = self.test_link(item["link"], stage="speed")
+                        speed_result = self._run_test_with_hard_timeout(item["link"], stage="speed")
                     except Exception as exc:
                         speed_result = {
                             "status": "error",
