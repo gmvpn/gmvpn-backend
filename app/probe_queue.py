@@ -167,11 +167,15 @@ class ProbeGitHubQueue:
             lease_until=self._parse_iso(claim.get("lease_until"))
             if not probe_id or claimed_at is None or lease_until is None:
                 continue
-            if claimed_at <= submitted <= lease_until and probe_id==str(result.get("probe_id") or ""):
+            if claimed_at <= submitted <= lease_until:
                 claims.append((self._parse_iso(comment.get("created_at")) or claimed_at,claim))
         if not claims:
             return None
-        return min(claims,key=lambda item:item[0])[1]
+        # The earliest still-valid claim wins, exactly as Probe's client-side
+        # race arbitration does. Do not select a later claimant merely because
+        # its Probe ID matches the submitted report.
+        winner=min(claims,key=lambda item:item[0])[1]
+        return winner if winner.get("probe_id")==result.get("probe_id") else None
 
     def _active_claim(self,comments):
         now=datetime.now(timezone.utc)
