@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -34,6 +35,28 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         )
         self.database.mark_config_result(link_hash, "pass", latency_ms=20)
         return link_hash
+
+    def add_mobile_result(self, job_id, link_hash, issue_number, health="PASS", speed="PASS", network=None):
+        self.database.save_probe_job(job_id, link_hash, issue_number)
+        self.database.update_probe_job(job_id, "claimed", "phone-1")
+        result = {
+            "schema_version": 1,
+            "job_id": job_id,
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": health,
+            "health_status": health,
+            "speed_status": speed if health == "PASS" else "SKIPPED",
+            "speed_kbps": 250.5 if speed == "PASS" else None,
+            "direct_speed_kbps": 1200.0,
+            "health_ttfb_ms": 180,
+            "speed_ttfb_ms": 210 if health == "PASS" else None,
+            "duration_ms": 2500,
+            "failure_reason": None,
+            "network": network or {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        return self.database.save_probe_result(job_id, link_hash, result)
 
     def test_only_xray_pass_configs_without_active_or_completed_probe_jobs_are_selected(self):
         first = self.add_pass_config()
@@ -78,14 +101,19 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
     def test_health_pass_is_overall_pass_even_when_speed_fails(self):
         link_hash = self.add_pass_config()
         self.database.save_probe_job("job-health-pass", link_hash, 102)
+        self.database.update_probe_job("job-health-pass", "claimed", "phone-1")
         result = {
+            "schema_version": 1,
+            "job_id": "job-health-pass",
+            "link_hash": link_hash,
             "probe_id": "phone-1",
             "status": "PASS",
             "health_status": "PASS",
             "speed_status": "FAIL",
             "speed_kbps": 12.5,
             "direct_speed_kbps": 900.0,
-            "submitted_at": "2026-12-05T10:00:00Z",
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
         self.assertTrue(self.database.save_probe_result("job-health-pass", link_hash, result))
         with self.database.connect() as conn:
@@ -98,20 +126,67 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
     def test_inconsistent_overall_verdict_is_rejected(self):
         link_hash = self.add_pass_config()
         self.database.save_probe_job("job-invalid", link_hash, 103)
+        self.database.update_probe_job("job-invalid", "claimed", "phone-1")
         result = {
+            "schema_version": 1,
+            "job_id": "job-invalid",
+            "link_hash": link_hash,
             "probe_id": "phone-1",
             "status": "FAIL",
             "health_status": "PASS",
             "speed_status": "FAIL",
-            "submitted_at": "2026-12-05T10:00:00Z",
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
         with self.assertRaisesRegex(ValueError, "preserve the Health verdict"):
             self.database.save_probe_result("job-invalid", link_hash, result)
 
+    def test_subscription_requires_fresh_backend_and_mobile_pass(self):
+        link_hash = self.add_pass_config()
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+        self.add_mobile_result("job-publish", link_hash, 201, speed="FAIL")
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [
+            "vless://fixture@example.com:443?security=tls"
+        ])
+        self.database.mark_config_result(link_hash, "inconclusive", details="latest attempt uncertain")
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+        self.database.mark_config_result(link_hash, "pass", details="fresh Xray pass")
+        # A previous mobile PASS is stale relative to the newer Backend PASS.
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+
+    def test_new_backend_pass_allows_reprobe_after_old_probe_result(self):
+        link_hash = self.add_pass_config()
+        self.add_mobile_result("job-old", link_hash, 202)
+        self.assertEqual(self.database.get_probe_candidates(), [])
+        self.database.mark_config_result(link_hash, "pass", details="new backend pass")
+        self.assertEqual([x["link_hash"] for x in self.database.get_probe_candidates()], [link_hash])
+
+    def test_mobile_result_requires_verified_process_bound_irancell(self):
+        link_hash = self.add_pass_config()
+        self.database.save_probe_job("job-unverified", link_hash, 203)
+        self.database.update_probe_job("job-unverified", "claimed", "phone-1")
+        result = {
+            "schema_version": 1,
+            "job_id": "job-unverified",
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": "PASS",
+            "health_status": "PASS",
+            "speed_status": "PASS",
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": False},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        with self.assertRaisesRegex(ValueError, "verified process-bound IranCell"):
+            self.database.save_probe_result("job-unverified", link_hash, result)
+
     def test_probe_result_is_persisted_separately_and_is_idempotent(self):
         link_hash = self.add_pass_config()
         self.database.save_probe_job("job-1", link_hash, 101)
+        self.database.update_probe_job("job-1", "claimed", "phone-1")
         result = {
+            "schema_version": 1,
+            "job_id": "job-1",
+            "link_hash": link_hash,
             "probe_id": "phone-1",
             "status": "PASS",
             "health_status": "PASS",
@@ -122,8 +197,8 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             "speed_ttfb_ms": 210,
             "duration_ms": 2500,
             "failure_reason": None,
-            "network": {"transport": "CELLULAR", "plmn": "43235"},
-            "submitted_at": "2026-12-05T10:00:00Z",
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
         self.assertTrue(self.database.save_probe_result("job-1", link_hash, result))
         self.assertFalse(self.database.save_probe_result("job-1", link_hash, result))
