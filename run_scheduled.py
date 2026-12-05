@@ -166,17 +166,23 @@ def main():
 
     state = database.get_scheduler_state()
     if state["run_status"] == "running":
-        print("⚠️ Previous runner ended without recording completion; applying a one-hour recovery cooldown")
+        print("⚠️ Previous serialized workflow left an unfinished run; applying a one-hour recovery cooldown")
         database.recover_interrupted_run()
         checkpoint_database(database)
         if not args.force:
             return
 
-    if not args.force and not database.scheduler_is_due():
-        print(f"⏳ Not due yet; next run at {database.get_scheduler_state()['next_run_at']}")
+    # This is the authoritative guard. It checks cooldown and acquires the
+    # SQLite scheduler lease in one BEGIN IMMEDIATE transaction, so two
+    # independent workflow entrypoints cannot both start the backend.
+    if not database.try_mark_run_started(force=args.force):
+        state = database.get_scheduler_state()
+        if state["run_status"] == "running":
+            print("⏸️ Another backend operation is already running; this invocation will exit")
+        else:
+            print(f"⏳ Not due yet; next run at {state['next_run_at']}")
         return
 
-    database.mark_run_started()
     checkpoint_database(database)
     try:
         tested, subscription_commit = asyncio.run(run_operation(settings, database))
