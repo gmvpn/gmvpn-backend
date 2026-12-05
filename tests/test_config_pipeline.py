@@ -8,7 +8,7 @@ import requests
 import warnings
 from contextlib import redirect_stdout
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs
 
 from telethon.tl.types import MessageEntityBold, MessageEntityPre
@@ -564,7 +564,7 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertNotIn("VLESS", result["details"])
 
     def test_xray_config_rejection_happens_before_dns_resolution(self):
-        callback = unittest.mock.Mock()
+        callback = Mock()
         config = {
             "inbounds": [{"port": 1080}],
             "outbounds": [{"protocol": "vless"}],
@@ -594,7 +594,7 @@ class ConfigPipelineTests(unittest.TestCase):
         popen.assert_not_called()
 
     def test_dns_resolution_callback_runs_only_after_xray_accepts_config(self):
-        callback = unittest.mock.Mock(
+        callback = Mock(
             side_effect=RuntimeError("DNS stage reached after Xray validation")
         )
         config = {
