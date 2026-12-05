@@ -68,6 +68,11 @@ jobs:
         run: |
           set -euo pipefail
           source toolchain/xray-version.env
+          tag_commit="$(git ls-remote https://github.com/XTLS/Xray-core.git "refs/tags/v${XRAY_CORE_VERSION}^{}" | awk '{print $1}')"
+          if [ -z "$tag_commit" ]; then
+            tag_commit="$(git ls-remote https://github.com/XTLS/Xray-core.git "refs/tags/v${XRAY_CORE_VERSION}" | awk '{print $1}')"
+          fi
+          test "$tag_commit" = "$XRAY_CORE_COMMIT"
           mkdir -p "$RUNNER_TEMP/gmvpn-tools/xray"
           curl -fsSL -o "$RUNNER_TEMP/xray.zip" \
             "https://github.com/XTLS/Xray-core/releases/download/v${XRAY_CORE_VERSION}/Xray-linux-64.zip"
