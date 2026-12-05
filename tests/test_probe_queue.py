@@ -232,6 +232,38 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
 
 
 class ProbeGitHubQueueTests(unittest.TestCase):
+    def test_only_earliest_live_claim_can_submit_a_result(self):
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        iso = lambda value: value.isoformat().replace("+00:00", "Z")
+        first = {
+            "probe_id": "phone-first",
+            "claimed_at": iso(now - timedelta(minutes=2)),
+            "lease_until": iso(now + timedelta(minutes=13)),
+        }
+        second = {
+            "probe_id": "phone-second",
+            "claimed_at": iso(now - timedelta(minutes=1)),
+            "lease_until": iso(now + timedelta(minutes=14)),
+        }
+        comments = [
+            {"body": CLAIM_MARKER + json.dumps(first), "created_at": iso(now - timedelta(minutes=2))},
+            {"body": CLAIM_MARKER + json.dumps(second), "created_at": iso(now - timedelta(minutes=1))},
+        ]
+        queue = ProbeGitHubQueue(
+            database=object(), repository="gmvpn/gmvpn-backend", token="test"
+        )
+        self.assertIsNone(queue._claim_for_result(
+            comments, {"probe_id": "phone-second", "submitted_at": iso(now)}
+        ))
+        self.assertEqual(
+            queue._claim_for_result(
+                comments, {"probe_id": "phone-first", "submitted_at": iso(now)}
+            )["probe_id"],
+            "phone-first",
+        )
+
     def test_issue_payload_parser_rejects_malformed_comments(self):
         queue = ProbeGitHubQueue(database=object(), repository="gmvpn/gmvpn-backend", token="test")
         self.assertIsNone(queue._issue_payload("no marker"))
