@@ -824,7 +824,7 @@ class Database:
                 WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
                   AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.overall_status='PASS' AND p.health_status='PASS'
-                  AND p.speed_status='PASS' AND p.speed_kbps IS NOT NULL AND p.speed_kbps>0
+                  AND p.speed_status='PASS'
                   AND p.submitted_at>=c.checked_at
                   AND p.submitted_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND json_extract(p.network_json,'$.transport')='CELLULAR'
