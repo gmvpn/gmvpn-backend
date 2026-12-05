@@ -186,3 +186,13 @@ sing-box-1.14.4-windows-amd64/sing-box.exe
 tg_proxy_scraper.session
 
 *.session*
+
+
+# Backend runtime state (persisted only on the backend-data branch)
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+data/
+state/
+txt_tmp/
