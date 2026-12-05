@@ -33,7 +33,7 @@ class SubscriptionPublisherTests(unittest.TestCase):
         missing_file = FakeResponse(404)
         saved = FakeResponse(201, {"commit": {"sha": "published-commit"}})
 
-        with patch("app.subscription_publisher.requests.get", side_effect=[branch, missing_file]) as get, \
+        with patch("app.subscription_publisher.requests.get", side_effect=[branch, missing_file]) as get, \\
              patch("app.subscription_publisher.requests.put", return_value=saved) as put:
             commit = publisher.publish(limit=10)
 
@@ -54,6 +54,65 @@ class SubscriptionPublisherTests(unittest.TestCase):
         with patch("app.subscription_publisher.requests.put") as put:
             self.assertIsNone(publisher.publish())
         put.assert_not_called()
+
+
+class ScheduledRunnerPublishingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_publishes_only_after_each_database_checkpoint(self):
+        from run_scheduled import run_operation
+
+        events = []
+
+        class FakeDatabase:
+            def get_config_refresh_cycle_started_at(self):
+                return None
+
+            def start_config_refresh_cycle(self):
+                return "cycle-start"
+
+            def delete_expired_configs(self, max_age_hours):
+                events.append(("cleanup", max_age_hours))
+
+        class FakeTester:
+            def __init__(self, database):
+                self.internet_monitor = SimpleNamespace(confirm_online=lambda: True)
+                self.remaining = [100, 100, 20]
+
+            def run_pending_tests(self, limit, cycle_started_at):
+                self.assert_limit = limit
+                return self.remaining.pop(0)
+
+        class FakePublisher:
+            def __init__(self, settings, database):
+                self.commits = iter(["commit-1", "commit-2", "commit-3"])
+
+            def publish(self, limit):
+                events.append(("publish", limit))
+                return next(self.commits)
+
+        settings = SimpleNamespace(
+            telegram_api_id=0,
+            telegram_api_hash="",
+            telegram_session_string="",
+            github_token="",
+            github_subscription_urls=[],
+        )
+        database = FakeDatabase()
+
+        def checkpoint(_database):
+            events.append(("checkpoint", None))
+
+        with patch("run_scheduled.ConfigTester", FakeTester), \\
+             patch("run_scheduled.GitHubSubscriptionPublisher", FakePublisher), \\
+             patch("run_scheduled.checkpoint_database", side_effect=checkpoint):
+            tested, last_commit = await run_operation(settings, database)
+
+        self.assertEqual(tested, 220)
+        self.assertEqual(last_commit, "commit-3")
+        batch_events = [event[0] for event in events if event[0] in {"checkpoint", "publish"}]
+        self.assertEqual(
+            batch_events,
+            ["checkpoint", "publish", "checkpoint", "publish", "checkpoint", "publish"],
+        )
 
 
 if __name__ == "__main__":
