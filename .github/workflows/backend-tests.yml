@@ -1,0 +1,32 @@
+name: Backend tests
+
+on:
+  push:
+    branches:
+      - fix/backend-test-speed-and-dns
+  pull_request:
+    branches:
+      - fix/backend-test-speed-and-dns
+
+jobs:
+  unittest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run tests
+        env:
+          TEST_WORKERS: "1"
+          PROXY_TEST_WORKERS: "1"
+          DISABLE_DIRECT_INTERNET_MONITOR: "1"
+        run: python -m unittest discover -s tests -v
