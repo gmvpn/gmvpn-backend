@@ -45,7 +45,7 @@ jobs:
         env:
           SQLITE_PATH: ../state/backend.sqlite3
           BACKEND_DATA_DIR: ../state
-          FORCE_RUN: \${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+          FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
         run: python check_schedule.py
 
       - name: Set up Python
