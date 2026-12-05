@@ -756,6 +756,10 @@ class Database:
         conn = sqlite3.connect(self.db_path, timeout=60)
         try:
             conn.execute("PRAGMA busy_timeout=60000")
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            checkpoint = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if checkpoint and int(checkpoint[0]) != 0:
+                raise RuntimeError(
+                    "SQLite WAL checkpoint remained busy; refusing to persist an incomplete database snapshot"
+                )
         finally:
             conn.close()
