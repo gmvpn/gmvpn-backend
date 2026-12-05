@@ -2353,7 +2353,6 @@ class ConfigTester:
                     interrupted = True
 
                 speed_queue = [
-                    (item, result)
                     (item, result, config_started)
                     for item, result, config_started in health_results.values()
                     if result.get("status") == "pass"
