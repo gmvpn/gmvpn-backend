@@ -2,7 +2,6 @@ import argparse
 import asyncio
 import logging
 import os
-from concurrent.futures import ThreadPoolExecutor
 
 from app.config import Settings
 from app.config_cli import format_config_stats
@@ -15,10 +14,8 @@ from app.github_subscription import GitHubSubscriptionCollector
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Telegram config scraper and API")
-    parser.add_argument("--init-db", action="store_true", help="Initialize scraper PostgreSQL schema")
-    parser.add_argument("--init-api-db", action="store_true", help="Create additive API tables only")
-    parser.add_argument("--api", action="store_true", help="Start FastAPI server")
+    parser = argparse.ArgumentParser(description="GMVPN config collector and tester")
+    parser.add_argument("--init-db", action="store_true", help="Initialize SQLite database schema")
     parser.add_argument("--stats", action="store_true", help="Show stored config counts by status")
     parser.add_argument("--scrape-only", action="store_true", help="Scrape Telegram channels once")
     parser.add_argument("--test-only", action="store_true", help="Test configs already stored in the database")
@@ -33,19 +30,6 @@ def main():
 
     settings = Settings.from_env()
     database = Database(settings)
-
-    if args.init_api_db:
-        from app.api_schema import init_api_schema
-        init_api_schema()
-        print("API tables initialized (existing scraper tables were not modified).")
-        return
-
-    if args.api:
-        import uvicorn
-        host = __import__("os").getenv("API_HOST", "127.0.0.1")
-        port = int(__import__("os").getenv("API_PORT", "8000"))
-        uvicorn.run("app.api:app", host=host, port=port, reload=False)
-        return
 
     if args.init_db:
         database.init_schema()
