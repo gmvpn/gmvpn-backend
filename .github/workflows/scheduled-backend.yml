@@ -39,6 +39,15 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
+      - name: Check one-hour cooldown
+        id: due
+        working-directory: src
+        env:
+          SQLITE_PATH: ../state/backend.sqlite3
+          BACKEND_DATA_DIR: ../state
+          FORCE_RUN: \${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+        run: python check_schedule.py
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -47,12 +56,14 @@ jobs:
           cache-dependency-path: src/requirements.txt
 
       - name: Install Python dependencies
+        if: steps.due.outputs.due == 'true'
         working-directory: src
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: Install sing-box
+        if: steps.due.outputs.due == 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/gmvpn-tools/sing-box"
           curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-amd64.tar.gz" \
@@ -61,6 +72,7 @@ jobs:
           "$RUNNER_TEMP/gmvpn-tools/sing-box/sing-box" version
 
       - name: Install Xray
+        if: steps.due.outputs.due == 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/gmvpn-tools/xray"
           curl -fsSL -o "$RUNNER_TEMP/xray.zip" \
@@ -70,6 +82,7 @@ jobs:
           "$RUNNER_TEMP/gmvpn-tools/xray/xray" version
 
       - name: Run when due
+        if: steps.due.outputs.due == 'true'
         working-directory: src
         env:
           SQLITE_PATH: ../state/backend.sqlite3
