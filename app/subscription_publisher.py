@@ -37,7 +37,7 @@ class GitHubSubscriptionPublisher:
                 "SUBSCRIPTION_TOKEN (or GITHUB_TOKEN for same-repository publishing) is required"
             )
         return {
-            "Authorization": f"Bearer {token}",
+            "Authorization": f"Bearer {self.token}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
             "User-Agent": "gmvpn-backend-subscription-publisher",
