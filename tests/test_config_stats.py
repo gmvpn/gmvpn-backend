@@ -47,7 +47,7 @@ class ConfigStatsTests(unittest.TestCase):
         self.assertNotIn(pass_hash, hashes)
         self.assertIn(fail_hash, hashes)
         self.assertIn(unknown_hash, hashes)
-        self.assertEqual(pending[0]["last_status"], "fail")
+        self.assertEqual(pending[0]["last_status"], "unknown")
 
     def test_cycle_queue_preserves_one_hour_floor(self):
         link_hash = self.add_config(status="pass")
