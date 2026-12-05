@@ -240,7 +240,11 @@ class Database:
                             (link_hash,),
                         )
                         continue
-                    latest_status = checks[0]["status"]
+                    latest_status = next(
+                        (check["status"] for check in checks
+                         if check["status"] in {"pass", "fail"}),
+                        "unknown",
+                    )
                     fail_streak = 0
                     for check in checks:
                         if check["status"] == "pass":
@@ -492,29 +496,25 @@ class Database:
                     download_speed_kbps,test_duration_ms,details,checked_at
                 ) VALUES(?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
             """, (link_hash,status,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,details))
-            conn.execute("""
-                UPDATE raw_configs SET last_status=?,last_test_core=?,latency_ms=?,probe_latency_ms=?,
-                    download_speed_kbps=?,test_duration_ms=?,
-                    pass_streak=CASE
-                        WHEN ?='pass' THEN pass_streak+1
-                        WHEN ?='fail' THEN 0
-                        ELSE pass_streak
-                    END,
-                    fail_streak=CASE
-                        WHEN ?='pass' THEN 0
-                        WHEN ?='fail' THEN fail_streak+1
-                        ELSE fail_streak
-                    END
-                WHERE link_hash=?
-            """, (
-                status,test_core,latency_ms,probe_latency_ms,download_speed_kbps,
-                test_duration_ms,status,status,status,status,link_hash
-            ))
-            if status == "fail":
-                conn.execute(
-                    "DELETE FROM raw_configs WHERE link_hash=? AND fail_streak>=?",
-                    (link_hash,self.settings.max_fail_streak)
-                )
+            if status in {"pass", "fail"}:
+                conn.execute("""
+                    UPDATE raw_configs SET last_status=?,last_test_core=?,
+                        latency_ms=?,probe_latency_ms=?,download_speed_kbps=?,
+                        test_duration_ms=?,
+                        pass_streak=CASE WHEN ?='pass' THEN pass_streak+1 ELSE 0 END,
+                        fail_streak=CASE WHEN ?='pass' THEN 0 ELSE fail_streak+1 END
+                    WHERE link_hash=?
+                """, (
+                    status,test_core,latency_ms,probe_latency_ms,download_speed_kbps,
+                    test_duration_ms,status,status,link_hash
+                ))
+                if status == "fail":
+                    conn.execute(
+                        "DELETE FROM raw_configs WHERE link_hash=? AND fail_streak>=?",
+                        (link_hash,self.settings.max_fail_streak)
+                    )
+            # INCONCLUSIVE/ERROR remains in config_checks only. It cannot
+            # overwrite a definitive PASS/FAIL, its metrics, or either streak.
 
     def get_probe_candidates(self, limit: int = 10) -> List[dict]:
         """Select Xray-PASS configs not yet sent to a mobile Probe."""
