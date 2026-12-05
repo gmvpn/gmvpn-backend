@@ -2192,7 +2192,7 @@ class ConfigTester:
     # PENDING TEST QUEUE
     # =========================================================
 
-    def _run_test_with_hard_timeout(self, link, stage):
+    def _run_test_with_hard_timeout(self, link, stage, timeout_seconds=None):
         """Run production tests in a process that can be forcibly terminated.
 
         Tests that deliberately replace test_link (unit tests/custom callers)
@@ -2204,11 +2204,15 @@ class ConfigTester:
         if bound_method is not ConfigTester.test_link:
             return self.test_link(link, stage=stage)
 
-        try:
-            timeout = float(os.getenv("PROXY_TEST_HARD_TIMEOUT", "120"))
-        except (TypeError, ValueError):
-            timeout = 120.0
-        timeout = min(120.0, max(10.0, timeout))
+        if timeout_seconds is None:
+            try:
+                timeout = float(os.getenv("PROXY_TEST_HARD_TIMEOUT", "120"))
+            except (TypeError, ValueError):
+                timeout = 120.0
+            timeout = min(120.0, max(10.0, timeout))
+        else:
+            # Health + Speed share one 120-second per-config budget.
+            timeout = min(120.0, max(0.1, float(timeout_seconds)))
         started = time.perf_counter()
 
         context = multiprocessing.get_context("spawn")
@@ -2319,30 +2323,39 @@ class ConfigTester:
                 )
 
                 health_results = {}
+
+                def run_health_stage(item):
+                    config_started = time.monotonic()
+                    try:
+                        result = self._run_test_with_hard_timeout(
+                            item["link"], stage="health", timeout_seconds=120.0
+                        )
+                    except Exception as exc:
+                        result = {
+                            "status": "inconclusive", "latency_ms": None,
+                            "probe_latency_ms": None, "download_speed_kbps": None,
+                            "test_duration_ms": None, "test_id": None,
+                            "details": f"Tester health worker error: {type(exc).__name__}: {exc}",
+                        }
+                    return result, config_started
+
                 with ThreadPoolExecutor(max_workers=self.test_workers) as pool:
                     futures = {
-                        pool.submit(self._run_test_with_hard_timeout, item["link"], stage="health"): item
+                        pool.submit(run_health_stage, item): item
                         for item in group
                     }
                     for future in as_completed(futures):
                         item = futures[future]
-                        try:
-                            result = future.result()
-                        except Exception as exc:
-                            result = {
-                                "status": "inconclusive", "latency_ms": None,
-                                "probe_latency_ms": None, "download_speed_kbps": None,
-                                "test_duration_ms": None, "test_id": None,
-                                "details": f"Tester health worker error: {type(exc).__name__}: {exc}",
-                            }
-                        health_results[item["link_hash"]] = (item, result)
+                        result, config_started = future.result()
+                        health_results[item["link_hash"]] = (item, result, config_started)
 
                 if not self.internet_monitor.confirm_online():
                     interrupted = True
 
                 speed_queue = [
                     (item, result)
-                    for item, result in health_results.values()
+                    (item, result, config_started)
+                    for item, result, config_started in health_results.values()
                     if result.get("status") == "pass"
                 ]
                 print(
@@ -2354,7 +2367,7 @@ class ConfigTester:
                 speed_completed = set()
                 # Only this loop performs 256 KiB speed tests: strictly one
                 # at a time, with no health worker from this group running.
-                for queue_index, (item, health_result) in enumerate(speed_queue, start=1):
+                for queue_index, (item, health_result, config_started) in enumerate(speed_queue, start=1):
                     if interrupted or not self.internet_monitor.confirm_online():
                         interrupted = True
                         break
@@ -2362,15 +2375,27 @@ class ConfigTester:
                         f"🚀 Speed test {queue_index}/{len(speed_queue)}",
                         flush=True,
                     )
-                    try:
-                        speed_result = self._run_test_with_hard_timeout(item["link"], stage="speed")
-                    except Exception as exc:
+                    remaining_seconds = 120.0 - (time.monotonic() - config_started)
+                    if remaining_seconds <= 0:
                         speed_result = {
                             "status": "inconclusive",
                             "download_speed_kbps": None,
                             "test_duration_ms": None,
-                            "details": f"Tester speed worker error: {type(exc).__name__}: {exc}",
+                            "details": "INCONCLUSIVE: total per-config hard timeout after 120s; Speed was not started",
                         }
+                    else:
+                        try:
+                            speed_result = self._run_test_with_hard_timeout(
+                                item["link"], stage="speed",
+                                timeout_seconds=remaining_seconds,
+                            )
+                        except Exception as exc:
+                            speed_result = {
+                                "status": "inconclusive",
+                                "download_speed_kbps": None,
+                                "test_duration_ms": None,
+                                "details": f"Tester speed worker error: {type(exc).__name__}: {exc}",
+                            }
 
                     if speed_result.get("status") == "cancel" or not self.internet_monitor.confirm_online():
                         interrupted = True
@@ -2399,7 +2424,7 @@ class ConfigTester:
                 # Persist each config once, after its health group and eligible
                 # speed queue have both finished. Preserve health PASS on an
                 # internet interruption, but do not persist explicit CANCELs.
-                for item, result in health_results.values():
+                for item, result, _config_started in health_results.values():
                     if result.get("status") == "cancel":
                         interrupted = True
                         continue
@@ -2409,7 +2434,7 @@ class ConfigTester:
                     ):
                         result["details"] = (
                             f"{result.get('details', '')}; "
-                            "SPEED=not_run_due_to_interruption"
+                            "SPEED=INCONCLUSIVE; not_run_due_to_interruption"
                         )
                     persist_result(item, result)
 
