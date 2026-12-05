@@ -80,7 +80,7 @@ class GitHubSubscriptionPublisher:
             if not decoded or len(decoded) != len(set(decoded)):
                 raise ValueError("Subscription validation failed")
         else:
-            # Fail closed during the Xray migration: an old sing-box-only feed
+            # Fail closed during the Xray migration: a feed from a previous core
             # must not remain publicly active when no Xray-verified configs exist.
             payload = b""
             decoded = []
