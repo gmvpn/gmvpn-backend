@@ -133,6 +133,7 @@ class ProbeGitHubQueue:
                 })
                 continue
 
+            lease_expired = False
             if claim and claim.get("lease_until"):
                 try:
                     lease = datetime.fromisoformat(
@@ -140,17 +141,29 @@ class ProbeGitHubQueue:
                     )
                 except ValueError:
                     lease = datetime.now(timezone.utc) - timedelta(minutes=1)
-                if lease <= datetime.now(timezone.utc):
-                    self._request("PATCH", f"/issues/{issue['number']}", json={
-                        "labels": [JOB_LABEL, QUEUE_LABEL],
-                    })
-                    self._request("POST", f"/issues/{issue['number']}/comments",
-                                  json={"body": "Probe claim lease expired; job returned to queue."})
-                    self.database.update_probe_job(payload["job_id"], "queued")
-                else:
-                    self.database.update_probe_job(
-                        payload["job_id"], "claimed", claim.get("probe_id")
+                lease_expired = lease <= datetime.now(timezone.utc)
+            elif not claim:
+                # Recover the narrow crash window where Probe changed the
+                # label but died before it could post its claim comment.
+                try:
+                    updated = datetime.fromisoformat(
+                        issue.get("updated_at", "").replace("Z", "+00:00")
                     )
+                    lease_expired = updated <= datetime.now(timezone.utc) - timedelta(minutes=15)
+                except ValueError:
+                    lease_expired = False
+
+            if lease_expired:
+                self._request("PATCH", f"/issues/{issue['number']}", json={
+                    "labels": [JOB_LABEL, QUEUE_LABEL],
+                })
+                self._request("POST", f"/issues/{issue['number']}/comments",
+                              json={"body": "Probe claim lease expired; job returned to queue."})
+                self.database.update_probe_job(payload["job_id"], "queued")
+            elif claim:
+                self.database.update_probe_job(
+                    payload["job_id"], "claimed", claim.get("probe_id")
+                )
 
         # A completed label is also accepted if the issue was closed by Probe.
         for issue in self._list_issues([COMPLETED_LABEL], state="all"):
