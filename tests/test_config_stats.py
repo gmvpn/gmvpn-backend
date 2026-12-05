@@ -61,6 +61,31 @@ class ConfigStatsTests(unittest.TestCase):
             [],
         )
 
+    def test_cycle_queue_excludes_configs_already_tested_in_current_cycle(self):
+        older_hash = self.add_config("fixture://before-cycle", "pass")
+        current_hash = self.add_config("fixture://during-cycle", "pass")
+        cycle_started = datetime.now(timezone.utc) - timedelta(hours=2)
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE config_checks SET checked_at=? WHERE link_hash=?",
+                ((cycle_started - timedelta(hours=1)).isoformat(), older_hash),
+            )
+            conn.execute(
+                "UPDATE config_checks SET checked_at=? WHERE link_hash=?",
+                ((cycle_started + timedelta(minutes=30)).isoformat(), current_hash),
+            )
+        pending = self.database.fetch_pending_configs(
+            limit=10, cycle_started_at=cycle_started.isoformat()
+        )
+        self.assertEqual([item["link_hash"] for item in pending], [older_hash])
+
+    def test_never_tested_configs_are_prioritized_over_old_non_passes(self):
+        failed_hash = self.add_config("fixture://failed-priority", "fail")
+        self.database.mark_config_result(failed_hash, "fail", details="second failure")
+        unknown_hash = self.add_config("fixture://never-tested")
+        pending = self.database.fetch_pending_configs(limit=10)
+        self.assertEqual(pending[0]["link_hash"], unknown_hash)
+
     def test_pass_result_is_persisted_and_resets_non_pass_streak(self):
         link_hash = self.add_config("fixture://streak")
         self.database.mark_config_result(link_hash, "error", details="temporary")
