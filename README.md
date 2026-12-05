@@ -43,7 +43,16 @@ The database path is supplied as \`SQLITE_PATH\`. Scheduled runs use \`../state/
 
 ## Public subscription visibility
 
-The subscription publisher writes to \`gh-pages/subscription.txt\`. This repository is currently **private**, so the raw GitHub URL is not publicly readable yet. Making this repository public would expose its source code as well; do not change visibility until that trade-off is explicitly approved. A separate public static host can be configured if the source repository must remain private.
+The subscription publisher writes a base64 feed to \`gh-pages/subscription.txt\`.
+
+This backend repository is **private** so its source and SQLite data remain private. Do not make it public: repository visibility applies to every branch, including \`backend-data\`, which contains the full database.
+
+For a genuinely public feed, create a separate **public** repository (for example, \`mahdishouryabi/gmvpn-subscription\`) and configure:
+
+- Repository variable \`SUBSCRIPTION_REPOSITORY\` = \`owner/repo\` of the public output repository.
+- Repository secret \`SUBSCRIPTION_TOKEN\` = a fine-grained token with Contents read/write access to that output repository.
+
+The publisher then updates only \`gh-pages/subscription.txt\` in the output repository. If these settings are absent, it falls back to this private repository and the resulting raw URL will not be public.
 
 ## Local development
 
