@@ -40,7 +40,7 @@ def _isolated_config_test_worker(link, stage, result_connection):
     except BaseException as exc:
         try:
             result_connection.send({
-                "status": "error",
+                "status": "inconclusive",
                 "latency_ms": None,
                 "probe_latency_ms": None,
                 "download_speed_kbps": None,
@@ -1579,7 +1579,7 @@ class ConfigTester:
             self._ensure_direct_online()
             if not health_passed:
                 return {
-                    "status": "inconclusive",
+                    "status": "fail",
                     "latency_ms": int((time.perf_counter() - started) * 1000),
                     "probe_latency_ms": None,
                     "download_speed_kbps": None,
@@ -1596,7 +1596,7 @@ class ConfigTester:
             self._ensure_direct_online()
             if not small_passed:
                 return {
-                    "status": "inconclusive",
+                    "status": "fail",
                     "latency_ms": int((time.perf_counter() - started) * 1000),
                     "probe_latency_ms": probe_latency_ms,
                     "download_speed_kbps": None,
@@ -1621,15 +1621,15 @@ class ConfigTester:
         self._ensure_direct_online()
 
         if speed_passed:
-            speed_status, speed_value = "pass", round(speed_kbps, 2)
-        elif speed_kbps is not None and speed_kbps > 0:
-            speed_status, speed_value = "partial", round(speed_kbps, 2)
+            speed_status, speed_value = "PASS", round(speed_kbps, 2)
         else:
-            speed_status, speed_value = "unavailable", None
+            # No minimum throughput threshold: only full transfer is PASS.
+            speed_status = "FAIL"
+            speed_value = round(speed_kbps, 2) if speed_kbps is not None else None
 
         prefix = "HEALTH=PASS; " if stage == "speed" else f"HEALTH=PASS; {health_details}; {small_details}; "
         return {
-            "status": "pass",
+            "status": "pass" if speed_passed or stage != "speed" else "fail",
             "latency_ms": int((time.perf_counter() - started) * 1000),
             "probe_latency_ms": probe_latency_ms,
             "download_speed_kbps": speed_value,
@@ -1653,7 +1653,7 @@ class ConfigTester:
         if not os.path.isfile(binary):
             _tester_debug("CORE_BINARY_MISSING", test_id=test_id, core=core_name, binary=binary)
             return {
-                "status": "error",
+                "status": "inconclusive",
                 "latency_ms": None,
                 "details": (
                     f"{core_name} executable not found: {binary}"
@@ -1723,7 +1723,7 @@ class ConfigTester:
                 ).strip()[-3000:]
 
                 return {
-                    "status": "error",
+                    "status": "fail",
                     "latency_ms": None,
                     "details": (
                         f"{core_name} rejected config. "
@@ -1785,7 +1785,7 @@ class ConfigTester:
 
                             _tester_debug("CORE_EXITED_BEFORE_SOCKS", test_id=test_id, core=core_name, exit_code=process.poll(), core_log=detail)
                             return {
-                                "status": "error",
+                                "status": "inconclusive",
                                 "latency_ms": None,
                                 "details": (
                                     f"{core_name} exited before opening "
@@ -1833,7 +1833,7 @@ class ConfigTester:
                             )
 
                         return {
-                            "status": "error",
+                            "status": "inconclusive",
                             "latency_ms": None,
                             "details": message,
                         }
@@ -2081,7 +2081,7 @@ class ConfigTester:
 
         except FileNotFoundError as exc:
             result = {
-                "status": "error",
+                "status": "inconclusive",
                 "latency_ms": None,
                 "details": str(exc),
             }
@@ -2096,7 +2096,7 @@ class ConfigTester:
             )
 
             result = {
-                "status": "error",
+                "status": "inconclusive",
                 "latency_ms": latency_ms,
                 "details": (
                     f"Tester infrastructure failed: "
@@ -2106,7 +2106,7 @@ class ConfigTester:
 
         except Exception as exc:
             result = {
-                "status": "error",
+                "status": "inconclusive",
                 "latency_ms": None,
                 "details": (
                     f"Tester error: "
@@ -2192,7 +2192,7 @@ class ConfigTester:
     # PENDING TEST QUEUE
     # =========================================================
 
-    def _run_test_with_hard_timeout(self, link, stage):
+    def _run_test_with_hard_timeout(self, link, stage, timeout_seconds=None):
         """Run production tests in a process that can be forcibly terminated.
 
         Tests that deliberately replace test_link (unit tests/custom callers)
@@ -2204,11 +2204,15 @@ class ConfigTester:
         if bound_method is not ConfigTester.test_link:
             return self.test_link(link, stage=stage)
 
-        try:
-            timeout = float(os.getenv("PROXY_TEST_HARD_TIMEOUT", "120"))
-        except (TypeError, ValueError):
-            timeout = 120.0
-        timeout = max(10.0, timeout)
+        if timeout_seconds is None:
+            try:
+                timeout = float(os.getenv("PROXY_TEST_HARD_TIMEOUT", "120"))
+            except (TypeError, ValueError):
+                timeout = 120.0
+            timeout = min(120.0, max(10.0, timeout))
+        else:
+            # Health + Speed share one 120-second per-config budget.
+            timeout = min(120.0, max(0.1, float(timeout_seconds)))
         started = time.perf_counter()
 
         context = multiprocessing.get_context("spawn")
@@ -2228,7 +2232,7 @@ class ConfigTester:
                     result = receive_connection.recv()
                 except EOFError:
                     result = {
-                        "status": "error",
+                        "status": "inconclusive",
                         "latency_ms": None,
                         "probe_latency_ms": None,
                         "download_speed_kbps": None,
@@ -2319,30 +2323,38 @@ class ConfigTester:
                 )
 
                 health_results = {}
+
+                def run_health_stage(item):
+                    config_started = time.monotonic()
+                    try:
+                        result = self._run_test_with_hard_timeout(
+                            item["link"], stage="health", timeout_seconds=120.0
+                        )
+                    except Exception as exc:
+                        result = {
+                            "status": "inconclusive", "latency_ms": None,
+                            "probe_latency_ms": None, "download_speed_kbps": None,
+                            "test_duration_ms": None, "test_id": None,
+                            "details": f"Tester health worker error: {type(exc).__name__}: {exc}",
+                        }
+                    return result, time.monotonic() - config_started
+
                 with ThreadPoolExecutor(max_workers=self.test_workers) as pool:
                     futures = {
-                        pool.submit(self._run_test_with_hard_timeout, item["link"], stage="health"): item
+                        pool.submit(run_health_stage, item): item
                         for item in group
                     }
                     for future in as_completed(futures):
                         item = futures[future]
-                        try:
-                            result = future.result()
-                        except Exception as exc:
-                            result = {
-                                "status": "error", "latency_ms": None,
-                                "probe_latency_ms": None, "download_speed_kbps": None,
-                                "test_duration_ms": None, "test_id": None,
-                                "details": f"Tester health worker error: {type(exc).__name__}: {exc}",
-                            }
-                        health_results[item["link_hash"]] = (item, result)
+                        result, health_elapsed_seconds = future.result()
+                        health_results[item["link_hash"]] = (item, result, health_elapsed_seconds)
 
                 if not self.internet_monitor.confirm_online():
                     interrupted = True
 
                 speed_queue = [
-                    (item, result)
-                    for item, result in health_results.values()
+                    (item, result, health_elapsed_seconds)
+                    for item, result, health_elapsed_seconds in health_results.values()
                     if result.get("status") == "pass"
                 ]
                 print(
@@ -2354,7 +2366,7 @@ class ConfigTester:
                 speed_completed = set()
                 # Only this loop performs 256 KiB speed tests: strictly one
                 # at a time, with no health worker from this group running.
-                for queue_index, (item, health_result) in enumerate(speed_queue, start=1):
+                for queue_index, (item, health_result, health_elapsed_seconds) in enumerate(speed_queue, start=1):
                     if interrupted or not self.internet_monitor.confirm_online():
                         interrupted = True
                         break
@@ -2362,28 +2374,49 @@ class ConfigTester:
                         f"🚀 Speed test {queue_index}/{len(speed_queue)}",
                         flush=True,
                     )
-                    try:
-                        speed_result = self._run_test_with_hard_timeout(item["link"], stage="speed")
-                    except Exception as exc:
+                    # Queue wait between the Health and Speed batches is not
+                    # test execution time; only Health's own runtime consumes
+                    # the shared 120-second per-config budget.
+                    remaining_seconds = 120.0 - health_elapsed_seconds
+                    if remaining_seconds <= 0:
                         speed_result = {
-                            "status": "error",
+                            "status": "inconclusive",
                             "download_speed_kbps": None,
                             "test_duration_ms": None,
-                            "details": f"Tester speed worker error: {type(exc).__name__}: {exc}",
+                            "details": "INCONCLUSIVE: total per-config hard timeout after 120s; Speed was not started",
                         }
+                    else:
+                        try:
+                            speed_result = self._run_test_with_hard_timeout(
+                                item["link"], stage="speed",
+                                timeout_seconds=remaining_seconds,
+                            )
+                        except Exception as exc:
+                            speed_result = {
+                                "status": "inconclusive",
+                                "download_speed_kbps": None,
+                                "test_duration_ms": None,
+                                "details": f"Tester speed worker error: {type(exc).__name__}: {exc}",
+                            }
 
                     if speed_result.get("status") == "cancel" or not self.internet_monitor.confirm_online():
                         interrupted = True
                         break
 
                     speed_completed.add(item["link_hash"])
-                    # Speed-stage startup/download errors cannot overturn the
-                    # already confirmed health PASS; they only leave its speed
-                    # metric unavailable.
+                    # Health is the acceptance verdict. Speed is an independent
+                    # metric and must never erase a confirmed Health PASS.
+                    speed_status = (
+                        "PASS" if speed_result.get("status") == "pass"
+                        else "FAIL" if speed_result.get("status") == "fail"
+                        else "INCONCLUSIVE"
+                    )
+                    speed_details = str(speed_result.get("details") or "")
+                    if "SPEED=" not in speed_details.upper():
+                        speed_details = f"SPEED={speed_status}; {speed_details}"
                     health_result["download_speed_kbps"] = speed_result.get("download_speed_kbps")
                     health_result["details"] = (
-                        f"{health_result.get('details', '')}; "
-                        f"{speed_result.get('details', 'SPEED=unavailable')}"
+                        f"{health_result.get('details', '')}; {speed_details}"
                     )
                     health_result["test_duration_ms"] = (
                         (health_result.get("test_duration_ms") or 0)
@@ -2393,7 +2426,7 @@ class ConfigTester:
                 # Persist each config once, after its health group and eligible
                 # speed queue have both finished. Preserve health PASS on an
                 # internet interruption, but do not persist explicit CANCELs.
-                for item, result in health_results.values():
+                for item, result, _health_elapsed_seconds in health_results.values():
                     if result.get("status") == "cancel":
                         interrupted = True
                         continue
@@ -2403,7 +2436,7 @@ class ConfigTester:
                     ):
                         result["details"] = (
                             f"{result.get('details', '')}; "
-                            "SPEED=not_run_due_to_interruption"
+                            "SPEED=INCONCLUSIVE; not_run_due_to_interruption"
                         )
                     persist_result(item, result)
 

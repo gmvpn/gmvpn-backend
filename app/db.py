@@ -168,6 +168,8 @@ class Database:
                     ("test_duration_ms", "INTEGER"),
                 ]:
                     self._add_column(cur, "config_checks", name, declaration)
+                # Normalize legacy infrastructure errors into the tri-state model.
+                cur.execute("UPDATE config_checks SET status='inconclusive' WHERE status='error'")
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS probe_jobs (
                         job_id TEXT PRIMARY KEY,
@@ -240,18 +242,38 @@ class Database:
                             (link_hash,),
                         )
                         continue
-                    latest_status = checks[0]["status"]
+                    latest_status = next(
+                        (check["status"] for check in checks
+                         if check["status"] in {"pass", "fail"}),
+                        "unknown",
+                    )
                     fail_streak = 0
                     for check in checks:
                         if check["status"] == "pass":
                             break
-                        fail_streak += 1
+                        if check["status"] == "fail":
+                            fail_streak += 1
                     cur.execute(
                         "UPDATE raw_configs SET last_status=?,fail_streak=?,pass_streak=0,is_active=1 WHERE link_hash=?",
                         (latest_status, fail_streak, link_hash),
                     )
-                cur.execute("DELETE FROM raw_configs WHERE last_status='blocked' AND fail_streak>=?", (self.settings.max_fail_streak,))
-                cur.execute("DELETE FROM raw_configs WHERE fail_streak>=?", (self.settings.max_fail_streak,))
+                cur.execute("""
+                    WITH recent AS (
+                        SELECT link_hash,status,
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                               ) AS rn
+                        FROM config_checks
+                    )
+                    DELETE FROM raw_configs
+                    WHERE link_hash IN (
+                        SELECT link_hash FROM recent
+                        WHERE rn<=?
+                        GROUP BY link_hash
+                        HAVING COUNT(*)=? AND
+                               SUM(CASE WHEN status='pass' THEN 1 ELSE 0 END)=0
+                    )
+                """, (self.settings.max_fail_streak, self.settings.max_fail_streak))
 
     def ensure_dedup_schema(self):
         with self.connect() as conn:
@@ -436,18 +458,34 @@ class Database:
     def get_config_stats(self) -> dict:
         with self.connect() as conn:
             rows = conn.execute("""
-                SELECT last_status,is_active,COUNT(*) AS total,
-                       SUM(CASE WHEN published_count>0 THEN 1 ELSE 0 END) AS published
-                FROM raw_configs GROUP BY last_status,is_active
+                SELECT r.last_status AS definitive_status,
+                       COALESCE(latest.status,r.last_status,'unknown') AS last_status,
+                       r.is_active,COUNT(*) AS total,
+                       SUM(CASE WHEN r.published_count>0 THEN 1 ELSE 0 END) AS published
+                FROM raw_configs r
+                LEFT JOIN config_checks latest
+                  ON latest.id=(
+                    SELECT c.id FROM config_checks c
+                    WHERE c.link_hash=r.link_hash
+                    ORDER BY c.checked_at DESC,c.id DESC LIMIT 1
+                  )
+                GROUP BY definitive_status,last_status,r.is_active
             """).fetchall()
-        stats = {"total": 0, "active": 0, "inactive": 0, "published": 0, "statuses": {}}
+        stats = {
+            "total": 0, "active": 0, "inactive": 0, "published": 0,
+            "statuses": {}, "definitive_statuses": {},
+        }
         for row in rows:
             status = row["last_status"] or "unknown"
+            definitive = row["definitive_status"] or "unknown"
             count = row["total"]
             stats["total"] += count
             stats["active" if row["is_active"] else "inactive"] += count
             stats["published"] += row["published"] or 0
             stats["statuses"][status] = stats["statuses"].get(status, 0) + count
+            stats["definitive_statuses"][definitive] = (
+                stats["definitive_statuses"].get(definitive, 0) + count
+            )
         return stats
 
     def delete_expired_configs(self, max_age_hours: int = 24) -> int:
@@ -482,7 +520,10 @@ class Database:
     def mark_config_result(self, link_hash, status, latency_ms=None, details="",
                            probe_latency_ms=None, download_speed_kbps=None,
                            test_duration_ms=None, test_core="xray"):
-        if status not in {"pass", "fail", "inconclusive", "error"}:
+        # Legacy infrastructure "error" is normalized into the tri-state model.
+        if status == "error":
+            status = "inconclusive"
+        if status not in {"pass", "fail", "inconclusive"}:
             raise ValueError(f"Unsupported config test status: {status}")
         with self.connect() as conn:
             conn.execute("""
@@ -491,15 +532,31 @@ class Database:
                     download_speed_kbps,test_duration_ms,details,checked_at
                 ) VALUES(?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
             """, (link_hash,status,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,details))
-            conn.execute("""
-                UPDATE raw_configs SET last_status=?,last_test_core=?,latency_ms=?,probe_latency_ms=?,
-                    download_speed_kbps=?,test_duration_ms=?,
-                    pass_streak=CASE WHEN ?='pass' THEN pass_streak+1 ELSE 0 END,
-                    fail_streak=CASE WHEN ?='pass' THEN 0 ELSE fail_streak+1 END
-                WHERE link_hash=?
-            """, (status,test_core,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,status,status,link_hash))
-            conn.execute("DELETE FROM raw_configs WHERE link_hash=? AND fail_streak>=?",
-                         (link_hash,self.settings.max_fail_streak))
+            if status in {"pass", "fail"}:
+                conn.execute("""
+                    UPDATE raw_configs SET last_status=?,last_test_core=?,
+                        latency_ms=?,probe_latency_ms=?,download_speed_kbps=?,
+                        test_duration_ms=?,
+                        pass_streak=CASE WHEN ?='pass' THEN pass_streak+1 ELSE 0 END,
+                        fail_streak=CASE WHEN ?='pass' THEN 0 ELSE fail_streak+1 END
+                    WHERE link_hash=?
+                """, (
+                    status,test_core,latency_ms,probe_latency_ms,download_speed_kbps,
+                    test_duration_ms,status,status,link_hash
+                ))
+            # Delete only when the latest N recorded attempts contain no PASS.
+            # INCONCLUSIVE counts as an attempt in this rolling window, but it
+            # never increments the FAIL streak or overwrites the last verdict.
+            window = max(1, int(self.settings.max_fail_streak))
+            recent = conn.execute(
+                "SELECT status FROM config_checks WHERE link_hash=? "
+                "ORDER BY checked_at DESC,id DESC LIMIT ?",
+                (link_hash, window),
+            ).fetchall()
+            if len(recent) == window and not any(row["status"] == "pass" for row in recent):
+                conn.execute("DELETE FROM raw_configs WHERE link_hash=?", (link_hash,))
+            # INCONCLUSIVE remains in immutable config_checks history and does
+            # not overwrite a definitive PASS/FAIL, its metrics, or either streak.
 
     def get_probe_candidates(self, limit: int = 10) -> List[dict]:
         """Select Xray-PASS configs not yet sent to a mobile Probe."""
@@ -545,9 +602,39 @@ class Database:
             """, (status, probe_id, result_json, job_id))
 
     def save_probe_result(self, job_id: str, link_hash: str, result: dict) -> bool:
-        required = ("probe_id", "status", "submitted_at")
+        required = ("probe_id", "status", "health_status", "speed_status", "submitted_at")
         if any(not result.get(key) for key in required):
             raise ValueError("Probe result is missing required identity/status/timestamp fields")
+
+        overall = str(result["status"]).upper()
+        health = str(result["health_status"]).upper()
+        speed = str(result["speed_status"]).upper()
+        if overall not in {"PASS", "FAIL", "INCONCLUSIVE"}:
+            raise ValueError(f"Unsupported overall Probe verdict: {overall}")
+        if health not in {"PASS", "FAIL", "INCONCLUSIVE"}:
+            raise ValueError(f"Unsupported Health verdict: {health}")
+        if speed not in {"PASS", "FAIL", "INCONCLUSIVE", "SKIPPED"}:
+            raise ValueError(f"Unsupported Speed verdict: {speed}")
+
+        expected_overall = health
+        if overall != expected_overall:
+            raise ValueError(
+                "Overall Probe verdict must preserve the Health verdict; "
+                "a Speed failure/timeout must not erase a confirmed Health PASS"
+            )
+        if health == "PASS" and speed == "SKIPPED":
+            raise ValueError("Speed must be PASS/FAIL/INCONCLUSIVE after Health PASS")
+        if health != "PASS" and speed != "SKIPPED":
+            raise ValueError("Speed must be SKIPPED when Health did not PASS")
+
+        for key in ("speed_kbps", "direct_speed_kbps"):
+            value = result.get(key)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or value < 0
+            ):
+                raise ValueError(f"Probe result field {key} must be a non-negative number or null")
+
         with self.connect() as conn:
             exists = conn.execute(
                 "SELECT 1 FROM probe_results WHERE job_id=?", (job_id,)
@@ -615,8 +702,25 @@ class Database:
             """, hashes)
 
     def archive_failed(self):
+        window = max(1, int(self.settings.max_fail_streak))
         with self.connect() as conn:
-            conn.execute("DELETE FROM raw_configs WHERE fail_streak>=?", (self.settings.max_fail_streak,))
+            conn.execute("""
+                WITH recent AS (
+                    SELECT link_hash,status,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                           ) AS rn
+                    FROM config_checks
+                )
+                DELETE FROM raw_configs
+                WHERE link_hash IN (
+                    SELECT link_hash FROM recent
+                    WHERE rn<=?
+                    GROUP BY link_hash
+                    HAVING COUNT(*)=? AND
+                           SUM(CASE WHEN status='pass' THEN 1 ELSE 0 END)=0
+                )
+            """, (window, window))
 
     def clean_duplicate_links(self):
         # link_hash and link are unique in the SQLite schema; this is retained

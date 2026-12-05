@@ -43,6 +43,71 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         candidates = self.database.get_probe_candidates(limit=10)
         self.assertEqual([item["link_hash"] for item in candidates], [second])
 
+    def test_inconclusive_results_do_not_advance_fail_streak(self):
+        link_hash = self.add_pass_config()
+        self.database.mark_config_result(link_hash, "fail", details="proxy failed")
+        with self.database.connect() as conn:
+            before = conn.execute(
+                "SELECT fail_streak FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()["fail_streak"]
+        self.database.mark_config_result(link_hash, "inconclusive", details="network changed")
+        with self.database.connect() as conn:
+            after = conn.execute(
+                "SELECT fail_streak,last_status FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+        self.assertEqual(before, 1)
+        self.assertEqual(after["fail_streak"], 1)
+        # Inconclusive is kept in config_checks but does not erase the last
+        # definitive PASS/FAIL state used by candidate selection.
+        self.assertEqual(after["last_status"], "fail")
+        stats = self.database.get_config_stats()
+        self.assertEqual(stats["statuses"]["inconclusive"], 1)
+        self.assertEqual(stats["definitive_statuses"]["fail"], 1)
+
+    def test_three_latest_attempts_without_pass_delete_config_even_with_inconclusive(self):
+        link_hash = self.add_pass_config()
+        self.database.mark_config_result(link_hash, "fail", details="first failure")
+        self.database.mark_config_result(link_hash, "inconclusive", details="network interruption")
+        self.database.mark_config_result(link_hash, "fail", details="second failure")
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+        self.assertIsNone(row)
+
+    def test_health_pass_is_overall_pass_even_when_speed_fails(self):
+        link_hash = self.add_pass_config()
+        self.database.save_probe_job("job-health-pass", link_hash, 102)
+        result = {
+            "probe_id": "phone-1",
+            "status": "PASS",
+            "health_status": "PASS",
+            "speed_status": "FAIL",
+            "speed_kbps": 12.5,
+            "direct_speed_kbps": 900.0,
+            "submitted_at": "2026-12-05T10:00:00Z",
+        }
+        self.assertTrue(self.database.save_probe_result("job-health-pass", link_hash, result))
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT overall_status,health_status,speed_status FROM probe_results WHERE job_id=?",
+                ("job-health-pass",),
+            ).fetchone()
+        self.assertEqual(tuple(row), ("PASS", "PASS", "FAIL"))
+
+    def test_inconsistent_overall_verdict_is_rejected(self):
+        link_hash = self.add_pass_config()
+        self.database.save_probe_job("job-invalid", link_hash, 103)
+        result = {
+            "probe_id": "phone-1",
+            "status": "FAIL",
+            "health_status": "PASS",
+            "speed_status": "FAIL",
+            "submitted_at": "2026-12-05T10:00:00Z",
+        }
+        with self.assertRaisesRegex(ValueError, "preserve the Health verdict"):
+            self.database.save_probe_result("job-invalid", link_hash, result)
+
     def test_probe_result_is_persisted_separately_and_is_idempotent(self):
         link_hash = self.add_pass_config()
         self.database.save_probe_job("job-1", link_hash, 101)

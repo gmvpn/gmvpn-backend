@@ -104,7 +104,7 @@ class ConfigStatsTests(unittest.TestCase):
         self.assertEqual(row["pass_streak"], 1)
         self.assertEqual(count, 2)
 
-    def test_error_result_counts_toward_non_pass_threshold(self):
+    def test_error_result_is_normalized_to_inconclusive_and_does_not_count_as_fail(self):
         link_hash = self.add_config("fixture://error")
         self.database.mark_config_result(link_hash, "error", details="Xray binary missing")
         with self.database.connect() as conn:
@@ -112,8 +112,13 @@ class ConfigStatsTests(unittest.TestCase):
                 "SELECT last_status,fail_streak FROM raw_configs WHERE link_hash=?",
                 (link_hash,),
             ).fetchone()
-        self.assertEqual(row["last_status"], "error")
-        self.assertEqual(row["fail_streak"], 1)
+        self.assertEqual(row["last_status"], "unknown")
+        self.assertEqual(row["fail_streak"], 0)
+        with self.database.connect() as conn:
+            check = conn.execute(
+                "SELECT status FROM config_checks WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+        self.assertEqual(check["status"], "inconclusive")
 
     def test_database_returns_totals_and_counts_by_status(self):
         self.add_config("fixture://pass", "pass")

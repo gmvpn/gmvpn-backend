@@ -7,10 +7,13 @@ on:
       - feature/unified-xray-26.10.31
       - feature/probe-github-job-queue
       - feature/scheduler-sqlite-serialization
+      - feature/probe-verdict-rules
   pull_request:
     branches:
       - main
       - feature/probe-github-job-queue
+      - feature/scheduler-sqlite-serialization
+      - feature/probe-verdict-rules
   workflow_dispatch:
 
 permissions:
