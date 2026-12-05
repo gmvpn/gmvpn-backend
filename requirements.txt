@@ -1,5 +1,0 @@
-telethon>=1.36.0
-python-dotenv>=1.0.1
-requests[socks]>=2.32.3
-schedule>=1.2.2
-python-socks[asyncio]
