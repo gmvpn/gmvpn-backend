@@ -28,7 +28,9 @@ The authoritative machine-readable pin is `toolchain/xray-version.env`. Keep the
 
 ## Protocol compatibility
 
-An Xray-only policy means that protocols unsupported by the pinned Xray release or by GMVPN's Xray outbound builder cannot be reported as PASS. Such configs must be classified as unsupported/inconclusive and excluded from successful subscription eligibility; they must not be tested by a secondary core.
+An Xray-only policy means that protocols unsupported by the pinned Xray release or by GMVPN's Xray outbound builder cannot be reported as PASS. Hysteria2 share links are converted to Xray's native Hysteria v2 outbound; ShadowsocksR is explicitly unsupported and remains INCONCLUSIVE. Unsupported configs must never be tested by a secondary core.
+
+Each config's current result records `last_test_core`. Rows migrated from the former sing-box workflow default to `unknown`; both subscription queries require `last_test_core='xray'`. If no Xray-verified configs remain, the publisher clears the public subscription instead of leaving a stale sing-box-only feed active. Publication is skipped while direct internet is unavailable.
 
 ## Required verification
 
@@ -36,4 +38,4 @@ An Xray-only policy means that protocols unsupported by the pinned Xray release 
 2. Confirm the Android libXray source tag and embedded Xray Core commit match this file.
 3. Run backend tests with `TEST_CORE=xray`.
 4. Run protocol/config test vectors through the backend tester, Android Probe, and GoatVPN adapter.
-5. Keep the existing BASIC and subscription behavior unchanged until the Xray-only test suite passes.
+5. Preserve BASIC test semantics, but never let historical sing-box PASS results satisfy Xray subscription eligibility; clear the public feed if no Xray-verified configs exist.
