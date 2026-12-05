@@ -57,7 +57,9 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(before, 1)
         self.assertEqual(after["fail_streak"], 1)
-        self.assertEqual(after["last_status"], "inconclusive")
+        # Inconclusive is kept in config_checks but does not erase the last
+        # definitive PASS/FAIL state used by candidate selection.
+        self.assertEqual(after["last_status"], "pass")
 
     def test_health_pass_is_overall_pass_even_when_speed_fails(self):
         link_hash = self.add_pass_config()
