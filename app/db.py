@@ -118,6 +118,7 @@ class Database:
                         first_seen TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
                         last_seen TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
                         last_status TEXT NOT NULL DEFAULT 'unknown',
+                        last_test_core TEXT NOT NULL DEFAULT 'unknown',
                         pass_streak INTEGER NOT NULL DEFAULT 0,
                         fail_streak INTEGER NOT NULL DEFAULT 0,
                         latency_ms INTEGER,
@@ -135,6 +136,7 @@ class Database:
                     ("first_seen", "TEXT"),
                     ("last_seen", "TEXT"),
                     ("last_status", "TEXT NOT NULL DEFAULT 'unknown'"),
+                    ("last_test_core", "TEXT NOT NULL DEFAULT 'unknown'"),
                     ("pass_streak", "INTEGER NOT NULL DEFAULT 0"),
                     ("fail_streak", "INTEGER NOT NULL DEFAULT 0"),
                     ("latency_ms", "INTEGER"),
@@ -428,7 +430,7 @@ class Database:
 
     def mark_config_result(self, link_hash, status, latency_ms=None, details="",
                            probe_latency_ms=None, download_speed_kbps=None,
-                           test_duration_ms=None):
+                           test_duration_ms=None, test_core="xray"):
         if status not in {"pass", "fail", "inconclusive", "error"}:
             raise ValueError(f"Unsupported config test status: {status}")
         with self.connect() as conn:
@@ -439,12 +441,12 @@ class Database:
                 ) VALUES(?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
             """, (link_hash,status,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,details))
             conn.execute("""
-                UPDATE raw_configs SET last_status=?,latency_ms=?,probe_latency_ms=?,
+                UPDATE raw_configs SET last_status=?,last_test_core=?,latency_ms=?,probe_latency_ms=?,
                     download_speed_kbps=?,test_duration_ms=?,
                     pass_streak=CASE WHEN ?='pass' THEN pass_streak+1 ELSE 0 END,
                     fail_streak=CASE WHEN ?='pass' THEN 0 ELSE fail_streak+1 END
                 WHERE link_hash=?
-            """, (status,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,status,status,link_hash))
+            """, (status,test_core,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,status,status,link_hash))
             conn.execute("DELETE FROM raw_configs WHERE link_hash=? AND fail_streak>=?",
                          (link_hash,self.settings.max_fail_streak))
 
@@ -452,7 +454,7 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("""
                 SELECT r.link FROM raw_configs r
-                WHERE r.is_active=1 AND r.last_status='pass'
+                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
                   AND EXISTS(
                     SELECT 1 FROM config_checks c
                     WHERE c.link_hash=r.link_hash AND c.status='pass'
@@ -497,7 +499,7 @@ class Database:
             rows = conn.execute("""
                 SELECT r.link
                 FROM raw_configs r
-                WHERE r.is_active=1 AND r.last_status='pass'
+                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
                   AND EXISTS(
                     SELECT 1 FROM config_checks c
                     WHERE c.link_hash=r.link_hash AND c.status='pass'
