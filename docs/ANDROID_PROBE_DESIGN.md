@@ -92,7 +92,7 @@ Compatibility trade-off:
 
 The first implementation branch now builds a separate `:probe` APK using the same checked-in `app/libs/libXray.aar` as GoatVPN. It currently verifies the active data SIM's IranCell PLMN (`43235`), binds the Probe process to the cellular Network, starts a foreground service, and verifies that libXray loads. It does **not** yet poll GitHub jobs or execute Health/Speed config tests. Do not treat this foundation APK as a completed DPI Probe.
 
-The Xray-only backend branch also records the core used for each new config result. Subscription queries must require an Xray result so old sing-box PASS history cannot leak into the published feed before a config has been retested under Xray.
+The Xray-only backend branch also records the core used for each new config result. Subscription queries require an Xray result, so old sing-box PASS history cannot qualify. If no Xray-verified configs remain, the publisher clears the public feed (but skips writes while direct internet is offline) rather than leaving a stale sing-box-only subscription active.
 
 ## 5. Strict cellular-only network policy
 
