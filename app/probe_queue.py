@@ -416,9 +416,24 @@ class ProbeGitHubQueue:
             item for item in self.database.get_probe_candidates(limit=min(max(int(limit), 0), 50))
             if item["link_hash"] not in active_hashes
         ]
+        # Keep each GitHub Issue comfortably below the 65,536-character
+        # body limit, even when share links are unusually long.
+        groups = []
+        current_group = []
+        estimated_chars = 0
+        for item in candidates:
+            item_size = len(item["link"]) + 512
+            if current_group and (len(current_group) >= 20 or estimated_chars + item_size > 50000):
+                groups.append(current_group)
+                current_group = []
+                estimated_chars = 0
+            current_group.append(item)
+            estimated_chars += item_size
+        if current_group:
+            groups.append(current_group)
+
         created = 0
-        for offset in range(0, len(candidates), 20):
-            group = candidates[offset:offset + 20]
+        for group in groups:
             batch_id = str(uuid.uuid4())
             created_at = datetime.now(timezone.utc).isoformat()
             items = []
