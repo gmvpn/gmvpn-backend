@@ -14,6 +14,7 @@ jobs:
     uses: ./.github/workflows/scheduled-backend.yml
     with:
       force: true
+      request_created_at: ${{ github.event.issue.created_at }}
 
   close-request:
     needs: run-backend
