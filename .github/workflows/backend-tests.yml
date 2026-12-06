@@ -9,6 +9,7 @@ on:
       - feature/scheduler-sqlite-serialization
       - feature/probe-verdict-rules
       - feature/probe-subscription-gate
+      - feat/probe-batched-jobs-20
   pull_request:
     branches:
       - main
@@ -16,6 +17,7 @@ on:
       - feature/scheduler-sqlite-serialization
       - feature/probe-verdict-rules
       - feature/probe-subscription-gate
+      - feat/probe-batched-jobs-20
   workflow_dispatch:
 
 permissions:
