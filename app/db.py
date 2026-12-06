@@ -810,7 +810,7 @@ class Database:
                 ),
                 latest_probe AS (
                     SELECT link_hash,job_id,probe_id,overall_status,health_status,
-                           speed_status,speed_kbps,submitted_at,network_json,
+                           speed_status,speed_kbps,failure_reason,submitted_at,network_json,
                            ROW_NUMBER() OVER (
                                PARTITION BY link_hash ORDER BY submitted_at DESC,received_at DESC,id DESC
                            ) AS rn
