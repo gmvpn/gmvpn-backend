@@ -848,7 +848,7 @@ class Database:
                 SELECT r.link
                 FROM raw_configs r
                 JOIN latest_probe p ON p.link_hash=r.link_hash AND p.rn=1
-                WHERE p.submitted_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
+                WHERE p.submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND (
                       UPPER(COALESCE(p.speed_status,''))='PASS'
                       OR COALESCE(p.speed_kbps,0)>0
