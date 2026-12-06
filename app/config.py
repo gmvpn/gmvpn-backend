@@ -13,6 +13,14 @@ DEFAULT_CHANNELS = [
     "v2rayngseven",
 ]
 
+DEFAULT_SUBSCRIPTION_URLS = [
+    "https://raw.githubusercontent.com/alireza786786/V2RAY-BREACHING-THE-BARRIERS/refs/heads/main/sub/normal/0xRadikal-Free-v2ray-fast.txt",
+    "https://raw.githubusercontent.com/Andrejewild/happ-v2rayng-configs/refs/heads/main/sub.txt",
+    "https://raw.githubusercontent.com/cbusifabcap/daily_free_vpn/refs/heads/main/Z.txt",
+    "https://raw.githubusercontent.com/Andrejewild/hiddify-singbox-configs-ru/refs/heads/main/sub.txt",
+    "https://raw.githubusercontent.com/Surfboardv2ray/TGParse/refs/heads/main/configtg.txt",
+]
+
 
 @dataclass
 class Settings:
@@ -48,14 +56,14 @@ class Settings:
         channels = [ch.strip() for ch in os.getenv("TG_CHANNELS", "").split(",") if ch.strip()]
         if not channels:
             channels = DEFAULT_CHANNELS
-        subscription_urls = [
+        subscription_urls = list(DEFAULT_SUBSCRIPTION_URLS)
+        subscription_urls.extend(
             url.strip() for url in os.getenv("GITHUB_SUBSCRIPTION_URLS", "").split(",")
             if url.strip()
-        ]
-        if not subscription_urls:
-            legacy_url = os.getenv("GITHUB_SUBSCRIPTION_URL", "").strip()
-            if legacy_url:
-                subscription_urls = [legacy_url]
+        )
+        legacy_url = os.getenv("GITHUB_SUBSCRIPTION_URL", "").strip()
+        if legacy_url:
+            subscription_urls.append(legacy_url)
         subscription_urls = list(dict.fromkeys(subscription_urls))
         proxy_host = (os.getenv("TG_PROXY_HOST") or "").strip()
         proxy_port = (os.getenv("TG_PROXY_PORT") or "").strip()

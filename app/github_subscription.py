@@ -1,3 +1,5 @@
+import base64
+import binascii
 import hashlib
 from urllib.parse import urlsplit
 
@@ -67,7 +69,28 @@ class GitHubSubscriptionCollector:
                         subscription_seen = set()
                         subscription_count = 0
 
-                        for match in CONFIG_REGEX.finditer(text):
+                        # Feeds may publish either plain URI lines or a Base64-encoded
+                        # URI subscription. Keep the original text as the first source.
+                        candidate_texts = [text]
+                        compact_text = "".join(text.split())
+                        if compact_text and not CONFIG_REGEX.search(text):
+                            try:
+                                decoded = base64.b64decode(
+                                    compact_text + "=" * (-len(compact_text) % 4),
+                                    altchars=b"-_",
+                                    validate=True,
+                                ).decode("utf-8", errors="ignore")
+                                if CONFIG_REGEX.search(decoded):
+                                    candidate_texts.append(decoded)
+                            except (binascii.Error, ValueError):
+                                pass
+
+                        matches = (
+                            match
+                            for candidate_text in candidate_texts
+                            for match in CONFIG_REGEX.finditer(candidate_text)
+                        )
+                        for match in matches:
                             if subscription_count >= MAX_CONFIGS_PER_SUBSCRIPTION:
                                 break
 
