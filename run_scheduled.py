@@ -12,6 +12,7 @@ from app.scraper import TelegramScraper
 from app.subscription_publisher import GitHubSubscriptionPublisher
 from app.probe_queue import ProbeGitHubQueue
 from app.tester import ConfigTester
+from publish_scheduler_status import publish_scheduler_status
 
 
 BATCH_SIZE = 100
@@ -248,6 +249,10 @@ async def run_operation(settings: Settings, database: Database):
 def main():
     parser = argparse.ArgumentParser(description="Run one scheduled GMVPN backend operation")
     parser.add_argument("--force", action="store_true", help="Run even if the one-hour cooldown has not elapsed")
+    parser.add_argument(
+        "--request-created-at",
+        help="GitHub issue creation time for idempotent Probe-triggered execution",
+    )
     args = parser.parse_args()
 
     settings = Settings.from_env()
@@ -262,7 +267,9 @@ def main():
     # This is the authoritative guard. It checks cooldown and acquires the
     # SQLite scheduler lease in one BEGIN IMMEDIATE transaction, so two
     # independent workflow entrypoints cannot both start the backend.
-    if not database.try_mark_run_started(force=args.force):
+    if not database.try_mark_run_started(
+        force=args.force, request_created_at=args.request_created_at
+    ):
         state = database.get_scheduler_state()
         if state["run_status"] == "running":
             print("⏸️ Another backend operation is already running; this invocation will exit")
@@ -272,13 +279,25 @@ def main():
 
     checkpoint_database(database)
     try:
+        publish_scheduler_status()
+    except Exception as exc:
+        print(f"⚠️ Scheduler status publish at start failed: {type(exc).__name__}: {exc}", flush=True)
+    try:
         tested, subscription_commit = asyncio.run(run_operation(settings, database))
         database.mark_run_finished(success=True)
         checkpoint_database(database)
+        try:
+            publish_scheduler_status()
+        except Exception as exc:
+            print(f"⚠️ Scheduler status publish at completion failed: {type(exc).__name__}: {exc}", flush=True)
         print(f"✅ Operation complete: tested={tested}, subscription_commit={subscription_commit}")
     except Exception:
         database.mark_run_finished(success=False)
         checkpoint_database(database)
+        try:
+            publish_scheduler_status()
+        except Exception as exc:
+            print(f"⚠️ Scheduler status publish after failure failed: {type(exc).__name__}: {exc}", flush=True)
         raise
 
 
