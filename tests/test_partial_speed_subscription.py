@@ -28,12 +28,14 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
 
             cases = [
                 ("vless://partial@example.com:443?security=tls", "job-partial", 42.5,
-                 "5-second download window elapsed; partial throughput retained: 212500/262144 bytes"),
+                 "FAIL", "5-second download window elapsed; partial throughput retained: 212500/262144 bytes"),
+                ("vless://partial-inconclusive@example.com:443?security=tls", "job-partial-inconclusive", 20.0,
+                 "INCONCLUSIVE", "5-second download window elapsed; partial throughput retained: 100000/262144 bytes"),
                 ("vless://unrelated-failure@example.com:443?security=tls", "job-failed", 18.0,
-                 "Connection reset before the five-second measurement window"),
+                 "FAIL", "Connection reset before the five-second measurement window"),
             ]
 
-            for link, job_id, speed, reason in cases:
+            for link, job_id, speed, speed_status, reason in cases:
                 link_hash = database.insert_or_update_config(
                     link, "vless", "unit-test", 1, datetime.now(timezone.utc)
                 )
@@ -56,13 +58,15 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
                         """INSERT INTO probe_results(
                             job_id,link_hash,probe_id,overall_status,health_status,speed_status,
                             speed_kbps,failure_reason,network_json,submitted_at
-                        ) VALUES(?,?,?,'PASS','PASS','FAIL',?,?,?,?)""",
-                        (job_id, link_hash, "probe-test", speed, reason, network, checked_at),
+                        ) VALUES(?,?,?,'PASS','PASS',?,?,?, ?,?)""",
+                        (job_id, link_hash, "probe-test", speed_status, speed, reason, network, checked_at),
                     )
 
             published = database.get_ranked_subscription_configs(limit=50)
             self.assertIn(cases[0][0], published)
-            self.assertNotIn(cases[1][0], published)
+            self.assertIn(cases[1][0], published)
+            self.assertNotIn(cases[2][0], published)
+            self.assertLess(published.index(cases[0][0]), published.index(cases[1][0]))
 
 
 if __name__ == "__main__":
