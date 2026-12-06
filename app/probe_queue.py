@@ -128,21 +128,35 @@ class ProbeGitHubQueue:
                 items = [payload]
             elif payload.get("schema_version") == 2:
                 items = payload.get("items")
-                if not isinstance(items, list) or not 1 <= len(items) <= 20:
+                if (
+                    not str(payload.get("batch_id") or "")
+                    or payload.get("execution_order") != "sequential"
+                    or not isinstance(items, list)
+                    or not 1 <= len(items) <= 20
+                ):
                     return None
             else:
                 return None
 
             seen_hashes = set()
+            seen_jobs = set()
             for index, item in enumerate(items):
                 job_id = str(item.get("job_id") or "")
                 link_hash = str(item.get("link_hash") or "")
                 config_link = str(item.get("config_link") or "")
-                if not job_id or not link_hash or not config_link:
+                if (
+                    not job_id or not link_hash or not config_link
+                    or item.get("protocol") not in {"vless", "vmess", "trojan", "shadowsocks", "socks", "http"}
+                    or item.get("required_tests") != ["HEALTH", "SPEED"]
+                ):
                     return None
-                if link_hash in seen_hashes or self.database.hash_link(config_link) != link_hash:
-                    LOG.warning("Ignoring Probe issue %s: duplicate or mismatched config hash", issue_number)
+                if (
+                    job_id in seen_jobs or link_hash in seen_hashes
+                    or self.database.hash_link(config_link) != link_hash
+                ):
+                    LOG.warning("Ignoring Probe issue %s: duplicate or mismatched config identity", issue_number)
                     return None
+                seen_jobs.add(job_id)
                 seen_hashes.add(link_hash)
                 # Keep the legacy UNIQUE issue_number column compatible: only
                 # the first config owns the issue number; sibling jobs use NULL.
