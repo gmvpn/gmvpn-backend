@@ -207,17 +207,27 @@ async def run_operation(settings: Settings, database: Database):
     else:
         print("⏸️ Direct internet unavailable; test queue preserved for the next run")
 
-    if probe_queue.enabled:
+    if probe_queue.enabled and tester.internet_monitor.confirm_online():
         final_probe_limit = max(
             1, min(int(os.getenv("PROBE_QUEUE_LIMIT", "20")), 50)
         )
-        queued = enqueue_probe_jobs_until_empty(
-            probe_queue, limit=final_probe_limit
-        )
-        print(
-            f"📱 Final Probe queue drain complete; issue batches queued={queued}",
-            flush=True,
-        )
+        try:
+            queued = enqueue_probe_jobs_until_empty(
+                probe_queue, limit=final_probe_limit
+            )
+            print(
+                f"📱 Final Probe queue drain complete; issue batches queued={queued}",
+                flush=True,
+            )
+        except Exception as exc:
+            # This final pass is best-effort (all completed batches already
+            # performed a mandatory queue dispatch before advancing).
+            print(
+                f"⚠️ Final Probe queue dispatch deferred: {type(exc).__name__}: {exc}",
+                flush=True,
+            )
+    elif probe_queue.enabled:
+        print("⏸️ Final Probe queue dispatch skipped; direct internet is unavailable", flush=True)
 
     # Preserve the previous behavior for runs that had no test batch (for example,
     # when direct internet is unavailable or there was nothing pending to test).
