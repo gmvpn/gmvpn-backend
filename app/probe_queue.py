@@ -167,6 +167,9 @@ class ProbeGitHubQueue:
                     job_id, link_hash, issue_number if index == 0 else None,
                     issue_created_at,
                 )
+                activate = getattr(self.database, "activate_probe_job", None)
+                if activate:
+                    activate(job_id)
             return payload
         except ValueError as exc:
             if "unknown config hash" in str(exc):
@@ -430,6 +433,15 @@ class ProbeGitHubQueue:
                 items = payload.get("items", [payload])
                 active_hashes.update(item["link_hash"] for item in items)
 
+        # A previous process may have died after pre-registering jobs but
+        # before creating their GitHub Issue. Active Issues were recovered
+        # above; expire only the remaining orphaned pending_publish rows.
+        expire_orphans = getattr(self.database, "expire_unpublished_probe_jobs", None)
+        if expire_orphans:
+            expired = expire_orphans(max_age_minutes=15)
+            if expired:
+                LOG.warning("Released %s orphaned pre-publish Probe jobs", expired)
+
         candidates = [
             item for item in self.database.get_probe_candidates(limit=min(max(int(limit), 0), 50))
             if item["link_hash"] not in active_hashes
@@ -483,7 +495,8 @@ class ProbeGitHubQueue:
             # claim, test and submit before SQLite has created_at/job_id rows.
             for item in items:
                 self.database.save_probe_job(
-                    item["job_id"], item["link_hash"], None, created_at
+                    item["job_id"], item["link_hash"], None, created_at,
+                    "pending_publish",
                 )
 
             try:
@@ -506,6 +519,9 @@ class ProbeGitHubQueue:
                     item["job_id"], item["link_hash"],
                     issue["number"] if index == 0 else None, created_at,
                 )
+                activate = getattr(self.database, "activate_probe_job", None)
+                if activate:
+                    activate(item["job_id"])
                 active_hashes.add(item["link_hash"])
             created += 1
             LOG.info(
