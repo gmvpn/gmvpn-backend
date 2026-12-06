@@ -120,25 +120,51 @@ class ProbeGitHubQueue:
 
     def _validated_issue_payload(self, issue):
         payload = self._issue_payload(issue.get("body"))
-        if not isinstance(payload,dict) or payload.get("schema_version") != 1:
-            return None
-        job_id=str(payload.get("job_id") or "")
-        link_hash=str(payload.get("link_hash") or "")
-        config_link=str(payload.get("config_link") or "")
-        issue_number=int(issue.get("number") or 0)
-        if not job_id or not link_hash or not config_link or issue_number <= 0:
-            return None
-        if self.database.hash_link(config_link) != link_hash:
-            LOG.warning("Ignoring Probe issue %s: config hash does not match config_link",issue_number)
+        issue_number = int(issue.get("number") or 0)
+        if not isinstance(payload, dict) or issue_number <= 0:
             return None
         try:
-            # Repairs the small crash window after GitHub issue creation but
-            # before the corresponding SQLite job row was committed.
-            self.database.save_probe_job(job_id,link_hash,issue_number)
+            if payload.get("schema_version") == 1:
+                items = [payload]
+            elif payload.get("schema_version") == 2:
+                items = payload.get("items")
+                if (
+                    not str(payload.get("batch_id") or "")
+                    or payload.get("execution_order") != "sequential"
+                    or not isinstance(items, list)
+                    or not 1 <= len(items) <= 20
+                ):
+                    return None
+            else:
+                return None
+
+            seen_hashes = set()
+            seen_jobs = set()
+            for index, item in enumerate(items):
+                job_id = str(item.get("job_id") or "")
+                link_hash = str(item.get("link_hash") or "")
+                config_link = str(item.get("config_link") or "")
+                if (
+                    not job_id or not link_hash or not config_link
+                    or not str(item.get("protocol") or "").strip()
+                    or item.get("required_tests") != ["HEALTH", "SPEED"]
+                ):
+                    return None
+                if (
+                    job_id in seen_jobs or link_hash in seen_hashes
+                    or self.database.hash_link(config_link) != link_hash
+                ):
+                    LOG.warning("Ignoring Probe issue %s: duplicate or mismatched config identity", issue_number)
+                    return None
+                seen_jobs.add(job_id)
+                seen_hashes.add(link_hash)
+                # Keep the legacy UNIQUE issue_number column compatible: only
+                # the first config owns the issue number; sibling jobs use NULL.
+                self.database.save_probe_job(job_id, link_hash, issue_number if index == 0 else None)
+            return payload
         except Exception:
-            LOG.exception("Ignoring unpersistable Probe issue %s",issue_number)
+            LOG.exception("Ignoring unpersistable Probe issue %s", issue_number)
             return None
-        return payload
 
     @staticmethod
     def _parse_iso(value):
@@ -151,20 +177,29 @@ class ProbeGitHubQueue:
             return None
 
     @staticmethod
-    def _result_from_comments(comments,payload):
+    def _result_from_comments(comments, payload):
+        batch_marker = "GMVPN_PROBE_BATCH_RESULT "
         for comment in comments:
-            body=comment.get("body","")
-            if not body.startswith(RESULT_MARKER):
-                continue
-            try:
-                result=json.loads(body[len(RESULT_MARKER):])
-            except (TypeError,ValueError):
-                continue
-            if (
-                result.get("job_id")==payload.get("job_id") and
-                result.get("link_hash")==payload.get("link_hash")
-            ):
-                return result
+            body = comment.get("body", "")
+            if body.startswith(RESULT_MARKER):
+                try:
+                    result = json.loads(body[len(RESULT_MARKER):])
+                except (TypeError, ValueError):
+                    continue
+                if result.get("job_id") == payload.get("job_id") and result.get("link_hash") == payload.get("link_hash"):
+                    return result
+            elif body.startswith(batch_marker):
+                try:
+                    report = json.loads(body[len(batch_marker):])
+                except (TypeError, ValueError):
+                    continue
+                for result in report.get("results", []):
+                    if (
+                        isinstance(result, dict)
+                        and result.get("job_id") == payload.get("job_id")
+                        and result.get("link_hash") == payload.get("link_hash")
+                    ):
+                        return result
         return None
 
     def _claim_for_result(self,comments,result):
@@ -213,30 +248,79 @@ class ProbeGitHubQueue:
                 claims.append((self._parse_iso(comment.get("created_at")) or claimed_at,claim))
         return min(claims,key=lambda item:item[0])[1] if claims else None
 
-    def _close_rejected_issue(self,issue,payload,reason):
-        LOG.warning("Rejecting Probe issue %s: %s",issue.get("number"),reason)
-        self.database.update_probe_job(payload["job_id"],"error")
-        self._request("PATCH",f"/issues/{issue['number']}",json={
-            "state":"closed","labels":[JOB_LABEL,COMPLETED_LABEL],
+    def _close_rejected_issue(self, issue, payload, reason):
+        LOG.warning("Rejecting Probe issue %s: %s", issue.get("number"), reason)
+        items = payload.get("items", [payload])
+        for item in items:
+            self.database.update_probe_job(item["job_id"], "error")
+        self._request("PATCH", f"/issues/{issue['number']}", json={
+            "state": "closed", "labels": [JOB_LABEL, COMPLETED_LABEL],
         })
 
-    def _sync_issue_result(self,issue,payload,comments):
-        result=self._result_from_comments(comments,payload)
-        if not result:
-            return False
-        claim=self._claim_for_result(comments,result)
-        if not claim:
-            self._close_rejected_issue(issue,payload,"result has no matching claim lease/probe identity")
-            return False
-        self.database.update_probe_job(payload["job_id"],"claimed",claim["probe_id"])
-        try:
-            self.database.save_probe_result(payload["job_id"],payload["link_hash"],result)
-        except (TypeError,ValueError):
-            LOG.exception("Rejected invalid Probe result for issue %s",issue["number"])
-            self._close_rejected_issue(issue,payload,"result failed schema, provenance, or verdict validation")
-            return False
-        self._request("PATCH",f"/issues/{issue['number']}",json={
-            "state":"closed","labels":[JOB_LABEL,COMPLETED_LABEL],
+    def _batch_result_from_comments(self, comments, payload):
+        marker = "GMVPN_PROBE_BATCH_RESULT "
+        expected_batch = payload.get("batch_id")
+        for comment in comments:
+            body = comment.get("body", "")
+            if not body.startswith(marker):
+                continue
+            try:
+                report = json.loads(body[len(marker):])
+            except (TypeError, ValueError):
+                continue
+            if report.get("batch_id") == expected_batch and isinstance(report.get("results"), list):
+                return report["results"]
+        return None
+
+    def _sync_issue_result(self, issue, payload, comments):
+        if payload.get("schema_version") == 1:
+            result = self._result_from_comments(comments, payload)
+            if not result:
+                return False
+            claim = self._claim_for_result(comments, result)
+            if not claim:
+                self._close_rejected_issue(issue, payload, "result has no matching claim lease/probe identity")
+                return False
+            self.database.update_probe_job(payload["job_id"], "claimed", claim["probe_id"])
+            try:
+                self.database.save_probe_result(payload["job_id"], payload["link_hash"], result)
+            except (TypeError, ValueError):
+                LOG.exception("Rejected invalid Probe result for issue %s", issue["number"])
+                self._close_rejected_issue(issue, payload, "result failed schema, provenance, or verdict validation")
+                return False
+        else:
+            results = self._batch_result_from_comments(comments, payload)
+            if results is None:
+                return False
+            expected = {item["job_id"]: item for item in payload["items"]}
+            accepted = set()
+            for result in results:
+                if not isinstance(result, dict):
+                    continue
+                job_id = str(result.get("job_id") or "")
+                item = expected.get(job_id)
+                if not item or result.get("link_hash") != item["link_hash"] or job_id in accepted:
+                    continue
+                claim = self._claim_for_result(comments, result)
+                if not claim:
+                    continue
+                self.database.update_probe_job(job_id, "claimed", claim["probe_id"])
+                try:
+                    self.database.save_probe_result(job_id, item["link_hash"], result)
+                except (TypeError, ValueError):
+                    LOG.exception("Rejected Probe result job=%s issue=%s", job_id, issue["number"])
+                    self.database.update_probe_job(job_id, "error")
+                    continue
+                accepted.add(job_id)
+            if len(accepted) != len(expected):
+                LOG.warning(
+                    "Probe batch issue %s partially synchronized: %s/%s results",
+                    issue["number"], len(accepted), len(expected)
+                )
+                return False
+
+        self._request("PATCH", f"/issues/{issue['number']}", json={
+            "state": "closed", "labels": [JOB_LABEL, COMPLETED_LABEL],
         })
         return True
 
@@ -278,9 +362,11 @@ class ProbeGitHubQueue:
                 self._request("POST",f"/issues/{issue_number}/comments",json={
                     "body":"Probe claim lease expired; job returned to queue."
                 })
-                self.database.update_probe_job(payload["job_id"],"queued")
+                for item in payload.get("items", [payload]):
+                    self.database.update_probe_job(item["job_id"], "queued")
             elif claim:
-                self.database.update_probe_job(payload["job_id"],"claimed",claim.get("probe_id"))
+                for item in payload.get("items", [payload]):
+                    self.database.update_probe_job(item["job_id"], "claimed", claim.get("probe_id"))
 
         # Probe removes the claimed label after submitting a report. Completed
         # issues remain open until this backend has validated and imported it.
@@ -296,13 +382,21 @@ class ProbeGitHubQueue:
             )
             if self._sync_issue_result(issue,payload,comments):
                 synced+=1
-            elif not self._result_from_comments(comments,payload):
-                # A completed-labelled issue without a structured result cannot
-                # be retried safely; close it so a fresh job can be issued.
-                self._close_rejected_issue(issue,payload,"completed issue has no structured result comment")
+            else:
+                has_result = (
+                    self._batch_result_from_comments(comments, payload) is not None
+                    if payload.get("schema_version") == 2
+                    else self._result_from_comments(comments, payload) is not None
+                )
+                if not has_result:
+                    # A completed-labelled issue without a structured result cannot
+                    # be retried safely; close it so a fresh job can be issued.
+                    self._close_rejected_issue(
+                        issue, payload, "completed issue has no structured result comment"
+                    )
         return synced
 
-    def enqueue(self, limit=10):
+    def enqueue(self, limit=50):
         if not self.enabled:
             LOG.info("Probe queue skipped: GITHUB_REPOSITORY/GITHUB_TOKEN not configured")
             return 0
@@ -310,41 +404,76 @@ class ProbeGitHubQueue:
         active = self._list_issues([JOB_LABEL], state="open")
         active_hashes = set()
         for issue in active:
-            labels={item.get("name") for item in issue.get("labels",[]) if isinstance(item,dict)}
+            labels = {item.get("name") for item in issue.get("labels", []) if isinstance(item, dict)}
             if QUEUE_LABEL not in labels and CLAIMED_LABEL not in labels:
                 continue
-            payload=self._validated_issue_payload(issue)
+            payload = self._validated_issue_payload(issue)
             if payload:
-                active_hashes.add(payload["link_hash"])
+                items = payload.get("items", [payload])
+                active_hashes.update(item["link_hash"] for item in items)
+
+        candidates = [
+            item for item in self.database.get_probe_candidates(limit=min(max(int(limit), 0), 50))
+            if item["link_hash"] not in active_hashes
+        ]
+        # Keep each GitHub Issue comfortably below the 65,536-character
+        # body limit, even when share links are unusually long.
+        groups = []
+        current_group = []
+        estimated_chars = 0
+        for item in candidates:
+            item_size = len(item["link"]) + 512
+            if current_group and (len(current_group) >= 20 or estimated_chars + item_size > 50000):
+                groups.append(current_group)
+                current_group = []
+                estimated_chars = 0
+            current_group.append(item)
+            estimated_chars += item_size
+        if current_group:
+            groups.append(current_group)
 
         created = 0
-        for item in self.database.get_probe_candidates(limit=limit):
-            if item["link_hash"] in active_hashes:
-                continue
-            job_id = str(uuid.uuid4())
+        for group in groups:
+            batch_id = str(uuid.uuid4())
+            created_at = datetime.now(timezone.utc).isoformat()
+            items = []
+            for item in group:
+                items.append({
+                    "job_id": str(uuid.uuid4()),
+                    "link_hash": item["link_hash"],
+                    "protocol": item["protocol"],
+                    "config_link": item["link"],
+                    "required_tests": ["HEALTH", "SPEED"],
+                })
             payload = {
-                "schema_version": 1,
-                "job_id": job_id,
-                "link_hash": item["link_hash"],
-                "protocol": item["protocol"],
-                "config_link": item["link"],
-                "required_tests": ["HEALTH", "SPEED"],
-                "created_at": datetime.now(timezone.utc).isoformat(),
-                "lease_seconds": 900,
+                "schema_version": 2,
+                "batch_id": batch_id,
+                "created_at": created_at,
+                "lease_seconds": 3600,
+                "execution_order": "sequential",
+                "items": items,
             }
             body = (
-                "Automatically queued mobile verification job. The Probe device must "
-                "run Health followed by Speed on verified IranCell mobile data.\n\n"
+                "Automatically queued mobile verification batch (up to 20 configs). "
+                "The Probe device must test configs sequentially, Health then Speed, "
+                "over verified IranCell mobile data. One result report is submitted per batch.\n\n"
                 "<!-- GMVPN_PROBE_JOB " + json.dumps(payload, separators=(",", ":")) + " -->"
             )
             issue = self._request("POST", "/issues", json={
-                "title": f"GMVPN Probe Job | {item['link_hash'][:16]}",
+                "title": f"GMVPN Probe Batch | {batch_id[:12]} | {len(items)} configs",
                 "body": body,
                 "labels": [JOB_LABEL, QUEUE_LABEL],
             })
-            self.database.save_probe_job(job_id, item["link_hash"], issue["number"])
-            active_hashes.add(item["link_hash"])
+            for index, item in enumerate(items):
+                self.database.save_probe_job(
+                    item["job_id"], item["link_hash"],
+                    issue["number"] if index == 0 else None,
+                )
+                active_hashes.add(item["link_hash"])
             created += 1
-            LOG.info("Created Probe job=%s issue=%s config=%s",
-                     job_id, issue["number"], item["link_hash"])
+            LOG.info(
+                "Created Probe batch=%s issue=%s configs=%s first=%s last=%s",
+                batch_id, issue["number"], len(items),
+                items[0]["link_hash"], items[-1]["link_hash"]
+            )
         return created

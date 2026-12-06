@@ -597,8 +597,8 @@ class Database:
             """, (max(0,min(int(limit),50)),)).fetchall()
             return [dict(row) for row in rows]
 
-    def save_probe_job(self, job_id: str, link_hash: str, issue_number: int):
-        if not job_id or not link_hash or int(issue_number) <= 0:
+    def save_probe_job(self, job_id: str, link_hash: str, issue_number: Optional[int]):
+        if not job_id or not link_hash or (issue_number is not None and int(issue_number) <= 0):
             raise ValueError("Probe job identity is invalid")
         with self.connect() as conn:
             config = conn.execute(
@@ -611,15 +611,16 @@ class Database:
             ).fetchone()
             if existing and (
                 existing["link_hash"] != link_hash or
-                int(existing["issue_number"] or 0) != int(issue_number)
+                (issue_number is not None and existing["issue_number"] not in (None, int(issue_number)))
             ):
                 raise ValueError("Probe job identity conflicts with the persisted job")
             conn.execute("""
                 INSERT INTO probe_jobs(job_id,link_hash,issue_number,status)
                 VALUES(?,?,?,'queued')
                 ON CONFLICT(job_id) DO UPDATE SET
+                    issue_number=COALESCE(probe_jobs.issue_number,excluded.issue_number),
                     updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-            """, (job_id, link_hash, int(issue_number)))
+            """, (job_id, link_hash, int(issue_number) if issue_number is not None else None))
 
     def update_probe_job(self, job_id: str, status: str, probe_id=None, result_json=None):
         if status not in {"queued", "claimed", "completed", "expired", "error"}:
