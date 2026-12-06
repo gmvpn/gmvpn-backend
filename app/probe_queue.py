@@ -163,20 +163,29 @@ class ProbeGitHubQueue:
             return None
 
     @staticmethod
-    def _result_from_comments(comments,payload):
+    def _result_from_comments(comments, payload):
+        batch_marker = "GMVPN_PROBE_BATCH_RESULT "
         for comment in comments:
-            body=comment.get("body","")
-            if not body.startswith(RESULT_MARKER):
-                continue
-            try:
-                result=json.loads(body[len(RESULT_MARKER):])
-            except (TypeError,ValueError):
-                continue
-            if (
-                result.get("job_id")==payload.get("job_id") and
-                result.get("link_hash")==payload.get("link_hash")
-            ):
-                return result
+            body = comment.get("body", "")
+            if body.startswith(RESULT_MARKER):
+                try:
+                    result = json.loads(body[len(RESULT_MARKER):])
+                except (TypeError, ValueError):
+                    continue
+                if result.get("job_id") == payload.get("job_id") and result.get("link_hash") == payload.get("link_hash"):
+                    return result
+            elif body.startswith(batch_marker):
+                try:
+                    report = json.loads(body[len(batch_marker):])
+                except (TypeError, ValueError):
+                    continue
+                for result in report.get("results", []):
+                    if (
+                        isinstance(result, dict)
+                        and result.get("job_id") == payload.get("job_id")
+                        and result.get("link_hash") == payload.get("link_hash")
+                    ):
+                        return result
         return None
 
     def _claim_for_result(self,comments,result):
