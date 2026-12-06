@@ -1,6 +1,7 @@
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -57,7 +58,7 @@ class SchedulerSerializationTests(unittest.TestCase):
         self.assertTrue(self.database.try_mark_run_started())
         self.database.mark_run_finished(success=True)
         state = self.database.get_scheduler_state()
-        request_time = "2000-01-01T00:00:00Z"
+        request_time = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
         self.assertTrue(self.database.try_mark_run_started(
             force=True, request_created_at=request_time
