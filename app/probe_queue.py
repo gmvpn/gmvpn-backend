@@ -158,10 +158,28 @@ class ProbeGitHubQueue:
                     return None
                 seen_jobs.add(job_id)
                 seen_hashes.add(link_hash)
-                # Keep the legacy UNIQUE issue_number column compatible: only
-                # the first config owns the issue number; sibling jobs use NULL.
-                self.database.save_probe_job(job_id, link_hash, issue_number if index == 0 else None)
+                # Use GitHub's immutable issue creation time to repair legacy
+                # jobs that were persisted only after the Probe had already
+                # submitted its result. New jobs retain their earlier local
+                # pre-enqueue timestamp because save_probe_job keeps the minimum.
+                issue_created_at = self._parse_iso(issue.get("created_at"))
+                self.database.save_probe_job(
+                    job_id, link_hash, issue_number if index == 0 else None,
+                    issue_created_at,
+                )
             return payload
+        except ValueError as exc:
+            if "unknown config hash" in str(exc):
+                LOG.warning(
+                    "Rejecting stale Probe issue %s: config no longer exists in backend database",
+                    issue_number,
+                )
+                self._close_rejected_issue(
+                    issue, payload, "config no longer exists in backend database"
+                )
+                return None
+            LOG.exception("Ignoring unpersistable Probe issue %s", issue_number)
+            return None
         except Exception:
             LOG.exception("Ignoring unpersistable Probe issue %s", issue_number)
             return None
@@ -459,15 +477,34 @@ class ProbeGitHubQueue:
                 "over verified IranCell mobile data. One result report is submitted per batch.\n\n"
                 "<!-- GMVPN_PROBE_JOB " + json.dumps(payload, separators=(",", ":")) + " -->"
             )
-            issue = self._request("POST", "/issues", json={
-                "title": f"GMVPN Probe Batch | {batch_id[:12]} | {len(items)} configs",
-                "body": body,
-                "labels": [JOB_LABEL, QUEUE_LABEL],
-            })
+
+            # Critical ordering: persist every job before the Issue becomes
+            # visible to the polling Android Probe. Otherwise a fast Probe can
+            # claim, test and submit before SQLite has created_at/job_id rows.
+            for item in items:
+                self.database.save_probe_job(
+                    item["job_id"], item["link_hash"], None, created_at
+                )
+
+            try:
+                issue = self._request("POST", "/issues", json={
+                    "title": f"GMVPN Probe Batch | {batch_id[:12]} | {len(items)} configs",
+                    "body": body,
+                    "labels": [JOB_LABEL, QUEUE_LABEL],
+                })
+            except Exception:
+                # A failed Issue creation must not leave jobs blocking future
+                # candidate selection. They remain auditable as error rows.
+                for item in items:
+                    self.database.update_probe_job(item["job_id"], "error")
+                raise
+
+            # Attach the Issue number only after successful creation. Sibling
+            # jobs keep NULL because issue_number is unique in the DB schema.
             for index, item in enumerate(items):
                 self.database.save_probe_job(
                     item["job_id"], item["link_hash"],
-                    issue["number"] if index == 0 else None,
+                    issue["number"] if index == 0 else None, created_at,
                 )
                 active_hashes.add(item["link_hash"])
             created += 1
