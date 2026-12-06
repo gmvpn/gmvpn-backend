@@ -78,5 +78,57 @@ class SchedulerStatusPublisherTests(unittest.TestCase):
         self.assertEqual(payload["last_test_finished_at"], "2026-12-06T10:30:00.000Z")
 
 
+    def test_closes_only_probe_requests_already_satisfied_by_last_completed_cycle(self):
+        labels = []
+        closed = []
+        pending = [
+            {
+                "number": 41,
+                "created_at": "2026-12-06T10:20:00Z",
+                "body": "Probe request <!-- GMVPN_FORCE_RUN_REQUEST {} -->",
+            },
+            {
+                "number": 42,
+                "created_at": "2026-12-06T10:31:00Z",
+                "body": "Probe request <!-- GMVPN_FORCE_RUN_REQUEST {} -->",
+            },
+            {
+                "number": 43,
+                "created_at": "2026-12-06T10:10:00Z",
+                "body": "Unrelated issue",
+            },
+        ]
+
+        def fake_api(method, url, token, payload=None):
+            if method == "GET" and url.endswith("/labels?per_page=100"):
+                return list(labels)
+            if method == "POST" and url.endswith("/labels"):
+                labels.append({"name": payload["name"]})
+                return {"name": payload["name"]}
+            if method == "GET" and "/issues?" in url:
+                if "gmvpn%3Aforce-run-request" in url:
+                    return pending
+                return []
+            if method == "POST" and url.endswith("/issues"):
+                return {"number": 100}
+            if method == "PATCH" and "/issues/" in url:
+                closed.append((url.rsplit("/", 1)[-1], payload))
+                return {"state": "closed"}
+            raise AssertionError(f"Unexpected API call: {method} {url}")
+
+        with patch.dict(os.environ, {
+            "GITHUB_TOKEN": "test-token",
+            "GITHUB_REPOSITORY": "gmvpn/gmvpn-backend",
+            "SQLITE_PATH": str(self.db_path),
+        }):
+            with patch("publish_scheduler_status._api", side_effect=fake_api):
+                self.assertTrue(publish_scheduler_status())
+
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(closed[0][0], "41")
+        self.assertEqual(closed[0][1]["state"], "closed")
+        self.assertEqual(closed[0][1]["state_reason"], "completed")
+
+
 if __name__ == "__main__":
     unittest.main()
