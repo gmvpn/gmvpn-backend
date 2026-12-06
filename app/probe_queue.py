@@ -339,9 +339,11 @@ class ProbeGitHubQueue:
                 self._request("POST",f"/issues/{issue_number}/comments",json={
                     "body":"Probe claim lease expired; job returned to queue."
                 })
-                self.database.update_probe_job(payload["job_id"],"queued")
+                for item in payload.get("items", [payload]):
+                    self.database.update_probe_job(item["job_id"], "queued")
             elif claim:
-                self.database.update_probe_job(payload["job_id"],"claimed",claim.get("probe_id"))
+                for item in payload.get("items", [payload]):
+                    self.database.update_probe_job(item["job_id"], "claimed", claim.get("probe_id"))
 
         # Probe removes the claimed label after submitting a report. Completed
         # issues remain open until this backend has validated and imported it.
