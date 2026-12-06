@@ -15,6 +15,7 @@ on:
     branches:
       - main
       - feature/probe-github-job-queue
+      - feature/probe-driven-scheduler
       - feature/scheduler-sqlite-serialization
       - feature/probe-verdict-rules
       - feature/probe-subscription-gate
