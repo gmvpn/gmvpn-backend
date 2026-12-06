@@ -146,7 +146,7 @@ class ProbeGitHubQueue:
                 config_link = str(item.get("config_link") or "")
                 if (
                     not job_id or not link_hash or not config_link
-                    or item.get("protocol") not in {"vless", "vmess", "trojan", "shadowsocks", "socks", "http"}
+                    or not str(item.get("protocol") or "").strip()
                     or item.get("required_tests") != ["HEALTH", "SPEED"]
                 ):
                     return None
