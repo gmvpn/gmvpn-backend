@@ -1,0 +1,52 @@
+name: Temporary SQLite deletion count audit
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout backend repository
+        uses: actions/checkout@v4
+        with:
+          path: backend
+      - name: Checkout SQLite history
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: main
+          path: state
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          fetch-depth: 0
+      - name: Count removals across every SQLite snapshot
+        run: |
+          python3 - <<'PY'
+          import subprocess, sqlite3, tempfile, os, json
+          repo='state'
+          commits=subprocess.check_output(['git','-C',repo,'log','--reverse','--format=%H|%cI|%s','--','backend.sqlite3'],text=True).splitlines()
+          previous=set()
+          total_events=0
+          all_removed=set()
+          print('SNAPSHOTS',len(commits))
+          for line in commits:
+              sha,date,msg=line.split('|',2)
+              data=subprocess.check_output(['git','-C',repo,'show',f'{sha}:backend.sqlite3'])
+              fd,path=tempfile.mkstemp(suffix='.sqlite3'); os.close(fd)
+              open(path,'wb').write(data)
+              db=sqlite3.connect(path)
+              try:
+                  rows=db.execute('SELECT link_hash FROM raw_configs').fetchall()
+                  current={r[0] for r in rows}
+                  removed=previous-current if previous else set()
+                  if removed:
+                      total_events+=len(removed); all_removed.update(removed)
+                      print(f'{date} {sha[:10]} rows={len(current)} removed={len(removed)}')
+              finally:
+                  db.close(); os.unlink(path)
+              previous=current
+          print('FINAL_ROWS',len(previous))
+          print('TOTAL_REMOVAL_EVENTS',total_events)
+          print('UNIQUE_CONFIGS_REMOVED',len(all_removed))
+          print('NOTE: counts compare each committed snapshot; removals between snapshots that are re-added before the next checkpoint cannot be detected.')
+          PY
