@@ -17,6 +17,10 @@ on:
         required: false
         default: false
         type: boolean
+      request_created_at:
+        description: "Creation timestamp of an idempotent Probe wake-up Issue"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -123,7 +127,7 @@ jobs:
           BACKEND_DATA_DIR: ../state
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REQUEST_CREATED_AT: ${{ github.event.issue.created_at || '' }}
+          REQUEST_CREATED_AT: ${{ inputs.request_created_at || '' }}
           PROBE_QUEUE_LIMIT: "20"
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
