@@ -479,8 +479,10 @@ class ProbeGitHubQueueTests(unittest.TestCase):
         payload = {
             "schema_version": 2, "batch_id": "batch-1",
             "items": [
-                {"job_id": "job-one", "link_hash": "hash-one", "config_link": "vless://one"},
-                {"job_id": "job-two", "link_hash": "hash-two", "config_link": "vless://two"},
+                {"job_id": "job-one", "link_hash": "hash-one", "config_link": "vless://one",
+                 "protocol": "vless", "required_tests": ["HEALTH", "SPEED"]},
+                {"job_id": "job-two", "link_hash": "hash-two", "config_link": "vless://two",
+                 "protocol": "vless", "required_tests": ["HEALTH", "SPEED"]},
             ],
         }
         issue = {"number": 88, "body": "<!-- GMVPN_PROBE_JOB " + json.dumps(payload) + " -->"}
