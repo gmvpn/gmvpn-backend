@@ -16,6 +16,7 @@ API = "https://api.github.com"
 QUEUE_LABEL = "probe:queued"
 CLAIMED_LABEL = "probe:claimed"
 COMPLETED_LABEL = "probe:completed"
+REJECTED_LABEL = "probe:rejected"
 JOB_LABEL = "probe:job"
 RESULT_MARKER = "GMVPN_PROBE_RESULT "
 CLAIM_MARKER = "GMVPN_PROBE_CLAIM "
@@ -72,6 +73,7 @@ class ProbeGitHubQueue:
             (QUEUE_LABEL, "0e8a16", "Waiting for a mobile Probe device"),
             (CLAIMED_LABEL, "fbca04", "Claimed by a mobile Probe device"),
             (COMPLETED_LABEL, "1d76db", "Mobile Probe result submitted"),
+            (REJECTED_LABEL, "b60205", "Rejected stale or invalid Probe issue; excluded from sync"),
             (JOB_LABEL, "5319e7", "GMVPN mobile Probe job"),
         ):
             if name in names:
@@ -275,7 +277,7 @@ class ProbeGitHubQueue:
         for item in items:
             self.database.update_probe_job(item["job_id"], "error")
         self._request("PATCH", f"/issues/{issue['number']}", json={
-            "state": "closed", "labels": [JOB_LABEL, COMPLETED_LABEL],
+            "state": "closed", "labels": [JOB_LABEL, REJECTED_LABEL],
         })
 
     def _batch_result_from_comments(self, comments, payload):
