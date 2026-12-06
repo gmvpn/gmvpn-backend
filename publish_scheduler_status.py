@@ -6,6 +6,7 @@ create a one-shot wake-up Issue. No Actions/Contents token is embedded in APK.
 import json
 import os
 import sqlite3
+from datetime import datetime, timezone
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -14,6 +15,8 @@ API = "https://api.github.com"
 STATUS_LABEL = "gmvpn:scheduler-status"
 FORCE_RUN_LABEL = "gmvpn:force-run-request"
 STATUS_MARKER = "<!-- GMVPN_SCHEDULER_STATUS "
+FORCE_REQUEST_MARKER = "<!-- GMVPN_FORCE_RUN_REQUEST "
+STATUS_REFRESH_MARKER = "<!-- GMVPN_SCHEDULER_STATUS_REFRESH "
 
 
 def _api(method, url, token, payload=None):
@@ -36,6 +39,49 @@ def _api(method, url, token, payload=None):
         if exc.code == 422 and method == "POST" and url.endswith("/labels"):
             return None
         raise RuntimeError(f"GitHub API {method} failed: HTTP {exc.code}: {detail}") from exc
+
+
+def _parse_timestamp(value):
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def _close_fulfilled_requests(base, token, last_finished_at):
+    """Close old Probe wake-ups already satisfied by a completed backend cycle.
+
+    This is essential when the Issue-triggered workflow was delayed behind a
+    busy Actions runner but Cron completed the requested work first. Leaving
+    those Issues open would make Probe create a fresh duplicate every poll.
+    """
+    finished = _parse_timestamp(last_finished_at)
+    if finished is None:
+        return 0
+    query = urllib.parse.urlencode({
+        "state": "open", "labels": FORCE_RUN_LABEL, "per_page": 100,
+    })
+    issues = _api("GET", f"{base}/issues?{query}", token) or []
+    closed = 0
+    for issue in issues:
+        if "pull_request" in issue:
+            continue
+        body = issue.get("body") or ""
+        if FORCE_REQUEST_MARKER not in body and STATUS_REFRESH_MARKER not in body:
+            continue
+        created = _parse_timestamp(issue.get("created_at"))
+        if created is None or created > finished:
+            continue
+        _api("PATCH", f"{base}/issues/{issue['number']}", token, {
+            "state": "closed", "state_reason": "completed",
+        })
+        closed += 1
+    return closed
 
 
 def publish_scheduler_status():
@@ -97,9 +143,13 @@ def publish_scheduler_status():
         _api("POST", f"{base}/issues", token, {
             "title": title, "body": body, "labels": [STATUS_LABEL],
         })
+    closed_requests = _close_fulfilled_requests(
+        base, token, payload.get("last_test_finished_at")
+    )
     print(
         "Scheduler status published: "
-        f"status={payload['run_status']} next_run_at={payload['next_run_at']}",
+        f"status={payload['run_status']} next_run_at={payload['next_run_at']} "
+        f"fulfilled_probe_requests_closed={closed_requests}",
         flush=True,
     )
     return True
