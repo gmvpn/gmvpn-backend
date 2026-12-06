@@ -488,5 +488,53 @@ class ProbeGitHubQueueTests(unittest.TestCase):
         self.assertEqual(saved, [("job-one", "hash-one", 88), ("job-two", "hash-two", None)])
 
 
+    def test_batch_result_comment_syncs_each_config_and_closes_issue_once_complete(self):
+        now = datetime.now(timezone.utc)
+        iso = lambda value: value.isoformat().replace("+00:00", "Z")
+        items = [
+            {"job_id": "job-a", "link_hash": "hash-a", "config_link": "vless://a"},
+            {"job_id": "job-b", "link_hash": "hash-b", "config_link": "vless://b"},
+        ]
+        payload = {"schema_version": 2, "batch_id": "batch-1", "items": items}
+        claim = {"probe_id": "phone-1", "claimed_at": iso(now - timedelta(minutes=2)),
+                 "lease_until": iso(now + timedelta(minutes=50))}
+        results = []
+        for item in items:
+            results.append({
+                "schema_version": 1, "job_id": item["job_id"], "link_hash": item["link_hash"],
+                "probe_id": "phone-1", "status": "PASS", "health_status": "PASS",
+                "speed_status": "PASS", "submitted_at": iso(now),
+            })
+        comments = [
+            {"body": CLAIM_MARKER + json.dumps(claim), "created_at": iso(now - timedelta(minutes=2))},
+            {"body": "GMVPN_PROBE_BATCH_RESULT " + json.dumps({"batch_id": "batch-1", "results": results})},
+        ]
+        saved = []
+        updated = []
+        database = SimpleNamespace(
+            update_probe_job=lambda *args: updated.append(args),
+            save_probe_result=lambda *args: saved.append(args) or True,
+        )
+        queue = ProbeGitHubQueue(database, repository="gmvpn/gmvpn-backend", token="test")
+        calls = []
+        with patch.object(queue, "_request", side_effect=lambda *args, **kwargs: calls.append((args, kwargs))):
+            self.assertTrue(queue._sync_issue_result({"number": 77}, payload, comments))
+        self.assertEqual([x[0] for x in saved], ["job-a", "job-b"])
+        self.assertEqual([x[0] for x in updated], ["job-a", "job-b"])
+        self.assertTrue(any(args[0][0] == "PATCH" and args[0][1] == "/issues/77" for args in calls))
+
+    def test_multiple_config_jobs_can_share_one_issue_number_with_null_siblings(self):
+        first = self.add_pass_config("vless://batch-one@example.com:443")
+        second = self.add_pass_config("vless://batch-two@example.com:443")
+        self.database.save_probe_job("batch-job-one", first, 777)
+        self.database.save_probe_job("batch-job-two", second, None)
+        with self.database.connect() as conn:
+            rows = conn.execute(
+                "SELECT job_id,issue_number FROM probe_jobs WHERE job_id LIKE 'batch-job-%' ORDER BY job_id"
+            ).fetchall()
+        self.assertEqual([(row["job_id"], row["issue_number"]) for row in rows],
+                         [("batch-job-one", 777), ("batch-job-two", None)])
+
+
 if __name__ == "__main__":
     unittest.main()
