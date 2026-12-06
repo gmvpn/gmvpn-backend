@@ -1,6 +1,8 @@
 import json
 import tempfile
 import unittest
+
+import requests
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -252,6 +254,35 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
 
 
 class ProbeGitHubQueueTests(unittest.TestCase):
+    def test_github_http_error_includes_status_request_id_and_response_body(self):
+        class FakeResponse:
+            status_code = 403
+            url = "https://api.github.com/repos/gmvpn/gmvpn-backend/issues"
+            headers = {"X-GitHub-Request-Id": "REQ123"}
+            text = '{"message":"Resource not accessible by integration"}'
+            content = text.encode()
+
+            def raise_for_status(self):
+                raise requests.HTTPError("403 Client Error", response=self)
+
+        class FakeSession:
+            def request(self, *args, **kwargs):
+                return FakeResponse()
+
+        import requests
+        queue = ProbeGitHubQueue(
+            database=object(), repository="gmvpn/gmvpn-backend",
+            token="test-token", session=FakeSession(),
+        )
+        with self.assertLogs("app.probe_queue", level="ERROR") as captured:
+            with self.assertRaises(requests.HTTPError) as raised:
+                queue._request("POST", "/issues", json={"title": "test"})
+        message = str(raised.exception)
+        self.assertIn("HTTP 403", message)
+        self.assertIn("REQ123", message)
+        self.assertIn("Resource not accessible by integration", message)
+        self.assertIn("Resource not accessible by integration", captured.output[0])
+
     def test_only_earliest_live_claim_can_submit_a_result(self):
         from datetime import datetime, timedelta, timezone
 
