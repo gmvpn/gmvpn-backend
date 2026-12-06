@@ -21,6 +21,34 @@ from app.probe_queue import (
 )
 
 
+class ProbeIssuePaginationTests(unittest.TestCase):
+    def test_issue_listing_reads_more_than_ten_pages_in_stable_created_order(self):
+        calls = []
+        queue = ProbeGitHubQueue(
+            database=SimpleNamespace(),
+            repository="gmvpn/gmvpn-backend",
+            token="test-token",
+        )
+
+        def fake_request(method, path, **kwargs):
+            self.assertEqual((method, path), ("GET", "/issues"))
+            params = kwargs["params"]
+            calls.append(params.copy())
+            page = params["page"]
+            if page <= 11:
+                return [{"number": (page - 1) * 100 + i} for i in range(100)]
+            return []
+
+        with patch.object(queue, "_request", side_effect=fake_request):
+            issues = queue._list_issues([JOB_LABEL], state="open")
+
+        self.assertEqual(len(issues), 1100)
+        self.assertEqual(len(calls), 12)
+        self.assertEqual([item["page"] for item in calls], list(range(1, 13)))
+        self.assertTrue(all(item["sort"] == "created" for item in calls))
+        self.assertTrue(all(item["direction"] == "asc" for item in calls))
+
+
 class ProbeQueueDatabaseTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -484,6 +512,12 @@ class ProbeGitHubQueueTests(unittest.TestCase):
             kwargs["json"]["state"] == "closed"
             for method, path, kwargs in calls
         ))
+        completed_scan = next(
+            kwargs["params"] for method, path, kwargs in calls
+            if method == "GET" and path == "/issues"
+            and kwargs["params"].get("labels") == COMPLETED_LABEL
+        )
+        self.assertEqual(completed_scan["state"], "open")
 
 
     def test_enqueue_groups_21_configs_into_two_issues_and_only_one_issue_number_is_persisted_per_batch(self):
