@@ -303,6 +303,41 @@ class Database:
     def hash_link(link: str) -> str:
         return hashlib.md5(link.encode("utf-8", "ignore")).hexdigest()
 
+    def get_existing_config_identities(self, link_hashes, dedup_hashes=()):
+        """Return exact-link and semantic hashes already present in raw_configs."""
+        exact = set()
+        semantic = set()
+        link_values = list(dict.fromkeys(value for value in link_hashes if value))
+        dedup_values = list(dict.fromkeys(value for value in dedup_hashes if value))
+
+        with self.connect() as conn:
+            # Stay below SQLite's traditional 999-parameter limit.
+            for offset in range(0, len(link_values), 800):
+                chunk = link_values[offset:offset + 800]
+                marks = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT link_hash,dedup_hash FROM raw_configs WHERE link_hash IN ({marks})",
+                    tuple(chunk),
+                ).fetchall()
+                for row in rows:
+                    exact.add(row["link_hash"])
+                    if row["dedup_hash"]:
+                        semantic.add(row["dedup_hash"])
+
+            for offset in range(0, len(dedup_values), 800):
+                chunk = dedup_values[offset:offset + 800]
+                marks = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT link_hash,dedup_hash FROM raw_configs WHERE dedup_hash IN ({marks})",
+                    tuple(chunk),
+                ).fetchall()
+                for row in rows:
+                    exact.add(row["link_hash"])
+                    if row["dedup_hash"]:
+                        semantic.add(row["dedup_hash"])
+
+        return exact, semantic
+
     def _upsert_config_cursor(self, cur, link, protocol, channel, message_id, message_date):
         link_hash = self.hash_link(link)
         dedup_hash = calculate_dedup_hash(link)
