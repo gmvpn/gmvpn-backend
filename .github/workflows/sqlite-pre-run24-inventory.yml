@@ -1,0 +1,29 @@
+name: One-time pre-Run-24 SQLite inventory
+on:
+  push:
+    paths:
+      - ".github/workflows/sqlite-pre-run24-inventory.yml"
+permissions:
+  contents: read
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout database snapshot before Run 24
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: 6d12fb3f735d3f00d524eefea6f2a8c764f87788
+          path: state
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          fetch-depth: 1
+      - name: Count raw_configs
+        run: |
+          python3 - <<'PY'
+          import sqlite3
+          db=sqlite3.connect("state/backend.sqlite3")
+          try:
+              print("PRE_RUN24_RAW_CONFIGS=" + str(db.execute("SELECT COUNT(*) FROM raw_configs").fetchone()[0]))
+          finally:
+              db.close()
+          PY
