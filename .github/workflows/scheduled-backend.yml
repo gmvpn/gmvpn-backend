@@ -74,7 +74,7 @@ jobs:
         env:
           SQLITE_PATH: ../state/backend.sqlite3
           BACKEND_DATA_DIR: ../state
-          FORCE_RUN: ${{ ((github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && inputs.force) || false }}
+          FORCE_RUN: ${{ inputs.force || false }}
         run: python3 check_schedule.py
 
       - name: Publish scheduler state for Probe
@@ -151,7 +151,7 @@ jobs:
           PROXY_TEST_HARD_TIMEOUT: "120"
           LOG_LEVEL: INFO
         run: |
-          if [ "${{ ((github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && inputs.force) || false }}" = "true" ]; then
+          if [ "${{ inputs.force || false }}" = "true" ]; then
             if [ -n "$REQUEST_CREATED_AT" ]; then
               python run_scheduled.py --force --request-created-at "$REQUEST_CREATED_AT"
             else
