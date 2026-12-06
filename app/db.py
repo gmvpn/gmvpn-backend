@@ -834,60 +834,30 @@ class Database:
 
 
     def get_ranked_subscription_configs(self, limit: int = 500) -> List[str]:
-        """Return fresh Xray PASS configs with Probe Health PASS and full or timed partial Speed."""
+        """Return configs whose latest Probe proxy-download result is PASS or has positive speed, within 24 hours."""
         with self.connect() as conn:
-            rows=conn.execute("""
-                WITH latest_check AS (
-                    SELECT link_hash,status,checked_at,
+            rows = conn.execute("""
+                WITH latest_probe AS (
+                    SELECT link_hash,speed_status,speed_kbps,submitted_at,
                            ROW_NUMBER() OVER (
-                               PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
-                           ) AS rn
-                    FROM config_checks
-                ),
-                latest_probe AS (
-                    SELECT link_hash,job_id,probe_id,overall_status,health_status,
-                           speed_status,speed_kbps,failure_reason,submitted_at,network_json,
-                           ROW_NUMBER() OVER (
-                               PARTITION BY link_hash ORDER BY submitted_at DESC,received_at DESC,id DESC
+                               PARTITION BY link_hash
+                               ORDER BY submitted_at DESC,received_at DESC,id DESC
                            ) AS rn
                     FROM probe_results
                 )
                 SELECT r.link
                 FROM raw_configs r
-                JOIN latest_check c
-                  ON c.link_hash=r.link_hash AND c.rn=1 AND c.status='pass'
-                JOIN latest_probe p
-                  ON p.link_hash=r.link_hash AND p.rn=1
-                JOIN probe_jobs j
-                  ON j.job_id=p.job_id AND j.link_hash=r.link_hash
-                 AND j.status='completed' AND j.probe_id=p.probe_id
-                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
-                  AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
-                  AND p.overall_status='PASS' AND p.health_status='PASS'
-                  AND (p.speed_status='PASS' OR (
-                       p.speed_status IN ('FAIL','INCONCLUSIVE') AND p.speed_kbps>0
-                       AND p.failure_reason LIKE '%5-second download window elapsed%'
-                  ))
+                JOIN latest_probe p ON p.link_hash=r.link_hash AND p.rn=1
+                WHERE p.submitted_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND (
-                       p.submitted_at>=c.checked_at
-                       OR EXISTS (
-                           SELECT 1
-                           FROM probe_jobs pending
-                           WHERE pending.link_hash=r.link_hash
-                             AND pending.status IN ('queued','claimed')
-                             AND pending.created_at>=c.checked_at
-                       )
+                      UPPER(COALESCE(p.speed_status,''))='PASS'
+                      OR COALESCE(p.speed_kbps,0)>0
                   )
-                  AND p.submitted_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
-                  AND json_extract(p.network_json,'$.transport')='CELLULAR'
-                  AND json_extract(p.network_json,'$.plmn')='43235'
-                  AND json_extract(p.network_json,'$.process_bound')=1
-                ORDER BY p.speed_kbps DESC,
-                         COALESCE(r.download_speed_kbps,0) DESC,
-                         COALESCE(r.probe_latency_ms,999999) ASC,
-                         r.pass_streak DESC,r.last_seen DESC,r.id ASC
+                ORDER BY COALESCE(p.speed_kbps,0) DESC,
+                         CASE WHEN UPPER(COALESCE(p.speed_status,''))='PASS' THEN 1 ELSE 0 END DESC,
+                         r.id ASC
                 LIMIT ?
-            """,(max(0,int(limit)),)).fetchall()
+            """, (max(0, int(limit)),)).fetchall()
             return [row["link"] for row in rows]
 
     def get_scheduler_state(self) -> dict:
