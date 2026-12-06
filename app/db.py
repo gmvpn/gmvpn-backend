@@ -387,10 +387,10 @@ class Database:
             return bool(row["pending"])
 
     def fetch_pending_configs(self, limit=100, status=None, max_age_seconds=None, cycle_started_at=None) -> List[dict]:
-        # A config must not be retested more than once per hour. During an
-        # unfinished refresh cycle, only configs not yet tested in that cycle
-        # are eligible; this prevents old PASS rows from starving newly
-        # ingested configs and keeps ingestion paused until the cycle drains.
+        # A config becomes eligible only after at least 60 minutes since its
+        # latest check. Among eligible configs, PASS results are refreshed
+        # first, followed by new/unknown configs and then failures. During an
+        # unfinished refresh cycle, each config is tested at most once per cycle.
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         params = [cutoff]
         cycle_filter = ""
@@ -414,10 +414,11 @@ class Database:
                 WHERE r.is_active=1 AND (l.checked_at IS NULL OR l.checked_at<=?)
                 """ + cycle_filter + """
                 ORDER BY CASE
-                    WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 1
-                    WHEN COALESCE(r.fail_streak,0)>=2 AND r.last_status IN('fail','inconclusive','error') THEN 2
-                    WHEN r.last_status IN('fail','inconclusive','error') THEN 3
-                    ELSE 4 END,
+                    WHEN r.last_status='pass' THEN 1
+                    WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 2
+                    WHEN COALESCE(r.fail_streak,0)>=2 AND r.last_status IN('fail','inconclusive','error') THEN 3
+                    WHEN r.last_status IN('fail','inconclusive','error') THEN 4
+                    ELSE 5 END,
                     COALESCE(l.checked_at,'') ASC,r.first_seen ASC,r.id ASC
                 LIMIT ?
             """, tuple(params)).fetchall()
