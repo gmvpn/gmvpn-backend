@@ -206,6 +206,9 @@ class Database:
                         received_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
                     )
                 """)
+                # Additive migration for databases created before partial-speed
+                # publication started relying on the diagnostic failure reason.
+                self._add_column(cur, "probe_results", "failure_reason", "TEXT")
                 cur.execute("""
                     CREATE INDEX IF NOT EXISTS idx_probe_results_link_time
                     ON probe_results(link_hash, received_at DESC)
@@ -387,10 +390,10 @@ class Database:
             return bool(row["pending"])
 
     def fetch_pending_configs(self, limit=100, status=None, max_age_seconds=None, cycle_started_at=None) -> List[dict]:
-        # A config must not be retested more than once per hour. During an
-        # unfinished refresh cycle, only configs not yet tested in that cycle
-        # are eligible; this prevents old PASS rows from starving newly
-        # ingested configs and keeps ingestion paused until the cycle drains.
+        # A config becomes eligible only after at least 60 minutes since its
+        # latest check. Among eligible configs, PASS results are refreshed
+        # first, followed by new/unknown configs and then failures. During an
+        # unfinished refresh cycle, each config is tested at most once per cycle.
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         params = [cutoff]
         cycle_filter = ""
@@ -414,10 +417,11 @@ class Database:
                 WHERE r.is_active=1 AND (l.checked_at IS NULL OR l.checked_at<=?)
                 """ + cycle_filter + """
                 ORDER BY CASE
-                    WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 1
-                    WHEN COALESCE(r.fail_streak,0)>=2 AND r.last_status IN('fail','inconclusive','error') THEN 2
-                    WHEN r.last_status IN('fail','inconclusive','error') THEN 3
-                    ELSE 4 END,
+                    WHEN l.status='pass' THEN 1
+                    WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 2
+                    WHEN COALESCE(r.fail_streak,0)>=2 AND r.last_status IN('fail','inconclusive','error') THEN 3
+                    WHEN r.last_status IN('fail','inconclusive','error') THEN 4
+                    ELSE 5 END,
                     COALESCE(l.checked_at,'') ASC,r.first_seen ASC,r.id ASC
                 LIMIT ?
             """, tuple(params)).fetchall()
@@ -794,7 +798,7 @@ class Database:
 
 
     def get_ranked_subscription_configs(self, limit: int = 500) -> List[str]:
-        """Return fresh Xray PASS configs whose latest mobile Probe Health and Speed both PASS."""
+        """Return fresh Xray PASS configs with Probe Health PASS and full or timed partial Speed."""
         with self.connect() as conn:
             rows=conn.execute("""
                 WITH latest_check AS (
@@ -806,7 +810,7 @@ class Database:
                 ),
                 latest_probe AS (
                     SELECT link_hash,job_id,probe_id,overall_status,health_status,
-                           speed_status,speed_kbps,submitted_at,network_json,
+                           speed_status,speed_kbps,failure_reason,submitted_at,network_json,
                            ROW_NUMBER() OVER (
                                PARTITION BY link_hash ORDER BY submitted_at DESC,received_at DESC,id DESC
                            ) AS rn
@@ -824,7 +828,10 @@ class Database:
                 WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
                   AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.overall_status='PASS' AND p.health_status='PASS'
-                  AND p.speed_status='PASS'
+                  AND (p.speed_status='PASS' OR (
+                       p.speed_status IN ('FAIL','INCONCLUSIVE') AND p.speed_kbps>0
+                       AND p.failure_reason LIKE '%5-second download window elapsed%'
+                  ))
                   AND p.submitted_at>=c.checked_at
                   AND p.submitted_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND json_extract(p.network_json,'$.transport')='CELLULAR'

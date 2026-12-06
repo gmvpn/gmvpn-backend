@@ -48,18 +48,28 @@ def checkpoint_database(database: Database):
     git("push", "origin", "HEAD:backend-data")
 
 
-async def run_operation(settings: Settings, database: Database):
-    probe_queue = ProbeGitHubQueue(database)
-    probe_sync_ok = True
+def publish_after_probe_sync(probe_queue, publisher, limit):
+    """Import the latest mobile results immediately before reading publish candidates."""
     if probe_queue.enabled:
         try:
             synced = probe_queue.sync_claims_and_results()
-            print(f"📱 Probe results synchronized: {synced}", flush=True)
+            print(f"📱 Probe results synchronized immediately before publish: {synced}", flush=True)
         except Exception as exc:
-            # Do not publish from a potentially stale local Probe snapshot when
-            # GitHub contains results that could not be reconciled this run.
-            probe_sync_ok = False
-            print(f"⚠️ Probe queue result sync failed; subscription publication is blocked: {type(exc).__name__}: {exc}", flush=True)
+            # A transient GitHub/API failure must never be interpreted as an
+            # empty Probe result set: leave the currently published feed intact.
+            print(
+                f"⚠️ Probe result sync failed; subscription publication skipped: "
+                f"{type(exc).__name__}: {exc}",
+                flush=True,
+            )
+            return False, None
+
+    commit_sha = publisher.publish(limit=limit)
+    return True, commit_sha
+
+
+async def run_operation(settings: Settings, database: Database):
+    probe_queue = ProbeGitHubQueue(database)
 
     cycle_started_at = database.get_config_refresh_cycle_started_at()
     cycle_pending = (
@@ -140,27 +150,37 @@ async def run_operation(settings: Settings, database: Database):
                         flush=True,
                     )
 
-            if tester.internet_monitor.confirm_online() and probe_sync_ok:
-                published_sha = publisher.publish(
-                    limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500"))
+            if tester.internet_monitor.confirm_online():
+                sync_ok, batch_publish_sha = publish_after_probe_sync(
+                    probe_queue,
+                    publisher,
+                    limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500")),
                 )
-                publish_attempted = True
-                if published_sha:
-                    print(
-                        f"📦 subscription updated after batch={batch_number}, "
-                        f"commit={published_sha}",
-                        flush=True,
-                    )
+                if sync_ok:
+                    published_sha = batch_publish_sha
+                    publish_attempted = True
+                    if published_sha:
+                        print(
+                            f"📦 subscription updated after batch={batch_number}, "
+                            f"commit={published_sha}",
+                            flush=True,
+                        )
+                    else:
+                        print(
+                            f"ℹ️ subscription unchanged after batch={batch_number}; "
+                            "no Xray-verified configs available",
+                            flush=True,
+                        )
                 else:
                     print(
-                        f"ℹ️ subscription unchanged after batch={batch_number}; "
-                        "no Xray-verified configs available",
+                        f"⏸️ subscription publish skipped after batch={batch_number}; "
+                        "Probe sync failed (will retry before the next publish)",
                         flush=True,
                     )
             else:
-                reason = "Probe result synchronization failed" if not probe_sync_ok else "direct internet was lost"
                 print(
-                    f"⏸️ subscription publish skipped after batch={batch_number}; {reason}",
+                    f"⏸️ subscription publish skipped after batch={batch_number}; "
+                    "direct internet was lost",
                     flush=True,
                 )
 
@@ -178,13 +198,16 @@ async def run_operation(settings: Settings, database: Database):
 
     # Preserve the previous behavior for runs that had no test batch (for example,
     # when direct internet is unavailable or there was nothing pending to test).
-    if not publish_attempted and tester.internet_monitor.confirm_online() and probe_sync_ok:
-        published_sha = publisher.publish(
-            limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500"))
+    if not publish_attempted and tester.internet_monitor.confirm_online():
+        sync_ok, published_sha = publish_after_probe_sync(
+            probe_queue,
+            publisher,
+            limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500")),
         )
+        if not sync_ok:
+            print("⏸️ Final subscription publish skipped; Probe sync failed")
     elif not publish_attempted:
-        reason = "Probe result synchronization failed" if not probe_sync_ok else "direct internet is unavailable"
-        print(f"⏸️ Subscription publish skipped because {reason}")
+        print("⏸️ Subscription publish skipped because direct internet is unavailable")
 
     return total_tested, published_sha
 
