@@ -1,4 +1,4 @@
-"""Publish the authoritative SQLite scheduler state as a private GitHub Issue.
+"""Publish the authoritative SQLite scheduler state as a GitHub Issue.
 
 The Android Probe uses its existing Issues-only token to read this status and
 create a one-shot wake-up Issue. No Actions/Contents token is embedded in APK.
@@ -12,6 +12,7 @@ import urllib.request
 
 API = "https://api.github.com"
 STATUS_LABEL = "gmvpn:scheduler-status"
+FORCE_RUN_LABEL = "gmvpn:force-run-request"
 STATUS_MARKER = "<!-- GMVPN_SCHEDULER_STATUS "
 
 
@@ -64,11 +65,21 @@ def publish_scheduler_status():
     body = STATUS_MARKER + json.dumps(payload, separators=(",", ":")) + " -->"
     base = f"{API}/repos/{repository}"
     labels = _api("GET", f"{base}/labels?per_page=100", token)
-    if STATUS_LABEL not in {item.get("name") for item in labels or []}:
-        _api("POST", f"{base}/labels", token, {
-            "name": STATUS_LABEL, "color": "1d76db",
-            "description": "Authoritative GMVPN backend scheduler status for Probe",
-        })
+    existing_labels = {item.get("name") for item in labels or []}
+    for name, color, description in (
+        (
+            STATUS_LABEL, "1d76db",
+            "Authoritative GMVPN backend scheduler status for Probe",
+        ),
+        (
+            FORCE_RUN_LABEL, "fbca04",
+            "One-shot backend wake-up request created by the authorized Probe device",
+        ),
+    ):
+        if name not in existing_labels:
+            _api("POST", f"{base}/labels", token, {
+                "name": name, "color": color, "description": description,
+            })
 
     query = urllib.parse.urlencode({
         "state": "open", "labels": STATUS_LABEL, "per_page": 10,
