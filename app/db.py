@@ -206,6 +206,9 @@ class Database:
                         received_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
                     )
                 """)
+                # Additive migration for databases created before partial-speed
+                # publication started relying on the diagnostic failure reason.
+                self._add_column(cur, "probe_results", "failure_reason", "TEXT")
                 cur.execute("""
                     CREATE INDEX IF NOT EXISTS idx_probe_results_link_time
                     ON probe_results(link_hash, received_at DESC)
