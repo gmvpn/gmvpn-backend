@@ -69,6 +69,24 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         candidates = self.database.get_probe_candidates(limit=10)
         self.assertEqual([item["link_hash"] for item in candidates], [second])
 
+    def test_orphaned_pre_publish_jobs_expire_and_release_candidate(self):
+        link_hash = self.add_pass_config("vless://orphan@example.com:443")
+        created = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat().replace("+00:00", "Z")
+        self.database.save_probe_job(
+            "orphan-job", link_hash, None, created, "pending_publish"
+        )
+        self.assertEqual(self.database.get_probe_candidates(), [])
+        self.assertEqual(self.database.expire_unpublished_probe_jobs(15), 1)
+        with self.database.connect() as conn:
+            status = conn.execute(
+                "SELECT status FROM probe_jobs WHERE job_id='orphan-job'"
+            ).fetchone()["status"]
+        self.assertEqual(status, "error")
+        self.assertEqual(
+            [item["link_hash"] for item in self.database.get_probe_candidates()],
+            [link_hash],
+        )
+
     def test_inconclusive_results_do_not_advance_fail_streak(self):
         link_hash = self.add_pass_config()
         self.database.mark_config_result(link_hash, "fail", details="proxy failed")
@@ -591,7 +609,7 @@ class ProbeGitHubQueueTests(unittest.TestCase):
                         (link_hash,),
                     ).fetchone()
                 self.assertIsNotNone(row)
-                self.assertEqual(row["status"], "queued")
+                self.assertEqual(row["status"], "pending_publish")
                 self.assertIsNotNone(row["created_at"])
                 return {"number": 902}
             return None
