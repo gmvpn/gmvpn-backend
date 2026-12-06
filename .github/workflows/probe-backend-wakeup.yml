@@ -10,15 +10,15 @@ permissions:
 
 jobs:
   run-backend:
-    if: github.event.issue.user.login == 'gmvpn' && contains(github.event.issue.body, '<!-- GMVPN_FORCE_RUN_REQUEST ')
+    if: github.event.issue.user.login == 'gmvpn' && (contains(github.event.issue.body, '<!-- GMVPN_FORCE_RUN_REQUEST ') || contains(github.event.issue.body, '<!-- GMVPN_SCHEDULER_STATUS_REFRESH '))
     uses: ./.github/workflows/scheduled-backend.yml
     with:
-      force: true
-      request_created_at: ${{ github.event.issue.created_at }}
+      force: ${{ contains(github.event.issue.body, '<!-- GMVPN_FORCE_RUN_REQUEST ') }}
+      request_created_at: ${{ contains(github.event.issue.body, '<!-- GMVPN_FORCE_RUN_REQUEST ') && github.event.issue.created_at || '' }}
 
   close-request:
     needs: run-backend
-    if: always() && needs.run-backend.result == 'success' && github.event.issue.user.login == 'gmvpn' && contains(github.event.issue.body, '<!-- GMVPN_FORCE_RUN_REQUEST ')
+    if: always() && needs.run-backend.result == 'success' && github.event.issue.user.login == 'gmvpn' && (contains(github.event.issue.body, '<!-- GMVPN_FORCE_RUN_REQUEST ') || contains(github.event.issue.body, '<!-- GMVPN_SCHEDULER_STATUS_REFRESH '))
     runs-on: ubuntu-latest
     steps:
       - name: Close fulfilled Probe request
