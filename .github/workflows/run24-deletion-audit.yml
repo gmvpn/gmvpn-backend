@@ -1,0 +1,46 @@
+name: Temporary Run24 deletion audit
+on:
+  push:
+    paths:
+      - ".github/workflows/run24-deletion-audit.yml"
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout before Run 24
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: 6d12fb3f735d3f00d524eefea6f2a8c764f87788
+          path: before
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+      - name: Checkout after Run 24
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: e9ffd13fb563493b609cdb265fc9d7e65602f243
+          path: after
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+      - name: Compare missing configs and retained check history
+        run: |
+          python - <<'PY'
+          import sqlite3
+          a=sqlite3.connect("before/backend.sqlite3")
+          b=sqlite3.connect("after/backend.sqlite3")
+          a.row_factory=b.row_factory=sqlite3.Row
+          old={r["link_hash"]:r for r in a.execute("SELECT * FROM raw_configs")}
+          new={r["link_hash"]:r for r in b.execute("SELECT * FROM raw_configs")}
+          missing=sorted(set(old)-set(new))
+          added=sorted(set(new)-set(old))
+          print(f"OLD={len(old)} NEW={len(new)} MISSING={len(missing)} ADDED={len(added)}")
+          for h in missing:
+              r=old[h]
+              print(f"\nMISSING id={r['id']} hash={h} last_status={r['last_status']} fail_streak={r['fail_streak']} first_seen={r['first_seen']} last_seen={r['last_seen']}")
+              for label,db in [("BEFORE",a),("AFTER",b)]:
+                  try:
+                      rows=db.execute("SELECT status,checked_at,details FROM config_checks WHERE link_hash=? ORDER BY checked_at DESC,id DESC LIMIT 5",(h,)).fetchall()
+                      print(label+"_CHECKS="+repr([(x["status"],x["checked_at"],(x["details"] or "")[:100]) for x in rows]))
+                  except Exception as e: print(label+"_CHECKS_ERROR="+str(e))
+          PY
