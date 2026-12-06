@@ -795,7 +795,7 @@ class Database:
 
 
     def get_ranked_subscription_configs(self, limit: int = 500) -> List[str]:
-        """Return fresh Xray PASS configs whose latest mobile Probe Health and Speed both PASS."""
+        """Return fresh Xray PASS configs with Probe Health PASS and full or timed partial Speed."""
         with self.connect() as conn:
             rows=conn.execute("""
                 WITH latest_check AS (
@@ -825,7 +825,10 @@ class Database:
                 WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
                   AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.overall_status='PASS' AND p.health_status='PASS'
-                  AND p.speed_status='PASS'
+                  AND (p.speed_status='PASS' OR (
+                       p.speed_status='FAIL' AND p.speed_kbps>0
+                       AND p.failure_reason LIKE '%5-second download window elapsed%'
+                  ))
                   AND p.submitted_at>=c.checked_at
                   AND p.submitted_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND json_extract(p.network_json,'$.transport')='CELLULAR'
