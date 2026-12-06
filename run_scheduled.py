@@ -45,7 +45,7 @@ def checkpoint_database(database: Database):
     git("config", "user.name", "github-actions[bot]")
     git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
     git("commit", "-m", "Checkpoint backend SQLite state")
-    git("push", "origin", "HEAD:backend-data")
+    git("push", "origin", "HEAD:main")
 
 
 def enqueue_probe_jobs_until_empty(probe_queue, limit):

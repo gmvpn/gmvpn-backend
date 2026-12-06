@@ -56,7 +56,7 @@ def main():
             subprocess.run(["git", "-C", str(state_dir), "config", "user.name", "github-actions[bot]"], check=True)
             subprocess.run(["git", "-C", str(state_dir), "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=True)
             subprocess.run(["git", "-C", str(state_dir), "commit", "-m", "Recover interrupted backend run"], check=True)
-            subprocess.run(["git", "-C", str(state_dir), "push", "origin", "HEAD:backend-data"], check=True)
+            subprocess.run(["git", "-C", str(state_dir), "push", "origin", "HEAD:main"], check=True)
 
     print(f"Backend operation due: {due}")
     output = os.getenv("GITHUB_OUTPUT")

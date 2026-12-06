@@ -32,13 +32,30 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
-      - name: Checkout persistent SQLite branch
+      - name: Checkout persistent SQLite database repository
         uses: actions/checkout@v4
         with:
-          ref: backend-data
+          repository: gmvpn/gmvpn-backend-data
+          ref: main
           path: state
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.DATA_REPO_TOKEN }}
           fetch-depth: 0
+
+      - name: Validate persistent SQLite database
+        run: |
+          set -euo pipefail
+          test -s state/backend.sqlite3
+          python3 - <<'PY'
+          import sqlite3
+          db = sqlite3.connect("state/backend.sqlite3")
+          try:
+              result = db.execute("PRAGMA quick_check").fetchone()
+              if not result or result[0] != "ok":
+                  raise SystemExit(f"SQLite integrity check failed: {result}")
+              print("Persistent SQLite database integrity: ok")
+          finally:
+              db.close()
+          PY
 
       - name: Check one-hour cooldown
         id: due
