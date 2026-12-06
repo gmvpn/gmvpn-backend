@@ -829,7 +829,7 @@ class Database:
                   AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.overall_status='PASS' AND p.health_status='PASS'
                   AND (p.speed_status='PASS' OR (
-                       p.speed_status='FAIL' AND p.speed_kbps>0
+                       p.speed_status IN ('FAIL','INCONCLUSIVE') AND p.speed_kbps>0
                        AND p.failure_reason LIKE '%5-second download window elapsed%'
                   ))
                   AND p.submitted_at>=c.checked_at
