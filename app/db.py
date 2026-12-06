@@ -868,7 +868,16 @@ class Database:
                        p.speed_status IN ('FAIL','INCONCLUSIVE') AND p.speed_kbps>0
                        AND p.failure_reason LIKE '%5-second download window elapsed%'
                   ))
-                  AND p.submitted_at>=c.checked_at
+                  AND (
+                       p.submitted_at>=c.checked_at
+                       OR EXISTS (
+                           SELECT 1
+                           FROM probe_jobs pending
+                           WHERE pending.link_hash=r.link_hash
+                             AND pending.status IN ('queued','claimed')
+                             AND pending.created_at>=c.checked_at
+                       )
+                  )
                   AND p.submitted_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND json_extract(p.network_json,'$.transport')='CELLULAR'
                   AND json_extract(p.network_json,'$.plmn')='43235'
