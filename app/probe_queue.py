@@ -42,7 +42,25 @@ class ProbeGitHubQueue:
             method, f"{API}/repos/{self.repository}{path}",
             headers=headers, timeout=(10, 30), **kwargs
         )
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except requests.HTTPError as exc:
+            # GitHub's JSON error message distinguishes missing permissions,
+            # SSO authorization, branch/repository policy, rate limits, etc.
+            # Never log request headers (they contain the access token).
+            request_id = response.headers.get("X-GitHub-Request-Id", "unknown")
+            try:
+                error_body = response.text
+            except Exception:
+                error_body = ""
+            error_body = (error_body or "<empty response body>").strip()[:2000]
+            detail = (
+                f"GitHub API {method} {response.url} failed: "
+                f"HTTP {response.status_code}; request_id={request_id}; "
+                f"response={error_body}"
+            )
+            LOG.error("%s", detail)
+            raise requests.HTTPError(detail, response=response) from exc
         if response.status_code == 204 or not response.content:
             return None
         return response.json()
