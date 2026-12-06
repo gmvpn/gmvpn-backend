@@ -88,12 +88,15 @@ class ProbeGitHubQueue:
                     raise
 
     def _list_issues(self, labels, state="open"):
+        """Read every matching Issue; keep page order stable while the queue changes."""
         issues = []
-        for page in range(1, 11):
+        page = 1
+        while True:
             batch = self._request(
                 "GET", "/issues",
                 params={
                     "state": state, "labels": ",".join(labels),
+                    "sort": "created", "direction": "asc",
                     "per_page": 100, "page": page,
                 },
             )
@@ -102,6 +105,7 @@ class ProbeGitHubQueue:
             issues.extend(batch)
             if len(batch) < 100:
                 break
+            page += 1
         return issues
 
     @staticmethod
@@ -393,7 +397,9 @@ class ProbeGitHubQueue:
 
         # Probe removes the claimed label after submitting a report. Completed
         # issues remain open until this backend has validated and imported it.
-        for issue in self._list_issues([COMPLETED_LABEL],state="all"):
+        # Probe leaves result Issues open until this backend imports and closes them.
+        # Scanning state=all would revisit every already-synced closed Issue forever.
+        for issue in self._list_issues([COMPLETED_LABEL], state="open"):
             issue_number=int(issue.get("number") or 0)
             if issue_number <= 0 or issue_number in seen:
                 continue
