@@ -936,21 +936,32 @@ class Database:
             ).fetchone()
             return bool(row["due"])
 
-    def try_mark_run_started(self, force: bool = False) -> bool:
-        """Atomically acquire the single-run scheduler lease.
+    def try_mark_run_started(
+        self, force: bool = False, request_created_at: Optional[str] = None
+    ) -> bool:
+        """Atomically acquire the single-run lease.
 
-        BEGIN IMMEDIATE serializes competing schedulers before they inspect or
-        update scheduler_state. A forced run may bypass cooldown, never an
-        already-running operation.
+        A forced Probe request bypasses cooldown, but never an active lease.
+        If another cycle finished after the request was created, that cycle
+        already satisfied the request and this delayed workflow must not rerun it.
         """
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT run_status,next_run_at FROM scheduler_state WHERE id=1"
+                "SELECT run_status,next_run_at,last_test_finished_at "
+                "FROM scheduler_state WHERE id=1"
             ).fetchone()
             if row and row["run_status"] == "running":
                 conn.rollback()
                 return False
+            if row and request_created_at and row["last_test_finished_at"]:
+                fulfilled = conn.execute(
+                    "SELECT datetime(?) >= datetime(?) AS fulfilled",
+                    (row["last_test_finished_at"], request_created_at),
+                ).fetchone()
+                if fulfilled and fulfilled["fulfilled"]:
+                    conn.rollback()
+                    return False
             if row and row["next_run_at"] and not force:
                 due = conn.execute(
                     "SELECT datetime(?)<=datetime('now') AS due",
