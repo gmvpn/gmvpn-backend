@@ -414,7 +414,7 @@ class Database:
                 WHERE r.is_active=1 AND (l.checked_at IS NULL OR l.checked_at<=?)
                 """ + cycle_filter + """
                 ORDER BY CASE
-                    WHEN r.last_status='pass' THEN 1
+                    WHEN l.status='pass' THEN 1
                     WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 2
                     WHEN COALESCE(r.fail_streak,0)>=2 AND r.last_status IN('fail','inconclusive','error') THEN 3
                     WHEN r.last_status IN('fail','inconclusive','error') THEN 4
