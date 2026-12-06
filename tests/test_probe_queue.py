@@ -524,16 +524,28 @@ class ProbeGitHubQueueTests(unittest.TestCase):
         self.assertTrue(any(args[0][0] == "PATCH" and args[0][1] == "/issues/77" for args in calls))
 
     def test_multiple_config_jobs_can_share_one_issue_number_with_null_siblings(self):
-        first = self.add_pass_config("vless://batch-one@example.com:443")
-        second = self.add_pass_config("vless://batch-two@example.com:443")
-        self.database.save_probe_job("batch-job-one", first, 777)
-        self.database.save_probe_job("batch-job-two", second, None)
-        with self.database.connect() as conn:
-            rows = conn.execute(
-                "SELECT job_id,issue_number FROM probe_jobs WHERE job_id LIKE 'batch-job-%' ORDER BY job_id"
-            ).fetchall()
-        self.assertEqual([(row["job_id"], row["issue_number"]) for row in rows],
-                         [("batch-job-one", 777), ("batch-job-two", None)])
+        temp = tempfile.TemporaryDirectory()
+        try:
+            database = Database(SimpleNamespace(
+                sqlite_path=str(Path(temp.name) / "batch.sqlite3"), max_fail_streak=3
+            ))
+            database.init_schema()
+            first = database.insert_or_update_config(
+                "vless://batch-one@example.com:443", "vless", "fixture", 1, None
+            )
+            second = database.insert_or_update_config(
+                "vless://batch-two@example.com:443", "vless", "fixture", 2, None
+            )
+            database.save_probe_job("batch-job-one", first, 777)
+            database.save_probe_job("batch-job-two", second, None)
+            with database.connect() as conn:
+                rows = conn.execute(
+                    "SELECT job_id,issue_number FROM probe_jobs WHERE job_id LIKE 'batch-job-%' ORDER BY job_id"
+                ).fetchall()
+            self.assertEqual([(row["job_id"], row["issue_number"]) for row in rows],
+                             [("batch-job-one", 777), ("batch-job-two", None)])
+        finally:
+            temp.cleanup()
 
 
 if __name__ == "__main__":
