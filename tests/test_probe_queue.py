@@ -13,6 +13,7 @@ from app.probe_queue import (
     CLAIMED_LABEL,
     CLAIM_MARKER,
     COMPLETED_LABEL,
+    REJECTED_LABEL,
     JOB_LABEL,
     QUEUE_LABEL,
     RESULT_MARKER,
@@ -399,6 +400,20 @@ class ProbeGitHubQueueTests(unittest.TestCase):
         self.assertEqual(len(payload["items"]), 1)
         self.assertEqual(payload["items"][0]["link_hash"], "abc123")
         self.assertEqual(payload["execution_order"], "sequential")
+
+    def test_rejected_issue_uses_exclusive_label_and_is_not_marked_completed(self):
+        calls = []
+        database = SimpleNamespace(update_probe_job=lambda *args: None)
+        queue = ProbeGitHubQueue(database, repository="gmvpn/gmvpn-backend", token="test")
+        issue = {"number": 123}
+        payload = {"job_id": "job-stale", "items": [{"job_id": "job-stale"}]}
+        with patch.object(queue, "_request", side_effect=lambda *args, **kwargs: calls.append((args, kwargs))):
+            queue._close_rejected_issue(issue, payload, "config no longer exists")
+        patch_call = next(item for item in calls if item[0][0] == "PATCH")
+        labels = patch_call[1]["json"]["labels"]
+        self.assertIn(REJECTED_LABEL, labels)
+        self.assertNotIn(COMPLETED_LABEL, labels)
+        self.assertEqual(patch_call[1]["json"]["state"], "closed")
 
     def test_completed_issue_comment_is_saved_only_for_matching_claim_and_closed(self):
         from datetime import datetime, timedelta, timezone
