@@ -624,7 +624,8 @@ class Database:
                   AND (p.link_hash IS NULL OR p.submitted_at < c.checked_at)
                   AND NOT EXISTS (
                     SELECT 1 FROM probe_jobs j
-                    WHERE j.link_hash=r.link_hash AND j.status IN ('queued','claimed')
+                    WHERE j.link_hash=r.link_hash
+                      AND j.status IN ('pending_publish','queued','claimed')
                   )
                 ORDER BY COALESCE(r.download_speed_kbps,0) DESC,
                          r.last_seen DESC,r.id ASC
@@ -634,7 +635,7 @@ class Database:
 
     def save_probe_job(
         self, job_id: str, link_hash: str, issue_number: Optional[int],
-        created_at=None,
+        created_at=None, status="queued",
     ):
         """Persist a Probe job before publishing its Issue to avoid a claim/result race.
 
@@ -642,8 +643,12 @@ class Database:
         the lower bound. MIN preserves an earlier pre-enqueue timestamp while
         repairing rows that were historically persisted after the Probe result.
         """
-        if not job_id or not link_hash or (issue_number is not None and int(issue_number) <= 0):
-            raise ValueError("Probe job identity is invalid")
+        if (
+            not job_id or not link_hash
+            or (issue_number is not None and int(issue_number) <= 0)
+            or status not in {"pending_publish", "queued"}
+        ):
+            raise ValueError("Probe job identity/status is invalid")
         timestamp = _db_timestamp(created_at) if created_at is not None else None
         with self.connect() as conn:
             config = conn.execute(
@@ -661,7 +666,7 @@ class Database:
                 raise ValueError("Probe job identity conflicts with the persisted job")
             conn.execute("""
                 INSERT INTO probe_jobs(job_id,link_hash,issue_number,status,created_at)
-                VALUES(?,?,?,'queued',COALESCE(?,strftime('%Y-%m-%dT%H:%M:%fZ','now')))
+                VALUES(?,?,?,?,COALESCE(?,strftime('%Y-%m-%dT%H:%M:%fZ','now')))
                 ON CONFLICT(job_id) DO UPDATE SET
                     issue_number=COALESCE(probe_jobs.issue_number,excluded.issue_number),
                     created_at=CASE
@@ -671,11 +676,32 @@ class Database:
                     updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
             """, (
                 job_id, link_hash, int(issue_number) if issue_number is not None else None,
-                timestamp,
+                status, timestamp,
             ))
 
+    def activate_probe_job(self, job_id: str):
+        """Move a pre-published job to the visible queue without overwriting a claim."""
+        with self.connect() as conn:
+            conn.execute("""
+                UPDATE probe_jobs SET status='queued',
+                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                WHERE job_id=? AND status='pending_publish'
+            """, (job_id,))
+
+    def expire_unpublished_probe_jobs(self, max_age_minutes: int = 15) -> int:
+        """Release orphaned pre-publish rows left by a crashed enqueue operation."""
+        minutes = max(1, int(max_age_minutes))
+        with self.connect() as conn:
+            cur = conn.execute("""
+                UPDATE probe_jobs SET status='error',
+                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                WHERE status='pending_publish'
+                  AND created_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now',?)
+            """, (f"-{minutes} minutes",))
+            return int(cur.rowcount)
+
     def update_probe_job(self, job_id: str, status: str, probe_id=None, result_json=None):
-        if status not in {"queued", "claimed", "completed", "expired", "error"}:
+        if status not in {"pending_publish", "queued", "claimed", "completed", "expired", "error"}:
             raise ValueError(f"Unsupported Probe job status: {status}")
         with self.connect() as conn:
             conn.execute("""
