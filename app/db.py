@@ -955,13 +955,24 @@ class Database:
                 conn.rollback()
                 return False
             if row and request_created_at and row["last_test_finished_at"]:
-                fulfilled = conn.execute(
-                    "SELECT datetime(?) >= datetime(?) AS fulfilled",
-                    (row["last_test_finished_at"], request_created_at),
-                ).fetchone()
-                if fulfilled and fulfilled["fulfilled"]:
-                    conn.rollback()
-                    return False
+                try:
+                    completed_at = datetime.fromisoformat(
+                        row["last_test_finished_at"].replace("Z", "+00:00")
+                    )
+                    requested_at = datetime.fromisoformat(
+                        str(request_created_at).replace("Z", "+00:00")
+                    )
+                    if completed_at.tzinfo is None:
+                        completed_at = completed_at.replace(tzinfo=timezone.utc)
+                    if requested_at.tzinfo is None:
+                        requested_at = requested_at.replace(tzinfo=timezone.utc)
+                    if completed_at >= requested_at:
+                        conn.rollback()
+                        return False
+                except (TypeError, ValueError):
+                    # An invalid/unrecognized timestamp must not suppress a
+                    # legitimate forced request; the lease remains authoritative.
+                    pass
             if row and row["next_run_at"] and not force:
                 due = conn.execute(
                     "SELECT datetime(?)<=datetime('now') AS due",
