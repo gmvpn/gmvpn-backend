@@ -48,6 +48,21 @@ def checkpoint_database(database: Database):
     git("push", "origin", "HEAD:backend-data")
 
 
+def enqueue_probe_jobs_until_empty(probe_queue, limit):
+    """Queue all currently eligible Probe candidates without waiting for results.
+
+    enqueue() returns the number of GitHub Issue batches created, not the
+    number of configs. Keep requesting bounded candidate chunks until it
+    returns zero; a positive result is not a reason to wait for Probe.
+    """
+    total_issue_batches = 0
+    while True:
+        created = probe_queue.enqueue(limit=limit)
+        if created <= 0:
+            return total_issue_batches
+        total_issue_batches += created
+
+
 def publish_after_probe_sync(probe_queue, publisher, limit):
     """Import the latest mobile results immediately before reading publish candidates."""
     if probe_queue.enabled:
@@ -131,24 +146,27 @@ async def run_operation(settings: Settings, database: Database):
                     probe_limit = max(
                         1, min(int(os.getenv("PROBE_QUEUE_LIMIT", "50")), 50)
                     )
-                    queued_total = 0
-                    while True:
-                        queued = probe_queue.enqueue(limit=probe_limit)
-                        queued_total += queued
-                        if queued < probe_limit:
-                            break
+                    queued_total = enqueue_probe_jobs_until_empty(
+                        probe_queue, limit=probe_limit
+                    )
                     print(
-                        f"📱 Mobile Probe jobs queued after batch={batch_number}: "
-                        f"{queued_total}",
+                        f"📱 Probe issue batches queued after batch={batch_number}: "
+                        f"{queued_total}; queue dispatch complete",
                         flush=True,
                     )
                 except Exception as exc:
-                    # Keep this batch durable; a later batch/run can retry queueing.
+                    # Do not start the next backend batch until every currently
+                    # eligible candidate has been safely published to the Probe queue.
+                    # The completed backend batch is already checkpointed and can
+                    # be resumed on the next scheduled run.
                     print(
-                        f"⚠️ Probe enqueue failed after batch={batch_number}: "
-                        f"{type(exc).__name__}: {exc}",
+                        f"🛑 Probe enqueue failed after batch={batch_number}; "
+                        f"stopping before the next batch: {type(exc).__name__}: {exc}",
                         flush=True,
                     )
+                    raise RuntimeError(
+                        f"Probe queue dispatch incomplete after backend batch {batch_number}"
+                    ) from exc
 
             if tester.internet_monitor.confirm_online():
                 sync_ok, batch_publish_sha = publish_after_probe_sync(
@@ -189,12 +207,27 @@ async def run_operation(settings: Settings, database: Database):
     else:
         print("⏸️ Direct internet unavailable; test queue preserved for the next run")
 
-    if probe_queue.enabled:
+    if probe_queue.enabled and tester.internet_monitor.confirm_online():
+        final_probe_limit = max(
+            1, min(int(os.getenv("PROBE_QUEUE_LIMIT", "20")), 50)
+        )
         try:
-            queued = probe_queue.enqueue(limit=int(os.getenv("PROBE_QUEUE_LIMIT", "10")))
-            print(f"📱 Mobile Probe jobs queued: {queued}", flush=True)
+            queued = enqueue_probe_jobs_until_empty(
+                probe_queue, limit=final_probe_limit
+            )
+            print(
+                f"📱 Final Probe queue drain complete; issue batches queued={queued}",
+                flush=True,
+            )
         except Exception as exc:
-            print(f"⚠️ Probe job enqueue failed: {type(exc).__name__}: {exc}", flush=True)
+            # This final pass is best-effort (all completed batches already
+            # performed a mandatory queue dispatch before advancing).
+            print(
+                f"⚠️ Final Probe queue dispatch deferred: {type(exc).__name__}: {exc}",
+                flush=True,
+            )
+    elif probe_queue.enabled:
+        print("⏸️ Final Probe queue dispatch skipped; direct internet is unavailable", flush=True)
 
     # Preserve the previous behavior for runs that had no test batch (for example,
     # when direct internet is unavailable or there was nothing pending to test).

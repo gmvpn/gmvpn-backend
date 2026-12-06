@@ -1,6 +1,6 @@
 import unittest
 
-from run_scheduled import publish_after_probe_sync
+from run_scheduled import enqueue_probe_jobs_until_empty, publish_after_probe_sync
 
 
 class FakeProbeQueue:
@@ -23,6 +23,37 @@ class FakePublisher:
     def publish(self, limit):
         self.calls.append((limit, self.queue.sync_calls, self.queue.results_available))
         return "published-sha"
+
+
+class FakeEnqueueQueue:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = 0
+
+    def enqueue(self, limit):
+        self.calls += 1
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+class ScheduledProbeQueueDispatchTests(unittest.TestCase):
+    def test_drains_all_queue_chunks_without_waiting_for_probe_results(self):
+        queue = FakeEnqueueQueue([1, 2, 0])
+
+        total = enqueue_probe_jobs_until_empty(queue, limit=20)
+
+        self.assertEqual(total, 3)
+        self.assertEqual(queue.calls, 3)
+
+    def test_queue_api_failure_propagates_and_prevents_false_confirmation(self):
+        queue = FakeEnqueueQueue([1, RuntimeError("GitHub API unavailable")])
+
+        with self.assertRaisesRegex(RuntimeError, "GitHub API unavailable"):
+            enqueue_probe_jobs_until_empty(queue, limit=20)
+
+        self.assertEqual(queue.calls, 2)
 
 
 class ScheduledProbePublicationTests(unittest.TestCase):
