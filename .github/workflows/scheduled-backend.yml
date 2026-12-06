@@ -10,6 +10,13 @@ on:
         required: false
         default: false
         type: boolean
+  workflow_call:
+    inputs:
+      force:
+        description: "Ignore the one-hour cooldown and run now"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -63,7 +70,7 @@ jobs:
         env:
           SQLITE_PATH: ../state/backend.sqlite3
           BACKEND_DATA_DIR: ../state
-          FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+          FORCE_RUN: ${{ ((github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && inputs.force) || false }}
         run: python3 check_schedule.py
 
       - name: Set up Python
@@ -131,7 +138,7 @@ jobs:
           PROXY_TEST_HARD_TIMEOUT: "120"
           LOG_LEVEL: INFO
         run: |
-          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}" = "true" ]; then
+          if [ "${{ ((github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && inputs.force) || false }}" = "true" ]; then
             python run_scheduled.py --force
           else
             python run_scheduled.py
