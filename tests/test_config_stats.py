@@ -193,7 +193,7 @@ class ConfigStatsTests(unittest.TestCase):
             ["fixture://fast", "fixture://slow"],
         )
 
-    def test_backend_pass_older_than_24_hours_is_not_a_probe_candidate(self):
+    def test_backend_age_does_not_affect_fresh_probe_publication(self):
         link_hash = self.add_config("fixture://stale-xray")
         self.database.mark_config_result(link_hash, "pass", latency_ms=10)
         stale = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
@@ -204,7 +204,10 @@ class ConfigStatsTests(unittest.TestCase):
             )
         self.add_mobile_pass("job-stale-xray", link_hash, 704)
         self.assertEqual(self.database.get_probe_candidates(), [])
-        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+        self.assertEqual(
+            self.database.get_ranked_subscription_configs(),
+            ["fixture://stale-xray"],
+        )
 
     def test_subscription_ignores_legacy_non_xray_pass_results(self):
         link_hash = self.add_config("fixture://legacy-core")
