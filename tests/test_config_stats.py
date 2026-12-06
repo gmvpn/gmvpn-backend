@@ -174,15 +174,20 @@ class ConfigStatsTests(unittest.TestCase):
         self.assertEqual(remaining, 0)
 
 
-    def test_ranked_subscription_contains_all_healthy_configs_by_speed(self):
+    def test_ranked_subscription_uses_only_recent_probe_download_results(self):
         slow_hash = self.add_config("fixture://slow")
         fast_hash = self.add_config("fixture://fast")
         failed_hash = self.add_config("fixture://failed")
-        self.database.mark_config_result(slow_hash, "pass", probe_latency_ms=90, download_speed_kbps=120)
-        self.database.mark_config_result(fast_hash, "pass", probe_latency_ms=25, download_speed_kbps=850)
-        self.database.mark_config_result(failed_hash, "fail", probe_latency_ms=10, download_speed_kbps=2000)
+        self.database.mark_config_result(slow_hash, "fail", download_speed_kbps=1)
+        self.database.mark_config_result(fast_hash, "inconclusive", download_speed_kbps=2)
+        self.database.mark_config_result(failed_hash, "fail", download_speed_kbps=3)
         self.add_mobile_pass("job-slow", slow_hash, 701)
         self.add_mobile_pass("job-fast", fast_hash, 702)
+        self.add_mobile_pass("job-failed", failed_hash, 703)
+        with self.database.connect() as conn:
+            conn.execute("UPDATE probe_results SET speed_status='FAIL',speed_kbps=120 WHERE job_id='job-slow'")
+            conn.execute("UPDATE probe_results SET speed_status='FAIL',speed_kbps=850 WHERE job_id='job-fast'")
+            conn.execute("UPDATE probe_results SET speed_status='FAIL',speed_kbps=0 WHERE job_id='job-failed'")
         self.assertEqual(
             self.database.get_ranked_subscription_configs(limit=10),
             ["fixture://fast", "fixture://slow"],
