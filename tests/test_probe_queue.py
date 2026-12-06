@@ -477,7 +477,7 @@ class ProbeGitHubQueueTests(unittest.TestCase):
         )
         queue = ProbeGitHubQueue(database, repository="gmvpn/gmvpn-backend", token="test")
         payload = {
-            "schema_version": 2, "batch_id": "batch-1",
+            "schema_version": 2, "batch_id": "batch-1", "execution_order": "sequential",
             "items": [
                 {"job_id": "job-one", "link_hash": "hash-one", "config_link": "vless://one",
                  "protocol": "vless", "required_tests": ["HEALTH", "SPEED"]},
