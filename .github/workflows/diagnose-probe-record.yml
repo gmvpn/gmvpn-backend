@@ -81,3 +81,5 @@ jobs:
               print(json.dumps({"evaluated_at":now.isoformat(),"latest_xray_check":c,"latest_probe_result":p,"matching_job":j,"network":net,"gates":gates,"all_gates_pass":all(gates.values())},indent=2,ensure_ascii=False))
           db.close()
           PY
+
+# Trigger diagnostic after workflow registration.
