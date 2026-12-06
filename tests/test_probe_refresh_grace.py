@@ -1,4 +1,3 @@
-import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -8,7 +7,7 @@ from app.config import Settings
 from app.db import Database
 
 
-class ProbeRefreshGracePublicationTests(unittest.TestCase):
+class ProbeOnlySubscriptionGateTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         settings = Settings(
@@ -19,95 +18,82 @@ class ProbeRefreshGracePublicationTests(unittest.TestCase):
         )
         self.database = Database(settings)
         self.database.init_schema()
-        self.link = "vless://refresh-grace@example.com:443?security=tls"
-        self.link_hash = self.database.insert_or_update_config(
-            self.link, "vless", "unit-test", 1, datetime.now(timezone.utc)
-        )
-        now = datetime.now(timezone.utc)
-        self.latest_check = (now - timedelta(minutes=1)).strftime(
-            "%Y-%m-%dT%H:%M:%S.%fZ"
-        )
-        self.old_probe = (now - timedelta(minutes=2)).strftime(
-            "%Y-%m-%dT%H:%M:%S.%fZ"
-        )
-        network = json.dumps({
-            "transport": "CELLULAR",
-            "plmn": "43235",
-            "process_bound": True,
-        })
-        with self.database.connect() as conn:
-            conn.execute(
-                """UPDATE raw_configs
-                   SET last_status='pass',last_test_core='xray',is_active=1
-                   WHERE link_hash=?""",
-                (self.link_hash,),
-            )
-            conn.execute(
-                """INSERT INTO config_checks(link_hash,status,checked_at)
-                   VALUES(?,'pass',?)""",
-                (self.link_hash, self.latest_check),
-            )
-            conn.execute(
-                """INSERT INTO probe_jobs(
-                       job_id,link_hash,issue_number,status,created_at,updated_at,probe_id
-                   ) VALUES('old-probe-job',?,901,'completed',?,?, 'probe-test')""",
-                (self.link_hash, self.old_probe, self.old_probe),
-            )
-            conn.execute(
-                """INSERT INTO probe_results(
-                       job_id,link_hash,probe_id,overall_status,health_status,
-                       speed_status,speed_kbps,failure_reason,network_json,submitted_at
-                   ) VALUES(
-                       'old-probe-job',?,'probe-test','PASS','PASS','PASS',
-                       120.0,'completed speed sample',?,?
-                   )""",
-                (self.link_hash, network, self.old_probe),
-            )
+        self.now = datetime.now(timezone.utc)
 
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def test_old_probe_pass_remains_publishable_while_new_probe_job_is_pending(self):
+    def add_probe(self, suffix, speed_status, speed_kbps, age_hours=1,
+                  backend_status="fail", health_status="FAIL", network_json=None,
+                  create_job=False):
+        link = f"vless://{suffix}@example.com:443?security=tls"
+        link_hash = self.database.insert_or_update_config(
+            link, "vless", "unit-test", 1, self.now
+        )
+        submitted = (self.now - timedelta(hours=age_hours)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ"
+        )
+        job_id = f"job-{suffix}"
         with self.database.connect() as conn:
             conn.execute(
-                """INSERT INTO probe_jobs(
-                       job_id,link_hash,issue_number,status,created_at,updated_at
-                   ) VALUES(
-                       'new-probe-job',?,902,'queued',
-                       strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                       strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                   )""",
-                (self.link_hash,),
+                "UPDATE raw_configs SET last_status=?,last_test_core='sing-box',is_active=0 WHERE link_hash=?",
+                (backend_status, link_hash),
             )
+            if create_job:
+                conn.execute(
+                    """INSERT INTO probe_jobs(job_id,link_hash,status,created_at,updated_at,probe_id)
+                       VALUES(?,?,'queued',?,?,?)""",
+                    (job_id, link_hash, submitted, submitted, "probe-test"),
+                )
+            conn.execute(
+                """INSERT INTO probe_results(
+                    job_id,link_hash,probe_id,overall_status,health_status,speed_status,
+                    speed_kbps,network_json,submitted_at
+                ) VALUES(?,?,?,'FAIL',?,?,?, ?,?)""",
+                (job_id, link_hash, "probe-test", health_status, speed_status,
+                 speed_kbps, network_json, submitted),
+            )
+        return link
 
-        self.assertIn(self.link, self.database.get_ranked_subscription_configs())
+    def test_only_latest_probe_download_pass_or_positive_speed_is_required(self):
+        pass_zero = self.add_probe("pass-zero", "PASS", 0)
+        fail_positive = self.add_probe("fail-positive", "FAIL", 0.25)
+        inconclusive_positive = self.add_probe("inconclusive-positive", "INCONCLUSIVE", 1.5)
+        fail_zero = self.add_probe("fail-zero", "FAIL", 0)
+        no_status_positive = self.add_probe("unknown-positive", None, 2.0)
+        published = self.database.get_ranked_subscription_configs(limit=50)
+        self.assertEqual(
+            set(published),
+            {pass_zero, fail_positive, inconclusive_positive, no_status_positive},
+        )
 
-    def test_old_probe_pass_is_not_enough_without_pending_refresh_job(self):
-        self.assertNotIn(self.link, self.database.get_ranked_subscription_configs())
+    def test_probe_result_older_than_24_hours_is_not_publishable(self):
+        stale = self.add_probe("stale", "PASS", 100, age_hours=24.1)
+        fresh = self.add_probe("fresh", "FAIL", 0.01, age_hours=23.9)
+        published = self.database.get_ranked_subscription_configs(limit=50)
+        self.assertNotIn(stale, published)
+        self.assertIn(fresh, published)
 
-    def test_new_backend_fail_still_removes_config_even_if_probe_is_pending(self):
+    def test_latest_probe_result_controls_eligibility(self):
+        link = self.add_probe("latest-controls", "PASS", 50, age_hours=2)
+        link_hash = self.database.hash_link(link)
+        newer = (self.now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         with self.database.connect() as conn:
             conn.execute(
-                """UPDATE config_checks SET status='fail'
-                   WHERE link_hash=? AND checked_at=?""",
-                (self.link_hash, self.latest_check),
+                """INSERT INTO probe_results(
+                    job_id,link_hash,probe_id,overall_status,health_status,speed_status,
+                    speed_kbps,submitted_at
+                ) VALUES('newest-result',?,'probe-test','FAIL','FAIL','FAIL',0,?)""",
+                (link_hash, newer),
             )
-            conn.execute(
-                """UPDATE raw_configs SET last_status='fail' WHERE link_hash=?""",
-                (self.link_hash,),
-            )
-            conn.execute(
-                """INSERT INTO probe_jobs(
-                       job_id,link_hash,issue_number,status,created_at,updated_at
-                   ) VALUES(
-                       'new-probe-job',?,903,'queued',
-                       strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                       strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                   )""",
-                (self.link_hash,),
-            )
+        self.assertNotIn(link, self.database.get_ranked_subscription_configs())
 
-        self.assertNotIn(self.link, self.database.get_ranked_subscription_configs())
+    def test_backend_health_network_and_job_state_do_not_filter_probe_downloads(self):
+        link = self.add_probe(
+            "independent", "FAIL", 3.2, backend_status="fail",
+            health_status="FAIL", network_json=None, create_job=False
+        )
+        self.assertIn(link, self.database.get_ranked_subscription_configs())
 
 
 if __name__ == "__main__":

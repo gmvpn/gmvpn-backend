@@ -144,18 +144,14 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "preserve the Health verdict"):
             self.database.save_probe_result("job-invalid", link_hash, result)
 
-    def test_subscription_requires_probe_speed_pass_and_fresh_backend_pass(self):
+    def test_subscription_uses_probe_download_pass_or_positive_speed_only(self):
         link_hash = self.add_pass_config()
-        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
-        self.add_mobile_result("job-speed-fail", link_hash, 201, speed="FAIL")
-        # Health PASS alone must never publish a config when Probe Speed failed.
-        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
-        self.database.mark_config_result(link_hash, "inconclusive", details="latest attempt uncertain")
-        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
-        self.database.mark_config_result(link_hash, "pass", details="fresh Xray pass")
-        # A previous mobile result is stale relative to the newer Backend PASS.
-        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
-        self.add_mobile_result("job-speed-pass", link_hash, 202, speed="PASS")
+        self.add_mobile_result("job-speed-fail-positive", link_hash, 201, speed="FAIL")
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE probe_results SET speed_kbps=0.5 WHERE job_id='job-speed-fail-positive'"
+            )
+        # Positive measured proxy-download speed is sufficient even with a FAIL verdict.
         self.assertEqual(self.database.get_ranked_subscription_configs(), [
             "vless://fixture@example.com:443?security=tls"
         ])
