@@ -632,9 +632,19 @@ class Database:
             """, (max(0,min(int(limit),50)),)).fetchall()
             return [dict(row) for row in rows]
 
-    def save_probe_job(self, job_id: str, link_hash: str, issue_number: Optional[int]):
+    def save_probe_job(
+        self, job_id: str, link_hash: str, issue_number: Optional[int],
+        created_at=None,
+    ):
+        """Persist a Probe job before publishing its Issue to avoid a claim/result race.
+
+        When importing legacy Issues, their server-created timestamp is used as
+        the lower bound. MIN preserves an earlier pre-enqueue timestamp while
+        repairing rows that were historically persisted after the Probe result.
+        """
         if not job_id or not link_hash or (issue_number is not None and int(issue_number) <= 0):
             raise ValueError("Probe job identity is invalid")
+        timestamp = _db_timestamp(created_at) if created_at is not None else None
         with self.connect() as conn:
             config = conn.execute(
                 "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
@@ -650,12 +660,19 @@ class Database:
             ):
                 raise ValueError("Probe job identity conflicts with the persisted job")
             conn.execute("""
-                INSERT INTO probe_jobs(job_id,link_hash,issue_number,status)
-                VALUES(?,?,?,'queued')
+                INSERT INTO probe_jobs(job_id,link_hash,issue_number,status,created_at)
+                VALUES(?,?,?,'queued',COALESCE(?,strftime('%Y-%m-%dT%H:%M:%fZ','now')))
                 ON CONFLICT(job_id) DO UPDATE SET
                     issue_number=COALESCE(probe_jobs.issue_number,excluded.issue_number),
+                    created_at=CASE
+                        WHEN excluded.created_at < probe_jobs.created_at THEN excluded.created_at
+                        ELSE probe_jobs.created_at
+                    END,
                     updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-            """, (job_id, link_hash, int(issue_number) if issue_number is not None else None))
+            """, (
+                job_id, link_hash, int(issue_number) if issue_number is not None else None,
+                timestamp,
+            ))
 
     def update_probe_job(self, job_id: str, status: str, probe_id=None, result_json=None):
         if status not in {"queued", "claimed", "completed", "expired", "error"}:
