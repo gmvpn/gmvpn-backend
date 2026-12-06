@@ -69,6 +69,24 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         candidates = self.database.get_probe_candidates(limit=10)
         self.assertEqual([item["link_hash"] for item in candidates], [second])
 
+    def test_orphaned_pre_publish_jobs_expire_and_release_candidate(self):
+        link_hash = self.add_pass_config("vless://orphan@example.com:443")
+        created = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat().replace("+00:00", "Z")
+        self.database.save_probe_job(
+            "orphan-job", link_hash, None, created, "pending_publish"
+        )
+        self.assertEqual(self.database.get_probe_candidates(), [])
+        self.assertEqual(self.database.expire_unpublished_probe_jobs(15), 1)
+        with self.database.connect() as conn:
+            status = conn.execute(
+                "SELECT status FROM probe_jobs WHERE job_id='orphan-job'"
+            ).fetchone()["status"]
+        self.assertEqual(status, "error")
+        self.assertEqual(
+            [item["link_hash"] for item in self.database.get_probe_candidates()],
+            [link_hash],
+        )
+
     def test_inconclusive_results_do_not_advance_fail_streak(self):
         link_hash = self.add_pass_config()
         self.database.mark_config_result(link_hash, "fail", details="proxy failed")
@@ -250,6 +268,24 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
 
 
 class ProbeGitHubQueueTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Database(SimpleNamespace(
+            sqlite_path=str(Path(self.temp.name) / "queue.sqlite3"),
+            max_fail_streak=3,
+        ))
+        self.database.init_schema()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def add_pass_config(self, link):
+        link_hash = self.database.insert_or_update_config(
+            link, "vless", "fixture", 1, None
+        )
+        self.database.mark_config_result(link_hash, "pass", latency_ms=20)
+        return link_hash
+
     def test_github_http_error_includes_status_request_id_and_response_body(self):
         class FakeResponse:
             status_code = 403
@@ -349,7 +385,11 @@ class ProbeGitHubQueueTests(unittest.TestCase):
         with patch.object(queue, "_request", side_effect=fake_request):
             self.assertEqual(queue.enqueue(limit=1), 1)
 
-        self.assertEqual(saved[0][1:], ("abc123", 55))
+        # The first persistence happens before GitHub makes the Issue visible;
+        # the second attaches the returned Issue number.
+        self.assertEqual(len(saved), 2)
+        self.assertEqual(saved[0][1:3], ("abc123", None))
+        self.assertEqual(saved[1][1:3], ("abc123", 55))
         issue_call = next(call for call in calls if call[0:2] == ("POST", "/issues"))
         issue = issue_call[2]["json"]
         self.assertIn(QUEUE_LABEL, issue["labels"])
@@ -459,10 +499,12 @@ class ProbeGitHubQueueTests(unittest.TestCase):
         self.assertEqual(len(created), 2)
         self.assertEqual(len(queue._issue_payload(created[0]["body"])["items"]), 20)
         self.assertEqual(len(queue._issue_payload(created[1]["body"])["items"]), 1)
-        self.assertEqual(len(saved), 21)
+        # Every job is persisted before its Issue is posted, then updated
+        # once with the Issue number (only the first job owns it).
+        self.assertEqual(len(saved), 42)
         self.assertEqual([x[2] for x in saved].count(500), 1)
         self.assertEqual([x[2] for x in saved].count(501), 1)
-        self.assertEqual(sum(x[2] is None for x in saved), 19)
+        self.assertEqual(sum(x[2] is None for x in saved), 40)
 
     def test_batch_payload_validation_persists_each_config_without_repeating_issue_number(self):
         hashes = {"vless://one": "hash-one", "vless://two": "hash-two"}
@@ -481,9 +523,16 @@ class ProbeGitHubQueueTests(unittest.TestCase):
                  "protocol": "vless", "required_tests": ["HEALTH", "SPEED"]},
             ],
         }
-        issue = {"number": 88, "body": "<!-- GMVPN_PROBE_JOB " + json.dumps(payload) + " -->"}
+        issue = {
+            "number": 88,
+            "created_at": "2026-12-06T08:00:00Z",
+            "body": "<!-- GMVPN_PROBE_JOB " + json.dumps(payload) + " -->",
+        }
         self.assertEqual(queue._validated_issue_payload(issue), payload)
-        self.assertEqual(saved, [("job-one", "hash-one", 88), ("job-two", "hash-two", None)])
+        self.assertEqual(saved, [
+            ("job-one", "hash-one", 88, queue._parse_iso(issue["created_at"])),
+            ("job-two", "hash-two", None, queue._parse_iso(issue["created_at"])),
+        ])
 
 
     def test_batch_result_comment_syncs_each_config_and_closes_issue_once_complete(self):
@@ -520,6 +569,59 @@ class ProbeGitHubQueueTests(unittest.TestCase):
         self.assertEqual([x[0] for x in saved], ["job-a", "job-b"])
         self.assertEqual([x[0] for x in updated], ["job-a", "job-b"])
         self.assertTrue(any(args[0][0] == "PATCH" and args[0][1] == "/issues/77" for args in calls))
+
+    def test_legacy_issue_created_at_is_used_to_repair_late_persisted_job_timestamp(self):
+        link_hash = self.add_pass_config("vless://legacy@example.com:443")
+        original = datetime.now(timezone.utc)
+        late = (original + timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
+        issue_created = original.isoformat().replace("+00:00", "Z")
+        self.database.save_probe_job("legacy-job", link_hash, None, late)
+        self.database.save_probe_job("legacy-job", link_hash, 901, issue_created)
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT created_at,issue_number FROM probe_jobs WHERE job_id='legacy-job'"
+            ).fetchone()
+        self.assertEqual(row["issue_number"], 901)
+        self.assertLessEqual(
+            datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")),
+            original + timedelta(seconds=1),
+        )
+
+    def test_enqueue_persists_job_before_posting_issue(self):
+        link = "vless://race@example.com:443"
+        link_hash = self.add_pass_config(link)
+        queue = ProbeGitHubQueue(
+            self.database, repository="gmvpn/gmvpn-backend", token="test-token"
+        )
+        calls = []
+
+        def fake_request(method, path, **kwargs):
+            calls.append((method, path))
+            if method == "GET" and path == "/labels":
+                return [{"name": QUEUE_LABEL}, {"name": CLAIMED_LABEL},
+                        {"name": COMPLETED_LABEL}, {"name": JOB_LABEL}]
+            if method == "GET" and path == "/issues":
+                return []
+            if method == "POST" and path == "/issues":
+                with self.database.connect() as conn:
+                    row = conn.execute(
+                        "SELECT link_hash,status,created_at FROM probe_jobs WHERE link_hash=?",
+                        (link_hash,),
+                    ).fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(row["status"], "pending_publish")
+                self.assertIsNotNone(row["created_at"])
+                return {"number": 902}
+            return None
+
+        with patch.object(queue, "_request", side_effect=fake_request):
+            self.assertEqual(queue.enqueue(limit=1), 1)
+        self.assertLess(calls.index(("GET", "/issues")), calls.index(("POST", "/issues")))
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT issue_number,status FROM probe_jobs WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+        self.assertEqual((row["issue_number"], row["status"]), (902, "queued"))
 
     def test_multiple_config_jobs_can_share_one_issue_number_with_null_siblings(self):
         temp = tempfile.TemporaryDirectory()
