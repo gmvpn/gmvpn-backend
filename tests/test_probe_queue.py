@@ -250,6 +250,24 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
 
 
 class ProbeGitHubQueueTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Database(SimpleNamespace(
+            sqlite_path=str(Path(self.temp.name) / "queue.sqlite3"),
+            max_fail_streak=3,
+        ))
+        self.database.init_schema()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def add_pass_config(self, link):
+        link_hash = self.database.insert_or_update_config(
+            link, "vless", "fixture", 1, None
+        )
+        self.database.mark_config_result(link_hash, "pass", latency_ms=20)
+        return link_hash
+
     def test_github_http_error_includes_status_request_id_and_response_body(self):
         class FakeResponse:
             status_code = 403
