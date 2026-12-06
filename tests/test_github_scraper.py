@@ -1,0 +1,151 @@
+import hashlib
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from app.github_scraper import GitHubCollector
+
+
+class FakeSearchResponse:
+    status_code = 200
+    headers = {}
+
+    def __init__(self, items):
+        self._items = items
+
+    def json(self):
+        return {"items": self._items}
+
+    def raise_for_status(self):
+        return None
+
+
+class FakeFileResponse:
+    status_code = 200
+    headers = {}
+
+    def __init__(self, content):
+        self.content = content.encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def iter_content(self, chunk_size):
+        yield self.content
+
+
+class FakeDatabase:
+    def __init__(self, existing_hashes=()):
+        self.existing_hashes = set(existing_hashes)
+        self.rows = []
+        self.identity_lookups = 0
+
+    def get_existing_config_identities(self, link_hashes, dedup_hashes=()):
+        self.identity_lookups += 1
+        return self.existing_hashes.intersection(link_hashes), set()
+
+    def batch_insert_configs(self, rows):
+        self.rows.extend(rows)
+        return len(rows)
+
+
+class FakeApiSession:
+    def __init__(self, pages):
+        self.headers = {}
+        self.pages = pages
+        self.calls = []
+
+    def get(self, _url, params, timeout):
+        self.calls.append((dict(params), timeout))
+        return FakeSearchResponse(self.pages.get((params["q"], params["page"]), []))
+
+
+class GitHubCollectorTests(unittest.TestCase):
+    def test_paginates_and_stops_at_500_target_without_file_cap(self):
+        target = 101
+        protocol_query = '"vless://" size:<2097152'
+        first_page = [
+            {
+                "repository": {
+                    "full_name": "sample/configs",
+                    "default_branch": "main",
+                },
+                "path": f"configs/{index}.txt",
+            }
+            for index in range(100)
+        ]
+        second_page = [
+            {
+                "repository": {
+                    "full_name": "sample/configs",
+                    "default_branch": "main",
+                },
+                "path": "configs/100.txt",
+            }
+        ]
+        api = FakeApiSession({
+            (protocol_query, 1): first_page,
+            (protocol_query, 2): second_page,
+        })
+        database = FakeDatabase()
+        settings = SimpleNamespace(
+            github_token="test-token",
+            github_search_target_configs=target,
+            github_search_timeout_seconds=300,
+        )
+
+        def fetch_file(url, **kwargs):
+            index = int(url.rsplit("/", 1)[-1].split(".", 1)[0])
+            link = (
+                f"vless://uuid-{index}@node-{index}.example:443"
+                "?security=tls&type=ws&path=%2Fws"
+            )
+            return FakeFileResponse(link)
+
+        with patch("app.github_scraper.requests.Session", return_value=api), patch(
+            "app.github_scraper.requests.get", side_effect=fetch_file
+        ):
+            collected = GitHubCollector(settings, database).run_once()
+
+        self.assertEqual(collected, target)
+        self.assertEqual(len(database.rows), target)
+        self.assertEqual(len({row[1] for row in database.rows}), target)
+        self.assertEqual([call[0]["page"] for call in api.calls], [1, 2])
+        self.assertTrue(all(call[0]["per_page"] == 100 for call in api.calls))
+        self.assertTrue(all(call[1] <= 15 for call in api.calls))
+
+    def test_existing_database_configs_are_not_counted_as_new(self):
+        link = "vless://uuid-existing@node.example:443?security=tls&type=ws&path=%2Fws"
+        link_hash = hashlib.md5(link.encode()).hexdigest()
+        api = FakeApiSession({
+            ('"vless://" size:<2097152', 1): [{
+                "repository": {
+                    "full_name": "sample/configs",
+                    "default_branch": "main",
+                },
+                "path": "existing.txt",
+            }]
+        })
+        database = FakeDatabase(existing_hashes={link_hash})
+        settings = SimpleNamespace(
+            github_token="test-token",
+            github_search_target_configs=500,
+            github_search_timeout_seconds=300,
+        )
+
+        with patch("app.github_scraper.requests.Session", return_value=api), patch(
+            "app.github_scraper.requests.get",
+            return_value=FakeFileResponse(link),
+        ):
+            collected = GitHubCollector(settings, database).run_once()
+
+        self.assertEqual(collected, 0)
+        self.assertEqual(database.rows, [])
+        self.assertEqual(database.identity_lookups, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

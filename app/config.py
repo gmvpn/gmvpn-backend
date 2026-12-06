@@ -43,7 +43,8 @@ class Settings:
     publish_limit: int = 50
     github_token: str = ""
     github_search_interval_seconds: int = 3600
-    github_max_files_per_protocol: int = 8
+    github_search_target_configs: int = 500
+    github_search_timeout_seconds: int = 300
     github_subscription_url: str = ""
     github_subscription_urls: List[str] = field(default_factory=list)
     github_subscription_interval_seconds: int = 3600
@@ -88,7 +89,8 @@ class Settings:
             publish_limit=int(os.getenv("PUBLISH_LIMIT", "50")),
             github_token=os.getenv("GITHUB_TOKEN", "").strip(),
             github_search_interval_seconds=int(os.getenv("GITHUB_SEARCH_INTERVAL_SECONDS", "3600")),
-            github_max_files_per_protocol=int(os.getenv("GITHUB_MAX_FILES_PER_PROTOCOL", "8")),
+            github_search_target_configs=max(1, int(os.getenv("GITHUB_SEARCH_TARGET_CONFIGS", "500"))),
+            github_search_timeout_seconds=max(30, int(os.getenv("GITHUB_SEARCH_TIMEOUT_SECONDS", "300"))),
             github_subscription_url=os.getenv("GITHUB_SUBSCRIPTION_URL", "").strip(),
             github_subscription_urls=subscription_urls,
             github_subscription_interval_seconds=int(os.getenv("GITHUB_SUBSCRIPTION_INTERVAL_SECONDS", "3600")),
