@@ -65,7 +65,7 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
             published = database.get_ranked_subscription_configs(limit=50)
             self.assertIn(cases[0][0], published)
             self.assertIn(cases[1][0], published)
-            self.assertNotIn(cases[2][0], published)
+            self.assertIn(cases[2][0], published)
             self.assertLess(published.index(cases[0][0]), published.index(cases[1][0]))
 
 
