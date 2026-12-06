@@ -359,8 +359,10 @@ class ProbeGitHubQueueTests(unittest.TestCase):
         self.assertIn(QUEUE_LABEL, issue["labels"])
         self.assertIn(JOB_LABEL, issue["labels"])
         payload = queue._issue_payload(issue["body"])
-        self.assertEqual(payload["link_hash"], "abc123")
-        self.assertEqual(payload["required_tests"], ["HEALTH", "SPEED"])
+        self.assertEqual(payload["schema_version"], 2)
+        self.assertEqual(len(payload["items"]), 1)
+        self.assertEqual(payload["items"][0]["link_hash"], "abc123")
+        self.assertEqual(payload["execution_order"], "sequential")
 
     def test_completed_issue_comment_is_saved_only_for_matching_claim_and_closed(self):
         from datetime import datetime, timedelta, timezone
@@ -431,6 +433,59 @@ class ProbeGitHubQueueTests(unittest.TestCase):
             kwargs["json"]["state"] == "closed"
             for method, path, kwargs in calls
         ))
+
+
+    def test_enqueue_groups_21_configs_into_two_issues_and_only_one_issue_number_is_persisted_per_batch(self):
+        candidates = [
+            {"link": f"vless://fixture{i}@example.com:443", "link_hash": f"hash-{i}", "protocol": "vless"}
+            for i in range(21)
+        ]
+        saved = []
+        database = SimpleNamespace(
+            get_probe_candidates=lambda limit: candidates[:limit],
+            save_probe_job=lambda *args: saved.append(args),
+        )
+        queue = ProbeGitHubQueue(database, repository="gmvpn/gmvpn-backend", token="test")
+        created = []
+        def fake_request(method, path, **kwargs):
+            if method == "GET" and path == "/labels":
+                return [{"name": QUEUE_LABEL}, {"name": CLAIMED_LABEL},
+                        {"name": COMPLETED_LABEL}, {"name": JOB_LABEL}]
+            if method == "GET" and path == "/issues":
+                return []
+            if method == "POST" and path == "/issues":
+                number = 500 + len(created)
+                created.append(kwargs["json"])
+                return {"number": number}
+            return None
+        with patch.object(queue, "_request", side_effect=fake_request):
+            self.assertEqual(queue.enqueue(limit=50), 2)
+        self.assertEqual(len(created), 2)
+        self.assertEqual(len(queue._issue_payload(created[0]["body"])["items"]), 20)
+        self.assertEqual(len(queue._issue_payload(created[1]["body"])["items"]), 1)
+        self.assertEqual(len(saved), 21)
+        self.assertEqual([x[2] for x in saved].count(500), 1)
+        self.assertEqual([x[2] for x in saved].count(501), 1)
+        self.assertEqual(sum(x[2] is None for x in saved), 19)
+
+    def test_batch_payload_validation_persists_each_config_without_repeating_issue_number(self):
+        hashes = {"vless://one": "hash-one", "vless://two": "hash-two"}
+        saved = []
+        database = SimpleNamespace(
+            hash_link=lambda link: hashes[link],
+            save_probe_job=lambda *args: saved.append(args),
+        )
+        queue = ProbeGitHubQueue(database, repository="gmvpn/gmvpn-backend", token="test")
+        payload = {
+            "schema_version": 2, "batch_id": "batch-1",
+            "items": [
+                {"job_id": "job-one", "link_hash": "hash-one", "config_link": "vless://one"},
+                {"job_id": "job-two", "link_hash": "hash-two", "config_link": "vless://two"},
+            ],
+        }
+        issue = {"number": 88, "body": "<!-- GMVPN_PROBE_JOB " + json.dumps(payload) + " -->"}
+        self.assertEqual(queue._validated_issue_payload(issue), payload)
+        self.assertEqual(saved, [("job-one", "hash-one", 88), ("job-two", "hash-two", None)])
 
 
 if __name__ == "__main__":
