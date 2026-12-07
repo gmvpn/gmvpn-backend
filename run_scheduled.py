@@ -87,12 +87,12 @@ def publish_after_probe_sync(probe_queue, publisher, limit):
 def run_telegram_discovery(database: Database, since: str):
     """Run the bounded new-only MTProto discovery worker before backend testing."""
     required = (
-        os.getenv("TG_DISCOVERY_API_ID", "").strip(),
-        os.getenv("TG_DISCOVERY_API_HASH", "").strip(),
-        os.getenv("TG_DISCOVERY_SESSION_STRING", "").strip(),
+        os.getenv("TG_API_ID", "").strip(),
+        os.getenv("TG_API_HASH", "").strip(),
+        os.getenv("TG_SESSION_STRING", "").strip(),
     )
     if not all(required):
-        print("ℹ️ Telegram Discovery skipped; dedicated TG_DISCOVERY secrets are not configured", flush=True)
+        print("ℹ️ Telegram Discovery skipped; existing TG_API_ID, TG_API_HASH and TG_SESSION_STRING are not configured", flush=True)
         return 0
 
     script = (Path.cwd() / "../telegram-discovery/run_scraper.py").resolve()
@@ -157,17 +157,18 @@ async def run_operation(settings: Settings, database: Database):
     else:
         cycle_started_at = database.start_config_refresh_cycle()
 
-        # New-only global Telegram discovery is bounded and best-effort.
-        # It runs before the existing collectors and before Xray testing; it does
-        # not own the backend scheduler lease or launch a separate backend cycle.
-        run_telegram_discovery(database, cycle_started_at)
-
-        # Telethon StringSession is the supported non-interactive GitHub Actions session.
+        # The existing 13-channel scraper runs first and fully disconnects its
+        # Telethon client before global discovery reuses the same StringSession.
+        # This avoids concurrent use of one Telegram authorization session.
         if settings.telegram_api_id and settings.telegram_api_hash and settings.telegram_session_string:
             scraper = TelegramScraper(settings, database)
             await scraper.run_once()
         else:
             print("ℹ️ Telegram ingestion skipped; TG_API_ID, TG_API_HASH and TG_SESSION_STRING are required")
+
+        # Bounded new-only global discovery reuses the existing Telegram secrets.
+        # It runs sequentially after the 13-channel scraper and before Xray testing.
+        run_telegram_discovery(database, cycle_started_at)
 
         if settings.github_token:
             await __import__("asyncio").to_thread(GitHubCollector(settings, database).run_once)
