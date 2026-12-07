@@ -299,6 +299,38 @@ class ProbeGitHubQueue:
                 return report["results"]
         return None
 
+    def _close_partial_batch_issue(self, issue, payload, missing_job_ids):
+        """Close a partially imported immutable report and release only missing jobs.
+
+        Already persisted results remain completed. Missing/invalid members are
+        marked error so the normal enqueue pass can issue fresh job IDs and a
+        new claim lease for those configs.
+        """
+        missing = set(missing_job_ids)
+        for item in payload.get("items", []):
+            if item.get("job_id") in missing:
+                self.database.update_probe_job(item["job_id"], "error")
+        self._request("POST", f"/issues/{issue['number']}/comments", json={
+            "body": (
+                "GMVPN_PROBE_BATCH_PARTIAL: accepted results were retained; "
+                f"{len(missing)} missing or invalid config result(s) were released "
+                "for a fresh Probe job."
+            )
+        })
+        self._request("PATCH", f"/issues/{issue['number']}", json={
+            "state": "closed", "labels": [JOB_LABEL, REJECTED_LABEL],
+        })
+
+    def _already_persisted_result(self, job_id, link_hash, probe_id):
+        checker = getattr(self.database, "has_probe_result", None)
+        if not checker:
+            return False
+        try:
+            return bool(checker(job_id, link_hash, probe_id))
+        except Exception:
+            LOG.exception("Could not verify an existing Probe result job=%s", job_id)
+            return False
+
     def _sync_issue_result(self, issue, payload, comments):
         if payload.get("schema_version") == 1:
             result = self._result_from_comments(comments, payload)
@@ -308,13 +340,23 @@ class ProbeGitHubQueue:
             if not claim:
                 self._close_rejected_issue(issue, payload, "result has no matching claim lease/probe identity")
                 return False
-            self.database.update_probe_job(payload["job_id"], "claimed", claim["probe_id"])
-            try:
-                self.database.save_probe_result(payload["job_id"], payload["link_hash"], result)
-            except (TypeError, ValueError):
-                LOG.exception("Rejected invalid Probe result for issue %s", issue["number"])
-                self._close_rejected_issue(issue, payload, "result failed schema, provenance, or verdict validation")
-                return False
+            job_id = payload["job_id"]
+            if not self._already_persisted_result(job_id, payload["link_hash"], result.get("probe_id")):
+                self.database.update_probe_job(job_id, "claimed", claim["probe_id"])
+                try:
+                    saved = self.database.save_probe_result(job_id, payload["link_hash"], result)
+                    if not saved:
+                        if self._already_persisted_result(job_id, payload["link_hash"], result.get("probe_id")):
+                            self.database.update_probe_job(
+                                job_id, "completed", claim["probe_id"],
+                                json.dumps(result, ensure_ascii=False)
+                            )
+                        else:
+                            raise ValueError("conflicting duplicate Probe result identity")
+                except (TypeError, ValueError):
+                    LOG.exception("Rejected invalid Probe result for issue %s", issue["number"])
+                    self._close_rejected_issue(issue, payload, "result failed schema, provenance, or verdict validation")
+                    return False
         else:
             results = self._batch_result_from_comments(comments, payload)
             if results is None:
@@ -331,20 +373,40 @@ class ProbeGitHubQueue:
                 claim = self._claim_for_result(comments, result)
                 if not claim:
                     continue
+                # Do not reset a completed DB row to claimed on a replay.
+                if self._already_persisted_result(
+                    job_id, item["link_hash"], result.get("probe_id")
+                ):
+                    accepted.add(job_id)
+                    continue
                 self.database.update_probe_job(job_id, "claimed", claim["probe_id"])
                 try:
-                    self.database.save_probe_result(job_id, item["link_hash"], result)
+                    saved = self.database.save_probe_result(job_id, item["link_hash"], result)
+                    # A concurrent synchronizer may have committed between the
+                    # pre-check and insert; confirm the same identity and restore
+                    # the completed job state if that race occurred.
+                    if saved:
+                        accepted.add(job_id)
+                    elif self._already_persisted_result(
+                        job_id, item["link_hash"], result.get("probe_id")
+                    ):
+                        self.database.update_probe_job(
+                            job_id, "completed", claim["probe_id"],
+                            json.dumps(result, ensure_ascii=False)
+                        )
+                        accepted.add(job_id)
                 except (TypeError, ValueError):
                     LOG.exception("Rejected Probe result job=%s issue=%s", job_id, issue["number"])
                     self.database.update_probe_job(job_id, "error")
-                    continue
-                accepted.add(job_id)
-            if len(accepted) != len(expected):
+
+            missing = set(expected) - accepted
+            if missing:
                 LOG.warning(
-                    "Probe batch issue %s partially synchronized: %s/%s results",
-                    issue["number"], len(accepted), len(expected)
+                    "Probe batch issue %s partially synchronized: %s/%s results; releasing %s",
+                    issue["number"], len(accepted), len(expected), sorted(missing)
                 )
-                return False
+                self._close_partial_batch_issue(issue, payload, missing)
+                return True
 
         self._request("PATCH", f"/issues/{issue['number']}", json={
             "state": "closed", "labels": [JOB_LABEL, COMPLETED_LABEL],

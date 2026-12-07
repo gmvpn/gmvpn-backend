@@ -376,6 +376,32 @@ class ProbeGitHubQueueTests(unittest.TestCase):
             "phone-first",
         )
 
+    def test_renewed_claim_remains_valid_after_original_lease_expires(self):
+        now = datetime.now(timezone.utc)
+        iso = lambda value: value.isoformat().replace("+00:00", "Z")
+        original = {
+            "probe_id": "phone-1",
+            "claimed_at": iso(now - timedelta(hours=2)),
+            "lease_until": iso(now - timedelta(minutes=5)),
+        }
+        renewal = {
+            "probe_id": "phone-1",
+            "claimed_at": iso(now - timedelta(minutes=4)),
+            "lease_until": iso(now + timedelta(minutes=56)),
+        }
+        comments = [
+            {"body": CLAIM_MARKER + json.dumps(original), "created_at": iso(now - timedelta(hours=2))},
+            {"body": CLAIM_MARKER + json.dumps(renewal), "created_at": iso(now - timedelta(minutes=4))},
+        ]
+        queue = ProbeGitHubQueue(
+            database=object(), repository="gmvpn/gmvpn-backend", token="test"
+        )
+        winner = queue._claim_for_result(
+            comments, {"probe_id": "phone-1", "submitted_at": iso(now)}
+        )
+        self.assertIsNotNone(winner)
+        self.assertEqual(winner["claimed_at"], renewal["claimed_at"])
+
     def test_issue_payload_parser_rejects_malformed_comments(self):
         queue = ProbeGitHubQueue(database=object(), repository="gmvpn/gmvpn-backend", token="test")
         self.assertIsNone(queue._issue_payload("no marker"))
@@ -583,6 +609,74 @@ class ProbeGitHubQueueTests(unittest.TestCase):
             ("job-two", "hash-two", None, queue._parse_iso(issue["created_at"])),
         ])
 
+
+    def test_partial_batch_is_closed_rejected_and_only_missing_jobs_are_released(self):
+        now = datetime.now(timezone.utc)
+        iso = lambda value: value.isoformat().replace("+00:00", "Z")
+        items = [
+            {"job_id": "job-a", "link_hash": "hash-a"},
+            {"job_id": "job-b", "link_hash": "hash-b"},
+        ]
+        payload = {"schema_version": 2, "batch_id": "batch-partial", "items": items}
+        claim = {"probe_id": "phone-1", "claimed_at": iso(now - timedelta(minutes=2)),
+                 "lease_until": iso(now + timedelta(minutes=50))}
+        results = [
+            {"job_id": "job-a", "link_hash": "hash-a", "probe_id": "phone-1",
+             "status": "PASS", "submitted_at": iso(now)},
+            {"job_id": "job-b", "link_hash": "hash-b", "probe_id": "phone-1",
+             "status": "PASS", "submitted_at": iso(now)},
+        ]
+        comments = [
+            {"body": CLAIM_MARKER + json.dumps(claim), "created_at": iso(now - timedelta(minutes=2))},
+            {"body": "GMVPN_PROBE_BATCH_RESULT " + json.dumps(
+                {"batch_id": "batch-partial", "results": results}
+            )},
+        ]
+        updates = []
+        calls = []
+        database = SimpleNamespace(
+            update_probe_job=lambda *args: updates.append(args),
+            save_probe_result=lambda job_id, *_: job_id == "job-a",
+            has_probe_result=lambda *_: False,
+        )
+        queue = ProbeGitHubQueue(database, repository="gmvpn/gmvpn-backend", token="test")
+        with patch.object(queue, "_request", side_effect=lambda *args, **kwargs: calls.append((args, kwargs))):
+            self.assertTrue(queue._sync_issue_result({"number": 78}, payload, comments))
+
+        # The accepted result is retained; only the missing result is released.
+        self.assertIn(("job-b", "error"), updates)
+        self.assertNotIn(("job-a", "error"), updates)
+        patch_call = next(item for item in calls if item[0][0] == "PATCH")
+        self.assertEqual(patch_call[1]["json"]["state"], "closed")
+        self.assertIn(REJECTED_LABEL, patch_call[1]["json"]["labels"])
+        self.assertNotIn(COMPLETED_LABEL, patch_call[1]["json"]["labels"])
+
+    def test_existing_identical_probe_result_is_idempotently_accepted(self):
+        now = datetime.now(timezone.utc)
+        iso = lambda value: value.isoformat().replace("+00:00", "Z")
+        items = [{"job_id": "job-a", "link_hash": "hash-a"}]
+        payload = {"schema_version": 2, "batch_id": "batch-retry", "items": items}
+        claim = {"probe_id": "phone-1", "claimed_at": iso(now - timedelta(minutes=2)),
+                 "lease_until": iso(now + timedelta(minutes=50))}
+        result = {"job_id": "job-a", "link_hash": "hash-a", "probe_id": "phone-1",
+                  "status": "PASS", "submitted_at": iso(now)}
+        comments = [
+            {"body": CLAIM_MARKER + json.dumps(claim), "created_at": iso(now - timedelta(minutes=2))},
+            {"body": "GMVPN_PROBE_BATCH_RESULT " + json.dumps(
+                {"batch_id": "batch-retry", "results": [result]}
+            )},
+        ]
+        database = SimpleNamespace(
+            update_probe_job=lambda *args: None,
+            save_probe_result=lambda *args: False,
+            has_probe_result=lambda *args: True,
+        )
+        queue = ProbeGitHubQueue(database, repository="gmvpn/gmvpn-backend", token="test")
+        calls = []
+        with patch.object(queue, "_request", side_effect=lambda *args, **kwargs: calls.append((args, kwargs))):
+            self.assertTrue(queue._sync_issue_result({"number": 79}, payload, comments))
+        patch_call = next(item for item in calls if item[0][0] == "PATCH")
+        self.assertIn(COMPLETED_LABEL, patch_call[1]["json"]["labels"])
 
     def test_batch_result_comment_syncs_each_config_and_closes_issue_once_complete(self):
         now = datetime.now(timezone.utc)
