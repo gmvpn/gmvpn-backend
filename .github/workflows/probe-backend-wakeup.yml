@@ -1,0 +1,30 @@
+name: Probe backend wake-up
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  run-backend:
+    if: github.event.issue.user.login == 'gmvpn' && (contains(github.event.issue.body, '<!-- GMVPN_FORCE_RUN_REQUEST ') || contains(github.event.issue.body, '<!-- GMVPN_SCHEDULER_STATUS_REFRESH '))
+    uses: ./.github/workflows/scheduled-backend.yml
+    with:
+      force: ${{ contains(github.event.issue.body, '<!-- GMVPN_FORCE_RUN_REQUEST ') }}
+      request_created_at: ${{ contains(github.event.issue.body, '<!-- GMVPN_FORCE_RUN_REQUEST ') && github.event.issue.created_at || '' }}
+
+  close-request:
+    needs: run-backend
+    if: always() && needs.run-backend.result == 'success' && github.event.issue.user.login == 'gmvpn' && (contains(github.event.issue.body, '<!-- GMVPN_FORCE_RUN_REQUEST ') || contains(github.event.issue.body, '<!-- GMVPN_SCHEDULER_STATUS_REFRESH '))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close fulfilled Probe request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh api --method PATCH "repos/$REPOSITORY/issues/$ISSUE_NUMBER" -f state=closed

@@ -17,6 +17,10 @@ on:
         required: false
         default: false
         type: boolean
+      request_created_at:
+        description: "Creation timestamp of an idempotent Probe wake-up Issue"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -70,8 +74,16 @@ jobs:
         env:
           SQLITE_PATH: ../state/backend.sqlite3
           BACKEND_DATA_DIR: ../state
-          FORCE_RUN: ${{ ((github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && inputs.force) || false }}
+          FORCE_RUN: ${{ inputs.force || false }}
         run: python3 check_schedule.py
+
+      - name: Publish scheduler state for Probe
+        working-directory: src
+        env:
+          SQLITE_PATH: ../state/backend.sqlite3
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 publish_scheduler_status.py
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -115,6 +127,7 @@ jobs:
           BACKEND_DATA_DIR: ../state
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUEST_CREATED_AT: ${{ inputs.request_created_at || '' }}
           PROBE_QUEUE_LIMIT: "20"
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
@@ -138,8 +151,12 @@ jobs:
           PROXY_TEST_HARD_TIMEOUT: "120"
           LOG_LEVEL: INFO
         run: |
-          if [ "${{ ((github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && inputs.force) || false }}" = "true" ]; then
-            python run_scheduled.py --force
+          if [ "${{ inputs.force || false }}" = "true" ]; then
+            if [ -n "$REQUEST_CREATED_AT" ]; then
+              python run_scheduled.py --force --request-created-at "$REQUEST_CREATED_AT"
+            else
+              python run_scheduled.py --force
+            fi
           else
             python run_scheduled.py
           fi

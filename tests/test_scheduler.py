@@ -1,6 +1,7 @@
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,6 +41,29 @@ class SchedulerSerializationTests(unittest.TestCase):
         self.assertFalse(self.database.try_mark_run_started())
         self.assertTrue(self.database.try_mark_run_started(force=True))
         self.assertFalse(self.database.try_mark_run_started(force=True))
+
+    def test_delayed_probe_force_request_is_satisfied_by_later_completed_cycle(self):
+        self.assertTrue(self.database.try_mark_run_started())
+        self.database.mark_run_finished(success=True)
+
+        # The Probe request was created before that run finished, but its
+        # GitHub Actions workflow was delayed in the runner queue.
+        state = self.database.get_scheduler_state()
+        request_time = state["last_run_started_at"]
+        self.assertFalse(self.database.try_mark_run_started(
+            force=True, request_created_at=request_time
+        ))
+
+    def test_probe_force_request_bypasses_cooldown_when_not_already_satisfied(self):
+        self.assertTrue(self.database.try_mark_run_started())
+        self.database.mark_run_finished(success=True)
+        state = self.database.get_scheduler_state()
+        request_time = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+        self.assertTrue(self.database.try_mark_run_started(
+            force=True, request_created_at=request_time
+        ))
+        self.assertEqual(self.database.get_scheduler_state()["run_status"], "running")
 
     def test_failed_run_also_sets_one_hour_cooldown(self):
         self.assertTrue(self.database.try_mark_run_started())
