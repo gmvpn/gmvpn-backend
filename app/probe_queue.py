@@ -340,13 +340,23 @@ class ProbeGitHubQueue:
             if not claim:
                 self._close_rejected_issue(issue, payload, "result has no matching claim lease/probe identity")
                 return False
-            self.database.update_probe_job(payload["job_id"], "claimed", claim["probe_id"])
-            try:
-                self.database.save_probe_result(payload["job_id"], payload["link_hash"], result)
-            except (TypeError, ValueError):
-                LOG.exception("Rejected invalid Probe result for issue %s", issue["number"])
-                self._close_rejected_issue(issue, payload, "result failed schema, provenance, or verdict validation")
-                return False
+            job_id = payload["job_id"]
+            if not self._already_persisted_result(job_id, payload["link_hash"], result.get("probe_id")):
+                self.database.update_probe_job(job_id, "claimed", claim["probe_id"])
+                try:
+                    saved = self.database.save_probe_result(job_id, payload["link_hash"], result)
+                    if not saved:
+                        if self._already_persisted_result(job_id, payload["link_hash"], result.get("probe_id")):
+                            self.database.update_probe_job(
+                                job_id, "completed", claim["probe_id"],
+                                json.dumps(result, ensure_ascii=False)
+                            )
+                        else:
+                            raise ValueError("conflicting duplicate Probe result identity")
+                except (TypeError, ValueError):
+                    LOG.exception("Rejected invalid Probe result for issue %s", issue["number"])
+                    self._close_rejected_issue(issue, payload, "result failed schema, provenance, or verdict validation")
+                    return False
         else:
             results = self._batch_result_from_comments(comments, payload)
             if results is None:
