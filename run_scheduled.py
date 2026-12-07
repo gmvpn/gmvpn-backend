@@ -84,6 +84,65 @@ def publish_after_probe_sync(probe_queue, publisher, limit):
     return True, commit_sha
 
 
+def run_telegram_discovery(database: Database, since: str):
+    """Run the bounded new-only MTProto discovery worker before backend testing."""
+    required = (
+        os.getenv("TG_API_ID", "").strip(),
+        os.getenv("TG_API_HASH", "").strip(),
+        os.getenv("TG_SESSION_STRING", "").strip(),
+    )
+    if not all(required):
+        print("ℹ️ Telegram Discovery skipped; existing TG_API_ID, TG_API_HASH and TG_SESSION_STRING are not configured", flush=True)
+        return 0
+
+    script = (Path.cwd() / "../telegram-discovery/run_scraper.py").resolve()
+    if not script.is_file():
+        print(f"⚠️ Telegram Discovery script missing: {script}; continuing existing ingestion", flush=True)
+        return 0
+
+    env = os.environ.copy()
+    backend_root = str(Path.cwd().resolve())
+    existing_pythonpath = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = backend_root + (os.pathsep + existing_pythonpath if existing_pythonpath else "")
+    env["SQLITE_PATH"] = database.db_path
+    command = [
+        os.getenv("PYTHON", "python"),
+        str(script),
+        "--mode", "automatic",
+        "--since", since,
+        "--max-messages", os.getenv("TG_DISCOVERY_MAX_MESSAGES", "160"),
+        "--max-configs", os.getenv("TG_DISCOVERY_MAX_CONFIGS", "100"),
+        "--timeout-seconds", os.getenv("TG_DISCOVERY_TIMEOUT_SECONDS", "60"),
+    ]
+    hard_timeout = max(15, int(os.getenv("TG_DISCOVERY_HARD_TIMEOUT_SECONDS", "75")))
+    try:
+        completed = subprocess.run(
+            command, cwd=backend_root, env=env, text=True,
+            capture_output=False, timeout=hard_timeout, check=False,
+        )
+        if completed.returncode != 0:
+            print(
+                f"⚠️ Telegram Discovery exited with code {completed.returncode}; "
+                "existing ingestion and backend tests will continue",
+                flush=True,
+            )
+        return completed.returncode
+    except subprocess.TimeoutExpired:
+        print(
+            f"⚠️ Telegram Discovery exceeded hard timeout ({hard_timeout}s); "
+            "existing ingestion and backend tests will continue",
+            flush=True,
+        )
+        return -1
+    except Exception as exc:
+        print(
+            f"⚠️ Telegram Discovery failed: {type(exc).__name__}: {exc}; "
+            "existing ingestion and backend tests will continue",
+            flush=True,
+        )
+        return -1
+
+
 async def run_operation(settings: Settings, database: Database):
     probe_queue = ProbeGitHubQueue(database)
 
@@ -98,12 +157,18 @@ async def run_operation(settings: Settings, database: Database):
     else:
         cycle_started_at = database.start_config_refresh_cycle()
 
-        # Telethon StringSession is the supported non-interactive GitHub Actions session.
+        # The existing 13-channel scraper runs first and fully disconnects its
+        # Telethon client before global discovery reuses the same StringSession.
+        # This avoids concurrent use of one Telegram authorization session.
         if settings.telegram_api_id and settings.telegram_api_hash and settings.telegram_session_string:
             scraper = TelegramScraper(settings, database)
             await scraper.run_once()
         else:
             print("ℹ️ Telegram ingestion skipped; TG_API_ID, TG_API_HASH and TG_SESSION_STRING are required")
+
+        # Bounded new-only global discovery reuses the existing Telegram secrets.
+        # It runs sequentially after the 13-channel scraper and before Xray testing.
+        run_telegram_discovery(database, cycle_started_at)
 
         if settings.github_token:
             await __import__("asyncio").to_thread(GitHubCollector(settings, database).run_once)

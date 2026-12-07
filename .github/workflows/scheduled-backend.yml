@@ -62,6 +62,14 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
+      - name: Checkout independent Telegram Discovery scraper
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-telegram-scraper
+          ref: main
+          path: telegram-discovery
+          fetch-depth: 1
+
       - name: Checkout persistent SQLite database repository
         uses: actions/checkout@v4
         with:
@@ -157,6 +165,10 @@ jobs:
           TG_PROXY_USER: ${{ secrets.TG_PROXY_USER }}
           TG_PROXY_PASS: ${{ secrets.TG_PROXY_PASS }}
           TG_PROXY_RDNS: "true"
+          TG_DISCOVERY_MAX_MESSAGES: "160"
+          TG_DISCOVERY_MAX_CONFIGS: "100"
+          TG_DISCOVERY_TIMEOUT_SECONDS: "60"
+          TG_DISCOVERY_HARD_TIMEOUT_SECONDS: "75"
           GITHUB_SUBSCRIPTION_URLS: ${{ vars.GITHUB_SUBSCRIPTION_URLS }}
           SUBSCRIPTION_REPOSITORY: ${{ vars.SUBSCRIPTION_REPOSITORY }}
           SUBSCRIPTION_TOKEN: ${{ secrets.SUBSCRIPTION_TOKEN }}
