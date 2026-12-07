@@ -14,4 +14,13 @@ jobs:
     uses: ./.github/workflows/scheduled-backend.yml
     with:
       force: false
-    secrets: inherit
+    secrets:
+      DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+      SUBSCRIPTION_TOKEN: ${{ secrets.SUBSCRIPTION_TOKEN }}
+      TG_API_ID: ${{ secrets.TG_API_ID }}
+      TG_API_HASH: ${{ secrets.TG_API_HASH }}
+      TG_SESSION_STRING: ${{ secrets.TG_SESSION_STRING }}
+      TG_PROXY_HOST: ${{ secrets.TG_PROXY_HOST }}
+      TG_PROXY_PORT: ${{ secrets.TG_PROXY_PORT }}
+      TG_PROXY_USER: ${{ secrets.TG_PROXY_USER }}
+      TG_PROXY_PASS: ${{ secrets.TG_PROXY_PASS }}
