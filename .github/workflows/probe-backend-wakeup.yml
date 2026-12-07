@@ -15,6 +15,7 @@ jobs:
     with:
       force: ${{ contains(github.event.issue.body, '<!-- GMVPN_FORCE_RUN_REQUEST ') }}
       request_created_at: ${{ contains(github.event.issue.body, '<!-- GMVPN_FORCE_RUN_REQUEST ') && github.event.issue.created_at || '' }}
+    secrets: inherit
 
   close-request:
     needs: run-backend
