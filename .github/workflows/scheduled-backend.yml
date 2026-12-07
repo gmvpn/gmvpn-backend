@@ -21,6 +21,25 @@ on:
         description: "Creation timestamp of an idempotent Probe wake-up Issue"
         required: false
         type: string
+    secrets:
+      DATA_REPO_TOKEN:
+        required: true
+      SUBSCRIPTION_TOKEN:
+        required: true
+      TG_API_ID:
+        required: false
+      TG_API_HASH:
+        required: false
+      TG_SESSION_STRING:
+        required: false
+      TG_PROXY_HOST:
+        required: false
+      TG_PROXY_PORT:
+        required: false
+      TG_PROXY_USER:
+        required: false
+      TG_PROXY_PASS:
+        required: false
 
 permissions:
   contents: write
