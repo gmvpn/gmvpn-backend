@@ -376,6 +376,32 @@ class ProbeGitHubQueueTests(unittest.TestCase):
             "phone-first",
         )
 
+    def test_renewed_claim_remains_valid_after_original_lease_expires(self):
+        now = datetime.now(timezone.utc)
+        iso = lambda value: value.isoformat().replace("+00:00", "Z")
+        original = {
+            "probe_id": "phone-1",
+            "claimed_at": iso(now - timedelta(hours=2)),
+            "lease_until": iso(now - timedelta(minutes=5)),
+        }
+        renewal = {
+            "probe_id": "phone-1",
+            "claimed_at": iso(now - timedelta(minutes=4)),
+            "lease_until": iso(now + timedelta(minutes=56)),
+        }
+        comments = [
+            {"body": CLAIM_MARKER + json.dumps(original), "created_at": iso(now - timedelta(hours=2))},
+            {"body": CLAIM_MARKER + json.dumps(renewal), "created_at": iso(now - timedelta(minutes=4))},
+        ]
+        queue = ProbeGitHubQueue(
+            database=object(), repository="gmvpn/gmvpn-backend", token="test"
+        )
+        winner = queue._claim_for_result(
+            comments, {"probe_id": "phone-1", "submitted_at": iso(now)}
+        )
+        self.assertIsNotNone(winner)
+        self.assertEqual(winner["claimed_at"], renewal["claimed_at"])
+
     def test_issue_payload_parser_rejects_malformed_comments(self):
         queue = ProbeGitHubQueue(database=object(), repository="gmvpn/gmvpn-backend", token="test")
         self.assertIsNone(queue._issue_payload("no marker"))
