@@ -110,7 +110,9 @@ def run_telegram_discovery(database: Database, since: str):
         str(script),
         "--mode", "automatic",
         "--since", since,
-        "--max-messages", os.getenv("TG_DISCOVERY_MAX_MESSAGES", "160"),
+        "--lookback-minutes", "60",
+        "--max-messages", os.getenv("TG_DISCOVERY_MAX_MESSAGES", "280"),
+        "--per-query-limit", os.getenv("TG_DISCOVERY_PER_QUERY_LIMIT", "40"),
         "--max-configs", os.getenv("TG_DISCOVERY_MAX_CONFIGS", "100"),
         "--timeout-seconds", os.getenv("TG_DISCOVERY_TIMEOUT_SECONDS", "60"),
     ]
