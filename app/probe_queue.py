@@ -363,14 +363,27 @@ class ProbeGitHubQueue:
                 claim = self._claim_for_result(comments, result)
                 if not claim:
                     continue
+                # Do not reset a completed DB row to claimed on a replay.
+                if self._already_persisted_result(
+                    job_id, item["link_hash"], result.get("probe_id")
+                ):
+                    accepted.add(job_id)
+                    continue
                 self.database.update_probe_job(job_id, "claimed", claim["probe_id"])
                 try:
                     saved = self.database.save_probe_result(job_id, item["link_hash"], result)
-                    # save_probe_result returns False for an existing row. A
-                    # matching row is an idempotent success, not a partial batch.
-                    if saved or self._already_persisted_result(
+                    # A concurrent synchronizer may have committed between the
+                    # pre-check and insert; confirm the same identity and restore
+                    # the completed job state if that race occurred.
+                    if saved:
+                        accepted.add(job_id)
+                    elif self._already_persisted_result(
                         job_id, item["link_hash"], result.get("probe_id")
                     ):
+                        self.database.update_probe_job(
+                            job_id, "completed", claim["probe_id"],
+                            json.dumps(result, ensure_ascii=False)
+                        )
                         accepted.add(job_id)
                 except (TypeError, ValueError):
                     LOG.exception("Rejected Probe result job=%s issue=%s", job_id, issue["number"])
