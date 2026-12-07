@@ -24,6 +24,3 @@ jobs:
       TG_PROXY_PORT: ${{ secrets.TG_PROXY_PORT }}
       TG_PROXY_USER: ${{ secrets.TG_PROXY_USER }}
       TG_PROXY_PASS: ${{ secrets.TG_PROXY_PASS }}
-      TG_DISCOVERY_API_ID: ${{ secrets.TG_DISCOVERY_API_ID }}
-      TG_DISCOVERY_API_HASH: ${{ secrets.TG_DISCOVERY_API_HASH }}
-      TG_DISCOVERY_SESSION_STRING: ${{ secrets.TG_DISCOVERY_SESSION_STRING }}
