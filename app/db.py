@@ -811,6 +811,21 @@ class Database:
             """,(result["probe_id"],__import__("json").dumps(result,ensure_ascii=False),job_id))
             return True
 
+    def has_probe_result(self, job_id: str, link_hash: str, probe_id: str) -> bool:
+        """Return whether an identical result was already committed for this job.
+
+        Probe batch synchronization is retried from GitHub comments. This
+        identity check makes a previously committed row count as accepted on
+        retry without allowing a conflicting result to be silently treated as
+        idempotent.
+        """
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM probe_results WHERE job_id=? AND link_hash=? AND probe_id=?",
+                (job_id, link_hash, probe_id),
+            ).fetchone()
+            return row is not None
+
     def get_probe_result_count(self) -> int:
         with self.connect() as conn:
             row = conn.execute("SELECT COUNT(*) AS n FROM probe_results").fetchone()
