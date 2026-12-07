@@ -40,12 +40,6 @@ on:
         required: false
       TG_PROXY_PASS:
         required: false
-      TG_DISCOVERY_API_ID:
-        required: false
-      TG_DISCOVERY_API_HASH:
-        required: false
-      TG_DISCOVERY_SESSION_STRING:
-        required: false
 
 permissions:
   contents: write
@@ -171,9 +165,6 @@ jobs:
           TG_PROXY_USER: ${{ secrets.TG_PROXY_USER }}
           TG_PROXY_PASS: ${{ secrets.TG_PROXY_PASS }}
           TG_PROXY_RDNS: "true"
-          TG_DISCOVERY_API_ID: ${{ secrets.TG_DISCOVERY_API_ID }}
-          TG_DISCOVERY_API_HASH: ${{ secrets.TG_DISCOVERY_API_HASH }}
-          TG_DISCOVERY_SESSION_STRING: ${{ secrets.TG_DISCOVERY_SESSION_STRING }}
           TG_DISCOVERY_MAX_MESSAGES: "160"
           TG_DISCOVERY_MAX_CONFIGS: "100"
           TG_DISCOVERY_TIMEOUT_SECONDS: "60"
