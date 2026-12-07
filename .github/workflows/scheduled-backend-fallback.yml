@@ -14,3 +14,4 @@ jobs:
     uses: ./.github/workflows/scheduled-backend.yml
     with:
       force: false
+    secrets: inherit
