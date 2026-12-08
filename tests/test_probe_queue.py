@@ -191,14 +191,25 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "preserve the Health verdict"):
             self.database.save_probe_result("job-invalid", link_hash, result)
 
-    def test_subscription_uses_probe_download_pass_or_positive_speed_only(self):
+    def test_subscription_requires_40_kbps_in_one_of_two_latest_results(self):
         link_hash = self.add_pass_config()
         self.add_mobile_result("job-speed-fail-positive", link_hash, 201, speed="FAIL")
         with self.database.connect() as conn:
             conn.execute(
-                "UPDATE probe_results SET speed_kbps=0.5 WHERE job_id='job-speed-fail-positive'"
+                "UPDATE probe_results SET speed_kbps=39.9 WHERE job_id='job-speed-fail-positive'"
             )
-        # Positive measured proxy-download speed is sufficient even with a FAIL verdict.
+        # A single positive result below 40 KB/s must not be published.
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+        older = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat().replace("+00:00", "Z")
+        with self.database.connect() as conn:
+            conn.execute(
+                """INSERT INTO probe_results(
+                    job_id,link_hash,probe_id,overall_status,health_status,speed_status,
+                    speed_kbps,submitted_at
+                ) VALUES('job-speed-qualifies',?,'phone-1','PASS','PASS','FAIL',40,?)""",
+                (link_hash, older),
+            )
+        # Exactly 40 KB/s in either of the two latest results qualifies.
         self.assertEqual(self.database.get_ranked_subscription_configs(), [
             "vless://fixture@example.com:443?security=tls"
         ])
