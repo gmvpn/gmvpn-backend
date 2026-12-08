@@ -11,6 +11,7 @@ from app.github_subscription import GitHubSubscriptionCollector
 from app.scraper import TelegramScraper
 from app.subscription_publisher import GitHubSubscriptionPublisher
 from app.probe_queue import ProbeGitHubQueue
+from app.deduplicator import calculate_dedup_hash
 from app.tester import ConfigTester
 from publish_scheduler_status import publish_scheduler_status
 
@@ -62,6 +63,67 @@ def enqueue_probe_jobs_until_empty(probe_queue, limit):
         if created <= 0:
             return total_issue_batches
         total_issue_batches += created
+
+
+def refill_subscription_pool(database, settings, target=None):
+    """Fetch fresh upstream subscription entries whenever the backend pool has vacancies."""
+    target = target if target is not None else max(
+        1, min(int(os.getenv("MIN_BACKEND_CONFIG_POOL", "50")), 500)
+    )
+    active = int(database.get_config_stats().get("active", 0))
+    needed = max(0, target - active)
+    if needed <= 0:
+        return 0
+
+    print(
+        f"📥 Backend config pool below target: active={active}, "
+        f"target={target}, vacancies={needed}; requesting subscriptions",
+        flush=True,
+    )
+    collector = GitHubSubscriptionCollector(settings, database)
+    try:
+        rows = collector.collect_rows()
+    except Exception as exc:
+        print(
+            f"⚠️ Subscription pool refill failed: {type(exc).__name__}: {exc}",
+            flush=True,
+        )
+        return 0
+    if not rows:
+        print("⚠️ Subscription pool refill returned no configs", flush=True)
+        return 0
+
+    hashes = [database.hash_link(row[0]) for row in rows]
+    dedup_hashes = [
+        value for value in (calculate_dedup_hash(row[0]) for row in rows) if value
+    ]
+    existing_exact, existing_semantic = database.get_existing_config_identities(
+        hashes, dedup_hashes
+    )
+    selected = []
+    for row in rows:
+        link = row[0]
+        link_hash = database.hash_link(link)
+        dedup_hash = calculate_dedup_hash(link)
+        if link_hash in existing_exact or (
+            dedup_hash is not None and dedup_hash in existing_semantic
+        ):
+            continue
+        selected.append(row)
+        existing_exact.add(link_hash)
+        if dedup_hash:
+            existing_semantic.add(dedup_hash)
+        if len(selected) >= needed:
+            break
+
+    if selected:
+        database.batch_insert_configs(selected)
+    print(
+        f"📥 Subscription pool refill inserted={len(selected)} "
+        f"active_before={active} target={target}",
+        flush=True,
+    )
+    return len(selected)
 
 
 def replace_failed_configs(database, settings, tester, attempted_old_hashes=None):
@@ -305,6 +367,7 @@ async def run_operation(settings: Settings, database: Database):
             )
 
     database.delete_expired_configs(max_age_hours=24)
+    refill_subscription_pool(database, settings)
     tester = ConfigTester(database)
     publisher = GitHubSubscriptionPublisher(settings, database)
     replacement_attempted_old_hashes = set()
