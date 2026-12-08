@@ -843,6 +843,27 @@ class Database:
             """, (window,max(1,min(int(limit),100)))).fetchall()
             return [dict(row) for row in rows]
 
+    def is_subscription_replacement_candidate(self, link: str, old_link_hash: str) -> bool:
+        """Return whether a feed entry is new or an unverified existing row."""
+        if not link:
+            return False
+        link_hash = self.hash_link(link)
+        dedup_hash = calculate_dedup_hash(link)
+        window = max(1, int(self.settings.max_fail_streak))
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT link_hash,last_status,fail_streak FROM raw_configs "
+                "WHERE link_hash=? OR (? IS NOT NULL AND dedup_hash=?) LIMIT 1",
+                (link_hash,dedup_hash,dedup_hash),
+            ).fetchone()
+        if not row:
+            return True
+        return (
+            row["link_hash"] != old_link_hash and
+            row["last_status"] != "pass" and
+            int(row["fail_streak"] or 0) < window
+        )
+
     def replace_failed_config(
         self, old_link_hash: str, new_link: str, protocol: str, channel: str,
         result: dict, message_id=None, message_date=None, test_core="xray",
