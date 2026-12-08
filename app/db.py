@@ -517,16 +517,10 @@ class Database:
         with self.connect() as conn:
             ids = [row["id"] for row in conn.execute("""
                 SELECT r.id FROM raw_configs r
-                WHERE (r.last_status='unknown' AND datetime(r.first_seen)<datetime('now',?))
-                   OR (r.last_status='fail' AND (
-                       SELECT MAX(c.checked_at) FROM config_checks c
-                       WHERE c.link_hash=r.link_hash
-                   ) IS NOT NULL AND datetime((
-                       SELECT MAX(c.checked_at) FROM config_checks c
-                       WHERE c.link_hash=r.link_hash
-                   ))<datetime('now',?))
+                WHERE r.last_status='unknown'
+                  AND datetime(r.first_seen)<datetime('now',?)
                 ORDER BY r.id
-            """, (modifier, modifier)).fetchall()]
+            """, (modifier,)).fetchall()]
             if not ids:
                 print("🧹 cleanup: no configs eligible for deletion")
                 return 0
