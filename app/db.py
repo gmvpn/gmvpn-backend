@@ -872,18 +872,29 @@ class Database:
             # Never treat a duplicate of the failed config or an already-known
             # config as a fresh replacement. The candidate must add a new identity.
             duplicate = conn.execute(
-                "SELECT link_hash FROM raw_configs WHERE link_hash=? OR "
+                "SELECT link_hash,last_status,fail_streak FROM raw_configs WHERE link_hash=? OR "
                 "(? IS NOT NULL AND dedup_hash=?) LIMIT 1",
                 (new_link_hash,new_dedup_hash,new_dedup_hash),
             ).fetchone()
             if duplicate:
-                conn.rollback()
-                return False
+                # The regular cycle may already have ingested this subscription
+                # entry. Reuse it only if it is not already healthy and has not
+                # itself reached the replacement threshold.
+                if (
+                    duplicate["link_hash"] == old_link_hash or
+                    duplicate["last_status"] == "pass" or
+                    int(duplicate["fail_streak"] or 0) >= window
+                ):
+                    conn.rollback()
+                    return False
+                new_link_hash = duplicate["link_hash"]
+            else:
+                with conn.cursor() as cur:
+                    new_link_hash = self._upsert_config_cursor(
+                        cur,new_link,protocol,channel,message_id,message_date
+                    )
 
             now = _db_timestamp()
-            self._upsert_config_cursor(
-                conn.cursor(),new_link,protocol,channel,message_id,message_date
-            )
             conn.execute("""
                 INSERT INTO config_checks(
                     link_hash,status,latency_ms,probe_latency_ms,
