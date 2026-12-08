@@ -892,27 +892,33 @@ class Database:
 
 
     def get_ranked_subscription_configs(self, limit: int = 500) -> List[str]:
-        """Return configs whose latest Probe proxy-download result is PASS or has positive speed, within 24 hours."""
+        """Return configs with >=40 KB/s in at least one of their two latest Probe speed tests; latest result must be within 24 hours."""
         with self.connect() as conn:
             rows = conn.execute("""
-                WITH latest_probe AS (
-                    SELECT link_hash,speed_status,speed_kbps,submitted_at,
+                WITH ranked_probe AS (
+                    SELECT link_hash,speed_kbps,submitted_at,
                            ROW_NUMBER() OVER (
                                PARTITION BY link_hash
                                ORDER BY submitted_at DESC,received_at DESC,id DESC
                            ) AS rn
                     FROM probe_results
+                ),
+                recent_probe AS (
+                    SELECT link_hash,
+                           MAX(CASE WHEN rn <= 2 THEN COALESCE(speed_kbps,0) ELSE 0 END) AS best_recent_speed,
+                           MAX(CASE WHEN rn = 1 THEN submitted_at END) AS latest_submitted_at,
+                           MAX(CASE WHEN rn = 1 THEN speed_kbps END) AS latest_speed
+                    FROM ranked_probe
+                    WHERE rn <= 2
+                    GROUP BY link_hash
                 )
                 SELECT r.link
                 FROM raw_configs r
-                JOIN latest_probe p ON p.link_hash=r.link_hash AND p.rn=1
-                WHERE p.submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
-                  AND (
-                      UPPER(COALESCE(p.speed_status,''))='PASS'
-                      OR COALESCE(p.speed_kbps,0)>0
-                  )
-                ORDER BY COALESCE(p.speed_kbps,0) DESC,
-                         CASE WHEN UPPER(COALESCE(p.speed_status,''))='PASS' THEN 1 ELSE 0 END DESC,
+                JOIN recent_probe p ON p.link_hash=r.link_hash
+                WHERE p.latest_submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
+                  AND p.best_recent_speed >= 40
+                ORDER BY COALESCE(p.latest_speed,0) DESC,
+                         p.best_recent_speed DESC,
                          r.id ASC
                 LIMIT ?
             """, (max(0, int(limit)),)).fetchall()
