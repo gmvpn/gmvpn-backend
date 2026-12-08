@@ -137,16 +137,19 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         self.assertEqual(stats["statuses"]["inconclusive"], 1)
         self.assertEqual(stats["definitive_statuses"]["fail"], 1)
 
-    def test_three_latest_attempts_without_pass_delete_config_even_with_inconclusive(self):
+    def test_two_failures_with_intervening_inconclusive_are_retained(self):
         link_hash = self.add_pass_config()
         self.database.mark_config_result(link_hash, "fail", details="first failure")
         self.database.mark_config_result(link_hash, "inconclusive", details="network interruption")
         self.database.mark_config_result(link_hash, "fail", details="second failure")
         with self.database.connect() as conn:
             row = conn.execute(
-                "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
+                "SELECT fail_streak,last_status FROM raw_configs WHERE link_hash=?", (link_hash,)
             ).fetchone()
-        self.assertIsNone(row)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["fail_streak"], 2)
+        self.assertEqual(row["last_status"], "fail")
+        self.assertEqual(self.database.get_replacement_candidates(), [])
 
     def test_health_pass_is_overall_pass_even_when_speed_fails(self):
         link_hash = self.add_pass_config()
