@@ -890,8 +890,9 @@ class Database:
                 conn.rollback()
                 return False
 
-            # Never treat a duplicate of the failed config or an already-known
-            # config as a fresh replacement. The candidate must add a new identity.
+            # A feed entry may already have been ingested by the normal cycle.
+            # Promote only an unverified existing row; never replace with an
+            # already-healthy config or another config at the failure threshold.
             duplicate = conn.execute(
                 "SELECT link_hash,last_status,fail_streak FROM raw_configs WHERE link_hash=? OR "
                 "(? IS NOT NULL AND dedup_hash=?) LIMIT 1",
