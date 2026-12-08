@@ -11,7 +11,6 @@ from app.github_subscription import GitHubSubscriptionCollector
 from app.scraper import TelegramScraper
 from app.subscription_publisher import GitHubSubscriptionPublisher
 from app.probe_queue import ProbeGitHubQueue
-from app.deduplicator import calculate_dedup_hash
 from app.tester import ConfigTester
 from publish_scheduler_status import publish_scheduler_status
 
@@ -63,189 +62,6 @@ def enqueue_probe_jobs_until_empty(probe_queue, limit):
         if created <= 0:
             return total_issue_batches
         total_issue_batches += created
-
-
-def refill_subscription_pool(database, settings, target=None):
-    """Fetch fresh upstream subscription entries whenever the backend pool has vacancies."""
-    target = target if target is not None else max(
-        1, min(int(os.getenv("MIN_BACKEND_CONFIG_POOL", "50")), 500)
-    )
-    active = int(database.get_config_stats().get("active", 0))
-    needed = max(0, target - active)
-    if needed <= 0:
-        return 0
-
-    print(
-        f"📥 Backend config pool below target: active={active}, "
-        f"target={target}, vacancies={needed}; requesting subscriptions",
-        flush=True,
-    )
-    collector = GitHubSubscriptionCollector(settings, database)
-    try:
-        rows = collector.collect_rows()
-    except Exception as exc:
-        print(
-            f"⚠️ Subscription pool refill failed: {type(exc).__name__}: {exc}",
-            flush=True,
-        )
-        return 0
-    if not rows:
-        print("⚠️ Subscription pool refill returned no configs", flush=True)
-        return 0
-
-    hashes = [database.hash_link(row[0]) for row in rows]
-    dedup_hashes = [
-        value for value in (calculate_dedup_hash(row[0]) for row in rows) if value
-    ]
-    existing_exact, existing_semantic = database.get_existing_config_identities(
-        hashes, dedup_hashes
-    )
-    selected = []
-    for row in rows:
-        link = row[0]
-        link_hash = database.hash_link(link)
-        dedup_hash = calculate_dedup_hash(link)
-        if link_hash in existing_exact or (
-            dedup_hash is not None and dedup_hash in existing_semantic
-        ):
-            continue
-        selected.append(row)
-        existing_exact.add(link_hash)
-        if dedup_hash:
-            existing_semantic.add(dedup_hash)
-        if len(selected) >= needed:
-            break
-
-    if selected:
-        database.batch_insert_configs(selected)
-    print(
-        f"📥 Subscription pool refill inserted={len(selected)} "
-        f"active_before={active} target={target}",
-        flush=True,
-    )
-    return len(selected)
-
-
-def replace_failed_configs(database, settings, tester, attempted_old_hashes=None):
-    """Fetch the source subscriptions and replace only after a new Xray Health PASS."""
-    attempted_old_hashes = attempted_old_hashes if attempted_old_hashes is not None else set()
-    due = [
-        item for item in database.get_replacement_candidates(limit=50)
-        if item["link_hash"] not in attempted_old_hashes
-    ]
-    if not due:
-        return 0
-    if not tester.internet_monitor.confirm_online():
-        print("⏸️ Subscription replacement paused; direct internet is unavailable", flush=True)
-        return 0
-
-    # This is deliberately a fresh source fetch, not the public output feed.
-    # No failed row is deleted unless one of these fetched entries passes Xray Health.
-    collector = GitHubSubscriptionCollector(settings, database)
-    try:
-        feed_rows = collector.collect_rows()
-    except Exception as exc:
-        print(
-            f"⚠️ Subscription replacement fetch failed; failed configs retained: "
-            f"{type(exc).__name__}: {exc}",
-            flush=True,
-        )
-        return 0
-
-    if not feed_rows:
-        print(
-            f"⚠️ Subscription replacement returned no candidates; "
-            f"retaining {len(due)} failed configs",
-            flush=True,
-        )
-        attempted_old_hashes.update(item["link_hash"] for item in due)
-        return 0
-
-    max_candidates = max(
-        1, min(int(os.getenv("REPLACEMENT_MAX_CANDIDATES_PER_FAILED_CONFIG", "5")), 20)
-    )
-    attempted_feed_hashes = set()
-    replaced_count = 0
-
-    for old in due:
-        old_hash = old["link_hash"]
-        attempted_old_hashes.add(old_hash)
-        attempts = 0
-        replacement_found = False
-
-        for link, _source_hash, protocol, source, message_id, message_date in feed_rows:
-            candidate_hash = database.hash_link(link)
-            if candidate_hash in attempted_feed_hashes:
-                continue
-            if not database.is_subscription_replacement_candidate(link, old_hash):
-                continue
-
-            attempted_feed_hashes.add(candidate_hash)
-            attempts += 1
-            if not tester.internet_monitor.confirm_online():
-                print("⏸️ Subscription replacement stopped; direct internet was lost", flush=True)
-                return replaced_count
-
-            print(
-                f"🔁 Replacement candidate test: old={old_hash[:12]} "
-                f"protocol={protocol} source={source}",
-                flush=True,
-            )
-            try:
-                result = tester.test_link(link, stage="health")
-            except Exception as exc:
-                result = {
-                    "status": "inconclusive",
-                    "details": f"Replacement health test error: {type(exc).__name__}: {exc}",
-                }
-
-            status = str(result.get("status", "inconclusive")).lower()
-            print(
-                f"🔎 Replacement candidate result: old={old_hash[:12]} "
-                f"candidate={candidate_hash[:12]} status={status}",
-                flush=True,
-            )
-            if status != "pass":
-                if attempts >= max_candidates:
-                    break
-                continue
-
-            committed = database.replace_failed_config(
-                old_link_hash=old_hash,
-                new_link=link,
-                protocol=protocol,
-                channel=source,
-                message_id=message_id,
-                message_date=message_date,
-                result=result,
-                test_core=tester.test_core,
-            )
-            if committed:
-                replaced_count += 1
-                replacement_found = True
-                print(
-                    f"✅ Replacement committed: old={old_hash[:12]} "
-                    f"new={candidate_hash[:12]}; old config deleted after new PASS",
-                    flush=True,
-                )
-                break
-
-            print(
-                f"⚠️ Replacement candidate could not be committed; "
-                f"old={old_hash[:12]} remains in database",
-                flush=True,
-            )
-            if attempts >= max_candidates:
-                break
-
-        if not replacement_found:
-            print(
-                f"⏳ No verified replacement found for {old_hash[:12]} "
-                f"after {attempts} candidates; old config retained for next cycle",
-                flush=True,
-            )
-
-    return replaced_count
 
 
 def publish_after_probe_sync(probe_queue, publisher, limit):
@@ -367,15 +183,8 @@ async def run_operation(settings: Settings, database: Database):
             )
 
     database.delete_expired_configs(max_age_hours=24)
-    refill_subscription_pool(database, settings)
     tester = ConfigTester(database)
     publisher = GitHubSubscriptionPublisher(settings, database)
-    replacement_attempted_old_hashes = set()
-    replaced_at_start = replace_failed_configs(
-        database, settings, tester, replacement_attempted_old_hashes
-    )
-    if replaced_at_start:
-        checkpoint_database(database)
     total_tested = 0
     batch_number = 0
     published_sha = None
@@ -391,12 +200,6 @@ async def run_operation(settings: Settings, database: Database):
             batch_number += 1
             total_tested += tested
             print(f"🧪 batch={batch_number}, tested={tested}, total={total_tested}", flush=True)
-
-            replaced = replace_failed_configs(
-                database, settings, tester, replacement_attempted_old_hashes
-            )
-            if replaced:
-                checkpoint_database(database)
 
             # Persist the completed batch before publishing it. If publication fails,
             # the database checkpoint remains durable and the next run can retry.

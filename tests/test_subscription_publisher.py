@@ -81,12 +81,6 @@ class ScheduledRunnerPublishingTests(unittest.IsolatedAsyncioTestCase):
             def delete_expired_configs(self, max_age_hours):
                 events.append(("cleanup", max_age_hours))
 
-            def get_config_stats(self):
-                return {"active": 50}
-
-            def get_replacement_candidates(self, limit=50):
-                return []
-
         class FakeTester:
             def __init__(self, database):
                 self.internet_monitor = SimpleNamespace(confirm_online=lambda: True)
