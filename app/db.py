@@ -260,23 +260,8 @@ class Database:
                         "UPDATE raw_configs SET last_status=?,fail_streak=?,pass_streak=0,is_active=1 WHERE link_hash=?",
                         (latest_status, fail_streak, link_hash),
                     )
-                cur.execute("""
-                    WITH recent AS (
-                        SELECT link_hash,status,
-                               ROW_NUMBER() OVER (
-                                   PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
-                               ) AS rn
-                        FROM config_checks
-                    )
-                    DELETE FROM raw_configs
-                    WHERE link_hash IN (
-                        SELECT link_hash FROM recent
-                        WHERE rn<=?
-                        GROUP BY link_hash
-                        HAVING COUNT(*)=? AND
-                               SUM(CASE WHEN status='pass' THEN 1 ELSE 0 END)=0
-                    )
-                """, (self.settings.max_fail_streak, self.settings.max_fail_streak))
+                # Failed configs are retained until a subscription replacement
+                # has been fetched, health-verified and committed atomically.
 
     def ensure_dedup_schema(self):
         with self.connect() as conn:
@@ -583,17 +568,8 @@ class Database:
                     status,test_core,latency_ms,probe_latency_ms,download_speed_kbps,
                     test_duration_ms,status,status,link_hash
                 ))
-            # Delete only when the latest N recorded attempts contain no PASS.
-            # INCONCLUSIVE counts as an attempt in this rolling window, but it
-            # never increments the FAIL streak or overwrites the last verdict.
-            window = max(1, int(self.settings.max_fail_streak))
-            recent = conn.execute(
-                "SELECT status FROM config_checks WHERE link_hash=? "
-                "ORDER BY checked_at DESC,id DESC LIMIT ?",
-                (link_hash, window),
-            ).fetchall()
-            if len(recent) == window and not any(row["status"] == "pass" for row in recent):
-                conn.execute("DELETE FROM raw_configs WHERE link_hash=?", (link_hash,))
+            # Do not delete here. A replacement must be fetched and verified
+            # before the old config can be removed.
             # INCONCLUSIVE remains in immutable config_checks history and does
             # not overwrite a definitive PASS/FAIL, its metrics, or either streak.
 
@@ -860,26 +836,105 @@ class Database:
                 WHERE link_hash IN ({marks})
             """, hashes)
 
-    def archive_failed(self):
+    def get_replacement_candidates(self, limit: int = 50) -> List[dict]:
+        """Return configs with the configured consecutive definitive FAIL streak."""
         window = max(1, int(self.settings.max_fail_streak))
         with self.connect() as conn:
+            rows = conn.execute("""
+                SELECT link,link_hash,protocol,channel,fail_streak,last_status
+                FROM raw_configs
+                WHERE is_active=1 AND fail_streak>=? AND last_status='fail'
+                ORDER BY fail_streak DESC,last_seen ASC,id ASC
+                LIMIT ?
+            """, (window,max(1,min(int(limit),100)))).fetchall()
+            return [dict(row) for row in rows]
+
+    def replace_failed_config(
+        self, old_link_hash: str, new_link: str, protocol: str, channel: str,
+        result: dict, message_id=None, message_date=None, test_core="xray",
+    ) -> bool:
+        """Atomically persist a verified replacement before deleting its failed predecessor."""
+        if not isinstance(result,dict) or str(result.get("status","")).lower() != "pass":
+            return False
+        if not old_link_hash or not new_link or not protocol or not channel:
+            return False
+
+        new_link_hash = self.hash_link(new_link)
+        new_dedup_hash = calculate_dedup_hash(new_link)
+        if new_link_hash == old_link_hash:
+            return False
+
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            window = max(1, int(self.settings.max_fail_streak))
+            old = conn.execute(
+                "SELECT fail_streak,last_status FROM raw_configs WHERE link_hash=? AND is_active=1",
+                (old_link_hash,),
+            ).fetchone()
+            if not old or old["fail_streak"] < window or old["last_status"] != "fail":
+                conn.rollback()
+                return False
+
+            # Never treat a duplicate of the failed config or an already-known
+            # config as a fresh replacement. The candidate must add a new identity.
+            duplicate = conn.execute(
+                "SELECT link_hash FROM raw_configs WHERE link_hash=? OR "
+                "(? IS NOT NULL AND dedup_hash=?) LIMIT 1",
+                (new_link_hash,new_dedup_hash,new_dedup_hash),
+            ).fetchone()
+            if duplicate:
+                conn.rollback()
+                return False
+
+            now = _db_timestamp()
+            self._upsert_config_cursor(
+                conn.cursor(),new_link,protocol,channel,message_id,message_date
+            )
             conn.execute("""
-                WITH recent AS (
-                    SELECT link_hash,status,
-                           ROW_NUMBER() OVER (
-                               PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
-                           ) AS rn
-                    FROM config_checks
-                )
-                DELETE FROM raw_configs
-                WHERE link_hash IN (
-                    SELECT link_hash FROM recent
-                    WHERE rn<=?
-                    GROUP BY link_hash
-                    HAVING COUNT(*)=? AND
-                           SUM(CASE WHEN status='pass' THEN 1 ELSE 0 END)=0
-                )
-            """, (window, window))
+                INSERT INTO config_checks(
+                    link_hash,status,latency_ms,probe_latency_ms,
+                    download_speed_kbps,test_duration_ms,details,checked_at
+                ) VALUES(?,'pass',?,?,?,?,?,?)
+            """,(
+                new_link_hash,
+                result.get("latency_ms"),
+                result.get("probe_latency_ms"),
+                result.get("download_speed_kbps"),
+                result.get("test_duration_ms"),
+                result.get("details","subscription replacement health PASS"),
+                now,
+            ))
+            conn.execute("""
+                UPDATE raw_configs SET last_status='pass',last_test_core=?,
+                    latency_ms=?,probe_latency_ms=?,download_speed_kbps=?,
+                    test_duration_ms=?,pass_streak=1,fail_streak=0,is_active=1
+                WHERE link_hash=?
+            """,(
+                test_core,result.get("latency_ms"),result.get("probe_latency_ms"),
+                result.get("download_speed_kbps"),result.get("test_duration_ms"),
+                new_link_hash,
+            ))
+
+            # Delete the old row only after the new PASS row and its immutable
+            # test record are safely written in this same SQLite transaction.
+            deleted = conn.execute(
+                "DELETE FROM raw_configs WHERE link_hash=?",(old_link_hash,)
+            ).rowcount
+            if deleted != 1:
+                conn.rollback()
+                return False
+            conn.commit()
+            return True
+
+    def archive_failed(self):
+        # Compatibility no-op: failed rows are removed only by
+        # replace_failed_config after a subscription candidate passes Xray Health.
+        pending = len(self.get_replacement_candidates(limit=100))
+        print(
+            f"🧹 archive_failed deferred: {pending} configs await verified subscription replacements",
+            flush=True,
+        )
+        return 0
 
     def clean_duplicate_links(self):
         # link_hash and link are unique in the SQLite schema; this is retained
