@@ -23,12 +23,12 @@ class GitHubSubscriptionCollector:
         self.settings = settings
         self.database = database
 
-    def run_once(self) -> int:
+    def collect_rows(self):
         urls = self.settings.github_subscription_urls
 
         if not urls:
             print("ℹ️ GitHub subscriptions disabled; URL list is empty")
-            return 0
+            return []
 
         rows = []
         global_seen = set()
@@ -142,13 +142,20 @@ class GitHubSubscriptionCollector:
                 )
                 continue
 
-        if rows:
-            self.database.batch_insert_configs(rows)
-
         print(
-            f"📥 GitHub subscriptions collected "
+            f"📥 GitHub subscriptions fetched "
             f"{len(rows)} globally unique config links "
             f"from {len(urls)} subscriptions"
         )
 
+        return rows
+
+    def run_once(self) -> int:
+        rows = self.collect_rows()
+        if rows:
+            self.database.batch_insert_configs(rows)
+        print(
+            f"📥 GitHub subscriptions ingested "
+            f"{len(rows)} globally unique config links"
+        )
         return len(rows)
