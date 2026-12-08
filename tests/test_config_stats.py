@@ -137,6 +137,99 @@ class ConfigStatsTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(check["status"], "inconclusive")
 
+    def test_three_failures_are_retained_until_a_verified_replacement_exists(self):
+        old_hash = self.add_config("fixture://old-failed")
+        for _ in range(3):
+            self.database.mark_config_result(old_hash, "fail", details="proxy failed")
+
+        with self.database.connect() as conn:
+            old = conn.execute(
+                "SELECT fail_streak FROM raw_configs WHERE link_hash=?", (old_hash,)
+            ).fetchone()
+        self.assertIsNotNone(old)
+        self.assertEqual(old["fail_streak"], 3)
+        self.assertEqual(
+            [item["link_hash"] for item in self.database.get_replacement_candidates()],
+            [old_hash],
+        )
+
+        self.assertFalse(self.database.replace_failed_config(
+            old_link_hash=old_hash,
+            new_link="fixture://unverified",
+            protocol="fixture",
+            channel="subscription-test",
+            result={"status": "fail", "details": "candidate failed"},
+        ))
+        with self.database.connect() as conn:
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (old_hash,)
+            ).fetchone())
+
+    def test_verified_subscription_candidate_is_committed_before_old_config_delete(self):
+        old_hash = self.add_config("fixture://old-to-replace")
+        for _ in range(3):
+            self.database.mark_config_result(old_hash, "fail", details="proxy failed")
+
+        replacement_link = "fixture://verified-replacement"
+        committed = self.database.replace_failed_config(
+            old_link_hash=old_hash,
+            new_link=replacement_link,
+            protocol="fixture",
+            channel="subscription-test",
+            result={
+                "status": "pass",
+                "latency_ms": 24,
+                "probe_latency_ms": 30,
+                "download_speed_kbps": 0,
+                "test_duration_ms": 800,
+                "details": "Xray Health PASS",
+            },
+        )
+        self.assertTrue(committed)
+        new_hash = self.database.hash_link(replacement_link)
+        with self.database.connect() as conn:
+            old = conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (old_hash,)
+            ).fetchone()
+            new = conn.execute(
+                "SELECT last_status,fail_streak,last_test_core FROM raw_configs WHERE link_hash=?",
+                (new_hash,),
+            ).fetchone()
+            check = conn.execute(
+                "SELECT status,details FROM config_checks WHERE link_hash=? ORDER BY id DESC LIMIT 1",
+                (new_hash,),
+            ).fetchone()
+        self.assertIsNone(old)
+        self.assertEqual(new["last_status"], "pass")
+        self.assertEqual(new["fail_streak"], 0)
+        self.assertEqual(new["last_test_core"], "xray")
+        self.assertEqual(check["status"], "pass")
+        self.assertIn("Health PASS", check["details"])
+
+    def test_existing_unverified_subscription_entry_can_be_promoted_to_replacement(self):
+        old_hash = self.add_config("fixture://old-existing-candidate")
+        for _ in range(3):
+            self.database.mark_config_result(old_hash, "fail")
+        replacement_hash = self.add_config("fixture://already-ingested-candidate")
+        self.assertTrue(self.database.is_subscription_replacement_candidate(
+            "fixture://already-ingested-candidate", old_hash
+        ))
+        committed = self.database.replace_failed_config(
+            old_link_hash=old_hash,
+            new_link="fixture://already-ingested-candidate",
+            protocol="fixture",
+            channel="subscription-test",
+            result={"status": "pass", "details": "Health PASS"},
+        )
+        self.assertTrue(committed)
+        with self.database.connect() as conn:
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (old_hash,)
+            ).fetchone())
+            self.assertEqual(conn.execute(
+                "SELECT last_status FROM raw_configs WHERE link_hash=?", (replacement_hash,)
+            ).fetchone()["last_status"], "pass")
+
     def test_database_returns_totals_and_counts_by_status(self):
         self.add_config("fixture://pass", "pass")
         self.add_config("fixture://fail", "fail")
@@ -168,10 +261,14 @@ class ConfigStatsTests(unittest.TestCase):
             conn.execute("UPDATE config_checks SET checked_at=? WHERE link_hash=?", (old, fail_hash))
         with patch("builtins.print"):
             deleted = self.database.delete_expired_configs(max_age_hours=24)
-        self.assertEqual(deleted, 2)
+        self.assertEqual(deleted, 1)
         with self.database.connect() as conn:
             remaining = conn.execute("SELECT COUNT(*) AS n FROM raw_configs").fetchone()["n"]
-        self.assertEqual(remaining, 0)
+            retained_fail = conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (fail_hash,)
+            ).fetchone()
+        self.assertEqual(remaining, 1)
+        self.assertIsNotNone(retained_fail)
 
 
     def test_ranked_subscription_uses_only_recent_probe_download_results(self):
