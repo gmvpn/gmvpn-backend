@@ -55,26 +55,24 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
             )
         return link
 
-    def test_only_latest_probe_download_pass_or_positive_speed_is_required(self):
+    def test_one_of_two_latest_results_must_reach_40_kbps_regardless_of_verdict(self):
         pass_zero = self.add_probe("pass-zero", "PASS", 0)
         fail_positive = self.add_probe("fail-positive", "FAIL", 0.25)
         inconclusive_positive = self.add_probe("inconclusive-positive", "INCONCLUSIVE", 1.5)
         fail_zero = self.add_probe("fail-zero", "FAIL", 0)
         no_status_positive = self.add_probe("unknown-positive", None, 2.0)
+        qualifying = self.add_probe("fail-over-threshold", "FAIL", 40.0)
         published = self.database.get_ranked_subscription_configs(limit=50)
-        self.assertEqual(
-            set(published),
-            {pass_zero, fail_positive, inconclusive_positive, no_status_positive},
-        )
+        self.assertEqual(set(published), {qualifying})
 
     def test_probe_result_older_than_24_hours_is_not_publishable(self):
         stale = self.add_probe("stale", "PASS", 100, age_hours=24.1)
-        fresh = self.add_probe("fresh", "FAIL", 0.01, age_hours=23.9)
+        fresh = self.add_probe("fresh", "FAIL", 40.0, age_hours=23.9)
         published = self.database.get_ranked_subscription_configs(limit=50)
         self.assertNotIn(stale, published)
         self.assertIn(fresh, published)
 
-    def test_latest_probe_result_controls_eligibility(self):
+    def test_older_of_two_latest_qualifying_results_still_allows_publication(self):
         link = self.add_probe("latest-controls", "PASS", 50, age_hours=2)
         link_hash = self.database.hash_link(link)
         newer = (self.now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -86,13 +84,19 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
                 ) VALUES('newest-result',?,'probe-test','FAIL','FAIL','FAIL',0,?)""",
                 (link_hash, newer),
             )
-        self.assertNotIn(link, self.database.get_ranked_subscription_configs())
+        self.assertIn(link, self.database.get_ranked_subscription_configs())
 
     def test_backend_health_network_and_job_state_do_not_filter_probe_downloads(self):
         link = self.add_probe(
             "independent", "FAIL", 3.2, backend_status="fail",
             health_status="FAIL", network_json=None, create_job=False
         )
+        link_hash = self.database.hash_link(link)
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE probe_results SET speed_kbps=40 WHERE link_hash=?",
+                (link_hash,),
+            )
         self.assertIn(link, self.database.get_ranked_subscription_configs())
 
 
