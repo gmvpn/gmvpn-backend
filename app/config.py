@@ -19,6 +19,9 @@ DEFAULT_SUBSCRIPTION_URLS = [
     "https://raw.githubusercontent.com/cbusifabcap/daily_free_vpn/refs/heads/main/Z.txt",
     "https://raw.githubusercontent.com/Andrejewild/hiddify-singbox-configs-ru/refs/heads/main/sub.txt",
     "https://raw.githubusercontent.com/Surfboardv2ray/TGParse/refs/heads/main/configtg.txt",
+    "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs.txt",
+    "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/best.txt",
+    "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt",
 ]
 
 
