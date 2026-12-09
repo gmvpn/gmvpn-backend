@@ -22,6 +22,9 @@ DEFAULT_SUBSCRIPTION_URLS = [
     "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs.txt",
     "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/best.txt",
     "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/iran.txt",
+    "https://raw.githubusercontent.com/Barabama/FreeNodes/refs/heads/main/nodes/merged.txt",
+    "https://raw.githubusercontent.com/mheidari98/.proxy/main/raw",
+    "https://raw.githubusercontent.com/Leon406/SubCrawler/main/sub/share/a11",
 ]
 
 
