@@ -14,7 +14,7 @@ from app.config_links import (
 from app.db import Database
 
 
-MAX_SUBSCRIPTION_BYTES = 5 * 1024 * 1024
+MAX_SUBSCRIPTION_BYTES = 20 * 1024 * 1024
 MAX_CONFIGS_PER_SUBSCRIPTION = 300
 
 
@@ -52,7 +52,7 @@ class GitHubSubscriptionCollector:
 
                         if len(content) > MAX_SUBSCRIPTION_BYTES:
                             print(
-                                f"⚠️ Subscription {index} exceeds 5 MB"
+                                f"⚠️ Subscription {index} exceeds 20 MB"
                             )
                             break
                     else:
