@@ -2258,6 +2258,8 @@ class ConfigTester:
                             process.close()
                         except Exception:
                             pass
+                        with start_lock:
+                            start_state["closed"] = True
                 start_finished.set()
 
         starter = threading.Thread(
