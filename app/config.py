@@ -25,6 +25,7 @@ DEFAULT_SUBSCRIPTION_URLS = [
     "https://raw.githubusercontent.com/Barabama/FreeNodes/refs/heads/main/nodes/merged.txt",
     "https://raw.githubusercontent.com/mheidari98/.proxy/main/raw",
     "https://raw.githubusercontent.com/Leon406/SubCrawler/main/sub/share/a11",
+    "https://raw.githubusercontent.com/Alirewa/v2ray-configs/main/config.txt",
 ]
 
 
