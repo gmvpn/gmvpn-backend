@@ -26,6 +26,9 @@ DEFAULT_SUBSCRIPTION_URLS = [
     "https://raw.githubusercontent.com/mheidari98/.proxy/main/raw",
     "https://raw.githubusercontent.com/Leon406/SubCrawler/main/sub/share/a11",
     "https://raw.githubusercontent.com/Alirewa/v2ray-configs/main/config.txt",
+    "https://raw.githubusercontent.com/mrdevmohamed/v2ray-configs/main/All_Configs_Sub.txt",
+    "https://raw.githubusercontent.com/drmikecrypto/PulseConfigs/main/verified/configs.txt",
+    "https://raw.githubusercontent.com/YawStar/Proxy-Hunter/main/configs/proxy_configs_tested.txt",
 ]
 
 
