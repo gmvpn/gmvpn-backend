@@ -65,18 +65,17 @@ class ProcessStartTimeoutTests(unittest.TestCase):
             },
         ):
             tester = ConfigTester(None)
-
-        with patch(
-            "app.tester.multiprocessing.get_context",
-            return_value=FakeContext(started_event),
-        ):
-            started_at = time.monotonic()
-            result = tester._run_test_with_hard_timeout(
-                "vless://uuid@example.com:443?security=tls",
-                stage="health",
-                timeout_seconds=1,
-            )
-            elapsed = time.monotonic() - started_at
+            with patch(
+                "app.tester.multiprocessing.get_context",
+                return_value=FakeContext(started_event),
+            ):
+                started_at = time.monotonic()
+                result = tester._run_test_with_hard_timeout(
+                    "vless://uuid@example.com:443?security=tls",
+                    stage="health",
+                    timeout_seconds=1,
+                )
+                elapsed = time.monotonic() - started_at
 
         self.assertEqual(result["status"], "inconclusive")
         self.assertIn("process startup timed out", result["details"])
