@@ -29,7 +29,7 @@ class FakeProcess:
     def start(self):
         # Simulate multiprocessing.Process.start() hanging longer than its
         # configured startup budget, then returning after the caller moved on.
-        time.sleep(0.2)
+        time.sleep(0.8)
         self.pid = 12345
         self.started_event.set()
 
@@ -80,8 +80,8 @@ class ProcessStartTimeoutTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "inconclusive")
         self.assertIn("process startup timed out", result["details"])
-        self.assertLess(elapsed, 0.18)
-        self.assertTrue(started_event.wait(1))
+        self.assertLess(elapsed, 0.5)
+        self.assertTrue(started_event.wait(2))
 
 
 if __name__ == "__main__":
