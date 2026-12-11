@@ -2235,7 +2235,7 @@ class ConfigTester:
 
         start_finished = threading.Event()
         start_lock = threading.Lock()
-        start_state = {"done": False, "cancel": False, "error": None}
+        start_state = {"done": False, "cancel": False, "error": None, "closed": False}
 
         def start_worker_process():
             try:
@@ -2279,6 +2279,8 @@ class ConfigTester:
                 if startup_finished and process.pid is not None:
                     _terminate_isolated_process(process)
                     process.close()
+                    with start_lock:
+                        start_state["closed"] = True
 
                 elapsed_ms = int((time.perf_counter() - started) * 1000)
                 print(
@@ -2367,7 +2369,13 @@ class ConfigTester:
                     pass
                 if process.pid is not None and process.is_alive():
                     _terminate_isolated_process(process)
-                if process.pid is not None:
+                with start_lock:
+                    should_close_process = (
+                        process.pid is not None and not start_state["closed"]
+                    )
+                    if should_close_process:
+                        start_state["closed"] = True
+                if should_close_process:
                     process.close()
 
     def run_pending_tests(self, limit: int = 100, cycle_started_at=None):
