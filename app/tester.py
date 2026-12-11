@@ -2429,6 +2429,11 @@ class ConfigTester:
 
                 def run_health_stage(item):
                     config_started = time.monotonic()
+                    print(
+                        f"🔎 CONFIG TEST START | stage=HEALTH | "
+                        f"hash={str(item['link_hash'])[:12]}",
+                        flush=True,
+                    )
                     try:
                         result = self._run_test_with_hard_timeout(
                             item["link"], stage="health", timeout_seconds=120.0
