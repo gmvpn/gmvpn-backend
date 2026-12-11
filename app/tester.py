@@ -2223,11 +2223,103 @@ class ConfigTester:
             name="ConfigTestWorker",
         )
 
+        # multiprocessing.Process.start() can itself block (for example, when
+        # the runner is under process/resource pressure). Run it in a daemon
+        # supervisor thread so startup is covered by the same per-config
+        # deadline as the actual test.
         try:
-            process.start()
-            send_connection.close()
+            startup_timeout = float(os.getenv("PROXY_TEST_START_TIMEOUT", "15"))
+        except (TypeError, ValueError):
+            startup_timeout = 15.0
+        startup_timeout = min(30.0, max(0.1, startup_timeout))
 
-            if receive_connection.poll(timeout):
+        start_finished = threading.Event()
+        start_lock = threading.Lock()
+        start_state = {"done": False, "cancel": False, "error": None}
+
+        def start_worker_process():
+            try:
+                process.start()
+            except BaseException as exc:
+                start_state["error"] = exc
+            finally:
+                try:
+                    send_connection.close()
+                except Exception:
+                    pass
+                with start_lock:
+                    start_state["done"] = True
+                    cancel_after_start = start_state["cancel"]
+                if cancel_after_start and process.pid is not None:
+                    try:
+                        _terminate_isolated_process(process)
+                    finally:
+                        try:
+                            process.close()
+                        except Exception:
+                            pass
+                start_finished.set()
+
+        starter = threading.Thread(
+            target=start_worker_process,
+            name="ConfigTestProcessStarter",
+            daemon=True,
+        )
+
+        try:
+            starter.start()
+            startup_budget = min(startup_timeout, timeout)
+            if not start_finished.wait(startup_budget):
+                # Coordinate with the starter thread to close the narrow race
+                # where process.start() returns at the same instant as timeout.
+                with start_lock:
+                    start_state["cancel"] = True
+                    startup_finished = start_state["done"]
+                    startup_error = start_state["error"]
+                if startup_finished and process.pid is not None:
+                    _terminate_isolated_process(process)
+                    process.close()
+
+                elapsed_ms = int((time.perf_counter() - started) * 1000)
+                print(
+                    f"⏱️ CONFIG STARTUP TIMEOUT | stage={stage} | "
+                    f"duration_ms={elapsed_ms} | startup_limit_s={startup_budget:.1f}",
+                    flush=True,
+                )
+                return {
+                    "status": "inconclusive",
+                    "latency_ms": None,
+                    "probe_latency_ms": None,
+                    "download_speed_kbps": None,
+                    "test_duration_ms": elapsed_ms,
+                    "details": (
+                        "INCONCLUSIVE: process startup timed out before the "
+                        "isolated config tester could start"
+                    ),
+                }
+
+            startup_error = start_state["error"]
+            if startup_error is not None:
+                elapsed_ms = int((time.perf_counter() - started) * 1000)
+                print(
+                    f"⚠️ CONFIG STARTUP ERROR | stage={stage} | "
+                    f"error={type(startup_error).__name__}: {startup_error}",
+                    flush=True,
+                )
+                return {
+                    "status": "inconclusive",
+                    "latency_ms": None,
+                    "probe_latency_ms": None,
+                    "download_speed_kbps": None,
+                    "test_duration_ms": elapsed_ms,
+                    "details": (
+                        "INCONCLUSIVE: isolated tester process could not start: "
+                        f"{type(startup_error).__name__}: {startup_error}"
+                    ),
+                }
+
+            remaining_timeout = max(0.0, timeout - (time.perf_counter() - started))
+            if remaining_timeout > 0 and receive_connection.poll(remaining_timeout):
                 try:
                     result = receive_connection.recv()
                 except EOFError:
@@ -2268,14 +2360,15 @@ class ConfigTester:
             }
         finally:
             receive_connection.close()
-            try:
-                send_connection.close()
-            except Exception:
-                pass
-            if process.pid is not None and process.is_alive():
-                _terminate_isolated_process(process)
-            if process.pid is not None:
-                process.close()
+            if start_finished.is_set():
+                try:
+                    send_connection.close()
+                except Exception:
+                    pass
+                if process.pid is not None and process.is_alive():
+                    _terminate_isolated_process(process)
+                if process.pid is not None:
+                    process.close()
 
     def run_pending_tests(self, limit: int = 100, cycle_started_at=None):
         limit = max(0, min(limit, 100))
