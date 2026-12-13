@@ -58,6 +58,8 @@ jobs:
                   "SELECT COUNT(*) FROM raw_configs WHERE is_active=1"
               ).fetchone()[0]
               inactive = total - active
+          fail_streak_2 = conn.execute("SELECT COUNT(*) FROM raw_configs WHERE fail_streak=2").fetchone()[0]
+          fail_streak_2_active = conn.execute("SELECT COUNT(*) FROM raw_configs WHERE fail_streak=2 AND is_active=1").fetchone()[0]
               status_rows = conn.execute("""
                   SELECT COALESCE(last_status, 'NULL') AS status, COUNT(*) AS n
                   FROM raw_configs GROUP BY last_status ORDER BY n DESC, status
@@ -77,6 +79,8 @@ jobs:
                   "raw_configs_total": total,
                   "active": active,
                   "inactive": inactive,
+              "fail_streak_2": fail_streak_2,
+              "fail_streak_2_active": fail_streak_2_active,
                   "last_status_breakdown": {r["status"]: r["n"] for r in status_rows},
                   "protocol_breakdown": {r["protocol"]: r["n"] for r in protocol_rows},
                   "config_checks_total": checks,
