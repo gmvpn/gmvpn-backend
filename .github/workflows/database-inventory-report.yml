@@ -1,0 +1,112 @@
+name: Read-only database inventory report
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout persistent SQLite database
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: main
+          path: state
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          sparse-checkout: backend.sqlite3
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Count configs using read-only SQLite
+        id: report
+        run: |
+          python - <<'PY'
+          import json
+          import sqlite3
+          from pathlib import Path
+          from datetime import datetime, timezone
+
+          db_path = Path("state/backend.sqlite3").resolve()
+          if not db_path.is_file():
+              raise SystemExit(f"Database file not found: {db_path}")
+
+          uri = db_path.as_uri() + "?mode=ro"
+          conn = sqlite3.connect(uri, uri=True)
+          conn.row_factory = sqlite3.Row
+          try:
+              integrity = conn.execute("PRAGMA quick_check").fetchone()[0]
+              if integrity != "ok":
+                  raise SystemExit(f"SQLite integrity check failed: {integrity}")
+
+              tables = {r["name"] for r in conn.execute(
+                  "SELECT name FROM sqlite_master WHERE type='table'"
+              )}
+              if "raw_configs" not in tables:
+                  raise SystemExit("raw_configs table does not exist")
+
+              total = conn.execute("SELECT COUNT(*) FROM raw_configs").fetchone()[0]
+              active = conn.execute(
+                  "SELECT COUNT(*) FROM raw_configs WHERE is_active=1"
+              ).fetchone()[0]
+              inactive = total - active
+              status_rows = conn.execute("""
+                  SELECT COALESCE(last_status, 'NULL') AS status, COUNT(*) AS n
+                  FROM raw_configs GROUP BY last_status ORDER BY n DESC, status
+              """).fetchall()
+              protocol_rows = conn.execute("""
+                  SELECT COALESCE(protocol, 'NULL') AS protocol, COUNT(*) AS n
+                  FROM raw_configs GROUP BY protocol ORDER BY n DESC, protocol
+              """).fetchall()
+
+              checks = conn.execute("SELECT COUNT(*) FROM config_checks").fetchone()[0] if "config_checks" in tables else None
+              probe_jobs = conn.execute("SELECT COUNT(*) FROM probe_jobs").fetchone()[0] if "probe_jobs" in tables else None
+
+              report = {
+                  "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                  "database_file": "gmvpn/gmvpn-backend-data/backend.sqlite3",
+                  "integrity_check": integrity,
+                  "raw_configs_total": total,
+                  "active": active,
+                  "inactive": inactive,
+                  "last_status_breakdown": {r["status"]: r["n"] for r in status_rows},
+                  "protocol_breakdown": {r["protocol"]: r["n"] for r in protocol_rows},
+                  "config_checks_total": checks,
+                  "probe_jobs_total": probe_jobs,
+              }
+              print(json.dumps(report, ensure_ascii=False, indent=2))
+              with open("database-report.md", "w", encoding="utf-8") as f:
+                  f.write("# GMVPN database inventory\\n\\n")
+                  f.write(f"- Generated (UTC): {report['generated_at_utc']}\\n")
+                  f.write(f"- SQLite integrity: **{integrity}**\\n")
+                  f.write(f"- Total raw configs: **{total:,}**\\n")
+                  f.write(f"- Active: **{active:,}**\\n")
+                  f.write(f"- Inactive: **{inactive:,}**\\n")
+                  f.write(f"- Config check records: **{checks:,}**\\n" if checks is not None else "- Config check records: unavailable\\n")
+                  f.write(f"- Probe job records: **{probe_jobs:,}**\\n" if probe_jobs is not None else "- Probe job records: unavailable\\n")
+                  f.write("\\n## Last status\\n")
+                  for k, v in report["last_status_breakdown"].items():
+                      f.write(f"- {k}: {v:,}\\n")
+                  f.write("\\n## Protocols\\n")
+                  for k, v in report["protocol_breakdown"].items():
+                      f.write(f"- {k}: {v:,}\\n")
+              with open("report.json", "w", encoding="utf-8") as f:
+                  json.dump(report, f, ensure_ascii=False, indent=2)
+          finally:
+              conn.close()
+          PY
+          cat database-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report
+        uses: actions/upload-artifact@v4
+        with:
+          name: gmvpn-database-inventory
+          path: |
+            database-report.md
+            report.json
+          if-no-files-found: error
+          retention-days: 7
