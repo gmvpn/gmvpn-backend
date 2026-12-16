@@ -1,6 +1,6 @@
-# Backend sing-box shadow execution
+# Backend sing-box-only execution
 
-Status: Phase 3 shadow integration; Xray remains authoritative.
+Status: sing-box is the sole authoritative Backend test core.
 
 ## Pinned implementation
 
@@ -10,17 +10,16 @@ Status: Phase 3 shadow integration; Xray remains authoritative.
 - Upstream source commit: `45705f2fd5aaece9b64ee55802b5ec04e658c6a0`
 - Python reference adapter: `reference/python/gm_engine/singbox.py`
 
-The Backend uses the legacy `app/config_parser.py` as the input parser, then calls the shared engine's strict legacy-identity normalizer and sing-box renderer. The renderer rejects unsupported protocols and fields rather than dropping them.
+The Backend parses legacy share links with its input parser, normalizes them through the shared engine, and renders native sing-box configuration. Unsupported protocols and unrepresentable fields are rejected rather than silently dropped.
 
 ## Runtime behavior
 
-- Xray runs first and remains the only authoritative result.
-- sing-box runs only when `SINGBOX_SHADOW_ENABLED=true`.
-- `SINGBOX_SHADOW_SAMPLE_RATE` is set to 0.05 in the scheduled workflow. Sampling is deterministic per exact share link.
-- The same health, 8 KiB transfer, and 256 KiB speed test helpers are used for both cores.
-- sing-box diagnostics are appended to the existing test details as `SINGBOX_SHADOW`; they do not alter Xray status, database eligibility, Probe queue creation, or subscription publication.
-- If the shadow executable or shared adapter is unavailable, the shadow result is INCONCLUSIVE and the Xray result remains unchanged.
-- SSR remains explicitly unsupported by the sing-box renderer. It is not converted into another protocol.
+- Every supported Backend config test runs through sing-box; there is no Xray execution, Xray fallback, shadow sampling, or dual-core verdict.
+- sing-box performs config validation, starts the local SOCKS inbound, and is used for HTTPS health, the 8 KiB health transfer, and the 256 KiB speed measurement.
+- A missing sing-box executable is INCONCLUSIVE; the Backend never falls back to another core.
+- SSR remains explicitly unsupported by the sing-box renderer.
+- The stored Backend core identity is `sing-box`. Probe queueing and subscription publication require a fresh sing-box PASS.
+- Existing Xray-era database verdicts are not relabeled as sing-box results. They become eligible only after a new sing-box test records a PASS.
 
 ## CI guarantees
 
@@ -30,10 +29,6 @@ Backend CI:
 3. Verifies the server archive SHA-256 before extraction.
 4. Runs shared engine golden tests.
 5. Renders each supported canonical protocol fixture and runs the pinned sing-box `check` command.
-6. Runs the Backend unit suite, including tests proving shadow failures cannot override Xray verdicts.
+6. Runs Backend unit tests for the sing-box-only dispatch and existing scheduling, queue, and publication behavior.
 
-The scheduled workflow installs the sing-box binary only after the cooldown check reports that a Backend run is due. Queue cadence, worker count, timeouts, thresholds, Probe leases, SQLite schema, and publisher rules are unchanged.
-
-## Cutover gate
-
-Do not make sing-box authoritative until a sufficiently large paired corpus demonstrates protocol-level parity, no lifecycle/process leaks, acceptable runtime and resource use, and no loss or change in Backend queue/publication behavior. Xray remains available for rollback until that gate is explicitly accepted.
+The scheduled workflow installs the pinned sing-box binary only after the cooldown check reports that a Backend run is due. Queue cadence, worker count, timeouts, thresholds, Probe leases, SQLite schema, and publisher rules remain unchanged.
