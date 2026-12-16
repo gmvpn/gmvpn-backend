@@ -1615,7 +1615,8 @@ class ConfigTester:
                 ),
             }
 
-        local_port = config["inbounds"][0]["port"]
+        inbound = config["inbounds"][0]
+        local_port = int(inbound.get("listen_port") or inbound.get("port"))
 
         with tempfile.TemporaryDirectory(
             prefix=f"proxy-check-{test_id}-"
@@ -1871,14 +1872,20 @@ class ConfigTester:
     def _probe_through_singbox(self, link, test_id, stage="all"):
         """Run the authoritative Backend config test using sing-box."""
         from gm_engine.singbox import (
+            ConversionError,
             normalize_legacy_identity,
             render_config,
         )
 
         started = time.perf_counter()
         identity = parse_config(link)
-        descriptor = normalize_legacy_identity(identity)
-        config = render_config(descriptor)
+        try:
+            descriptor = normalize_legacy_identity(identity)
+            config = render_config(descriptor)
+        except ConversionError as exc:
+            if exc.code in {"UNSUPPORTED_FEATURE", "UNSUPPORTED_PROTOCOL"}:
+                raise UnsupportedCoreProtocolError(str(exc)) from exc
+            raise ValueError(str(exc)) from exc
         local_port = self._unused_port()
         config["inbounds"][0]["listen_port"] = local_port
 
