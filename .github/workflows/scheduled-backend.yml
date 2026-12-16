@@ -113,7 +113,7 @@ jobs:
           path: engine
           fetch-depth: 1
 
-      - name: Install pinned sing-box shadow core
+      - name: Install pinned sing-box core
         if: steps.due.outputs.due == 'true'
         run: |
           set -euo pipefail
@@ -172,26 +172,6 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Install pinned Xray Core
-        if: steps.due.outputs.due == 'true'
-        working-directory: src
-        run: |
-          set -euo pipefail
-          source toolchain/xray-version.env
-          tag_commit="$(git ls-remote https://github.com/XTLS/Xray-core.git "refs/tags/v${XRAY_CORE_VERSION}^{}" | awk '{print $1}')"
-          if [ -z "$tag_commit" ]; then
-            tag_commit="$(git ls-remote https://github.com/XTLS/Xray-core.git "refs/tags/v${XRAY_CORE_VERSION}" | awk '{print $1}')"
-          fi
-          test "$tag_commit" = "$XRAY_CORE_COMMIT"
-          mkdir -p "$RUNNER_TEMP/gmvpn-tools/xray"
-          curl -fsSL -o "$RUNNER_TEMP/xray.zip" \
-            "https://github.com/XTLS/Xray-core/releases/download/v${XRAY_CORE_VERSION}/Xray-linux-64.zip"
-          unzip -o "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/gmvpn-tools/xray"
-          chmod +x "$RUNNER_TEMP/gmvpn-tools/xray/xray"
-          "$RUNNER_TEMP/gmvpn-tools/xray/xray" version | tee "$RUNNER_TEMP/xray-version.txt"
-          grep -F "Xray ${XRAY_CORE_VERSION}" "$RUNNER_TEMP/xray-version.txt"
-          echo "Pinned Xray source commit: ${XRAY_CORE_COMMIT}"
-
       - name: Run when due
         if: steps.due.outputs.due == 'true'
         working-directory: src
@@ -221,11 +201,7 @@ jobs:
           SUBSCRIPTION_LIMIT: "500"
           SUBSCRIPTION_BRANCH: gh-pages
           SUBSCRIPTION_FILE: subscription.txt
-          XRAY_BIN: ${{ runner.temp }}/gmvpn-tools/xray/xray
-          TEST_CORE: xray
           PYTHONPATH: ../engine/reference/python
-          SINGBOX_SHADOW_ENABLED: "true"
-          SINGBOX_SHADOW_SAMPLE_RATE: "0.05"
           TEST_WORKERS: "1"
           PROXY_TEST_WORKERS: "1"
           PROXY_TEST_HARD_TIMEOUT: "120"
