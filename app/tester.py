@@ -1,5 +1,3 @@
-import base64
-import binascii
 import ipaddress
 import json
 import logging
@@ -13,7 +11,6 @@ import tempfile
 import time
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import parse_qs, unquote, urlsplit
 
 import requests
 
@@ -371,37 +368,6 @@ class ConfigTester:
     # =========================================================
     # COMMON HELPERS
     # =========================================================
-
-    @staticmethod
-    def _decode_base64(data):
-        normalized = data.strip()
-        if not normalized:
-            raise ValueError("Base64 payload must be non-empty text")
-        try:
-            # Translate URL-safe symbols explicitly. This keeps strict validation
-            # while avoiding b64decode(altchars=...), which warns on standard
-            # '+'/'/' characters on newer Python versions.
-            has_urlsafe = any(char in normalized for char in "-_")
-            has_standard = any(char in normalized for char in "+/")
-            if has_urlsafe and has_standard:
-                raise ValueError("Mixed standard and URL-safe Base64 alphabets")
-            if has_urlsafe:
-                normalized = normalized.translate(str.maketrans("-_", "+/"))
-            padded = normalized + "=" * (-len(normalized) % 4)
-            decoded = base64.b64decode(padded.encode("ascii"), validate=True)
-            return decoded.decode("utf-8")
-        except (UnicodeEncodeError, UnicodeDecodeError, binascii.Error, ValueError) as exc:
-            raise ValueError("Invalid Base64/UTF-8 payload") from exc
-
-    @staticmethod
-    def _first(query, *keys, default=""):
-        for key in keys:
-            value = query.get(key)
-
-            if value and value[0]:
-                return value[0]
-
-        return default
 
     @staticmethod
     def _unused_port():
