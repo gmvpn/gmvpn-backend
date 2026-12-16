@@ -323,6 +323,173 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertIn("HTTP response status: 403", result["details"])
         self.assertNotIn("VLESS", result["details"])
 
+    def test_invalid_configs_and_tester_errors_are_distinguished(self):
+        with patch.object(self.tester, "_probe_through_proxy", side_effect=ValueError("unsupported fixture")):
+            self.assertEqual(self.tester.test_link("vless://uuid@example.com:443?security=tls")["status"], "fail")
+        with patch.object(self.tester, "_probe_through_proxy", side_effect=FileNotFoundError("sing-box binary missing")):
+            self.assertEqual(self.tester.test_link("vless://uuid@example.com:443?security=tls")["status"], "inconclusive")
+
+
+    def test_singbox_config_rejection_is_inconclusive_before_dns_resolution(self):
+        callback = Mock()
+        config = {
+            "inbounds": [{"port": 1080}],
+            "outbounds": [{"protocol": "vless"}],
+        }
+        rejected = SimpleNamespace(
+            returncode=1,
+            stdout="",
+            stderr="invalid sing-box outbound",
+        )
+
+        with patch("app.tester.os.path.isfile", return_value=True), patch(
+            "app.tester.subprocess.run", return_value=rejected
+        ) as run, patch("app.tester.subprocess.Popen") as popen:
+            result = self.tester._run_singbox_probe(
+                "sing-box",
+                "sing-box",
+                config,
+                time.perf_counter(),
+                "sing-box-reject-before-dns",
+                after_config_check=callback,
+            )
+
+        self.assertEqual(result["status"], "inconclusive")
+        self.assertIn("rejected config", result["details"].lower())
+        self.assertEqual(run.call_args.args[0][:2], ["sing-box", "check"])
+        callback.assert_not_called()
+        popen.assert_not_called()
+
+
+    def test_dns_resolution_callback_runs_only_after_singbox_accepts_config(self):
+        callback = Mock(
+            side_effect=RuntimeError("DNS stage reached after sing-box validation")
+        )
+        config = {
+            "inbounds": [{"port": 1080}],
+            "outbounds": [{"protocol": "vless"}],
+        }
+        accepted = SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch("app.tester.os.path.isfile", return_value=True), patch(
+            "app.tester.subprocess.run", return_value=accepted
+        ) as run, patch("app.tester.subprocess.Popen") as popen:
+            with self.assertRaisesRegex(RuntimeError, "DNS stage reached"):
+                self.tester._run_singbox_probe(
+                    "sing-box",
+                    "sing-box",
+                    config,
+                    time.perf_counter(),
+                    "sing-box-accepted-before-dns",
+                    after_config_check=callback,
+                )
+
+        self.assertEqual(run.call_args.args[0][:2], ["sing-box", "check"])
+        callback.assert_called_once()
+        popen.assert_not_called()
+
+
+    def test_health_pass_then_speed_pass_returns_pass(self):
+        with patch.object(
+            self.tester,
+            "_health_204_through_proxy",
+            return_value=(True, 42, "HTTP 204 from endpoint one"),
+        ), patch.object(
+            self.tester,
+            "_health_transfer_through_proxy",
+            return_value=(True, "8 KiB transfer passed"),
+        ), patch.object(
+            self.tester,
+            "_download_speed_through_proxy",
+            return_value=(True, 220.0, "256 KiB speed sample passed"),
+        ) as speed:
+            result = self.tester._probe_requests(
+                1080, time.perf_counter(), "sing-box", None, "health-pass"
+            )
+
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["probe_latency_ms"], 42)
+        self.assertEqual(result["download_speed_kbps"], 220.0)
+        speed.assert_called_once_with(1080)
+
+
+    def test_health_204_failure_is_inconclusive_and_skips_speed_test(self):
+        with patch.object(
+            self.tester,
+            "_health_204_through_proxy",
+            return_value=(False, None, "both HTTPS endpoints failed"),
+        ), patch.object(
+            self.tester,
+            "_download_speed_through_proxy",
+        ) as speed:
+            result = self.tester._probe_requests(
+                1080, time.perf_counter(), "sing-box", None, "health-failed"
+            )
+
+        self.assertEqual(result["status"], "inconclusive")
+        speed.assert_not_called()
+
+
+    def test_small_health_transfer_failure_is_inconclusive_and_skips_speed(self):
+        with patch.object(
+            self.tester,
+            "_health_204_through_proxy",
+            return_value=(True, 35, "HTTP 204 passed"),
+        ), patch.object(
+            self.tester,
+            "_health_transfer_through_proxy",
+            return_value=(False, "both small transfer endpoints failed"),
+        ), patch.object(
+            self.tester,
+            "_download_speed_through_proxy",
+        ) as speed:
+            result = self.tester._probe_requests(
+                1080, time.perf_counter(), "sing-box", None, "small-transfer-failed"
+            )
+
+        self.assertEqual(result["status"], "inconclusive")
+        self.assertEqual(result["probe_latency_ms"], 35)
+        speed.assert_not_called()
+
+
+    def test_speed_failure_does_not_change_health_pass(self):
+        with patch.object(
+            self.tester,
+            "_health_204_through_proxy",
+            return_value=(True, 35, "HTTP 204 passed"),
+        ), patch.object(
+            self.tester,
+            "_health_transfer_through_proxy",
+            return_value=(True, "8 KiB transfer passed"),
+        ), patch.object(
+            self.tester,
+            "_download_speed_through_proxy",
+            return_value=(False, 0.0, "both 256 KiB endpoints failed"),
+        ):
+            result = self.tester._probe_requests(
+                1080, time.perf_counter(), "sing-box", None, "speed-failed"
+            )
+
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["download_speed_kbps"], 0.0)
+        self.assertIn("SPEED=FAIL", result["details"])
+
+
+    def test_speed_stage_reports_fail_when_no_proxy_target_completes(self):
+        with patch.object(
+            self.tester,
+            "_download_speed_through_proxy",
+            return_value=(False, 18.0, "partial transfer only"),
+        ):
+            result = self.tester._probe_requests(
+                1080, time.perf_counter(), "sing-box", None, "speed-failed",
+                stage="speed",
+            )
+        self.assertEqual(result["status"], "fail")
+        self.assertEqual(result["download_speed_kbps"], 18.0)
+        self.assertIn("SPEED=FAIL", result["details"])
+
+
     def test_core_timeouts_are_configurable(self):
         with patch.dict("os.environ", {
             "CORE_CHECK_TIMEOUT": "45",
