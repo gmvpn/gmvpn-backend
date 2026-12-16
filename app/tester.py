@@ -29,7 +29,7 @@ def _isolated_config_test_worker(link, stage, result_connection):
     try:
         if os.name == "posix":
             # The core process inherits this group so a timeout can kill the
-            # tester and its Xray child together.
+            # tester and its core child together.
             try:
                 os.setsid()
             except OSError:
@@ -347,12 +347,12 @@ class ConfigTester:
         self.health_connect_timeout = (3, 5)
         self.check_timeout = max(
             10.0,
-            float(os.getenv("CORE_CHECK_TIMEOUT", os.getenv("XRAY_CHECK_TIMEOUT", "30")))
+            float(os.getenv("CORE_CHECK_TIMEOUT", "30"))
         )
 
         self.startup_timeout = max(
             5.0,
-            float(os.getenv("CORE_STARTUP_TIMEOUT", os.getenv("XRAY_STARTUP_TIMEOUT", "30")))
+            float(os.getenv("CORE_STARTUP_TIMEOUT", "30"))
         )
 
     # =========================================================
@@ -1866,7 +1866,7 @@ class ConfigTester:
                                   runtime_log_tail=self._read_core_log(core_log, limit=12000))
 
     # =========================================================
-    # XRAY TEST
+    # SING-BOX TEST
     # =========================================================
 
     def _probe_through_singbox(self, link, test_id, stage="all"):
