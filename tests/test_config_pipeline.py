@@ -197,12 +197,13 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertEqual(tls["pinnedPeerCertSha256"], pcs)
         self.assertEqual(tls["verifyPeerCertByName"], "front.example")
 
-    def test_hysteria2_unsupported_insecure_tls_is_inconclusive(self):
-        self.tester.test_core = "xray"
-        result = self.tester.test_link(
-            "hy2://secret@example.com:443?insecure=true"
-        )
-        self.assertEqual(result["status"], "inconclusive")
+    def test_hysteria2_insecure_tls_option_is_preserved_by_singbox(self):
+        from gm_engine.singbox import normalize_legacy_identity, render_outbound
+
+        identity = parse_config("hy2://secret@example.com:443?insecure=true")
+        descriptor = normalize_legacy_identity(identity)
+        outbound = render_outbound(descriptor)
+        self.assertTrue(outbound["tls"]["insecure"])
 
     def test_hysteria2_uses_xray_when_xray_is_selected(self):
         self.tester.test_core = "xray"
