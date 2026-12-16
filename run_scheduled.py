@@ -198,6 +198,10 @@ def run_telegram_discovery(database: Database, since: str):
 async def run_operation(settings: Settings, database: Database):
     probe_queue = ProbeGitHubQueue(database)
 
+    # Bound GitHub/Probe test history and expire terminal operations after 24h.
+    # Queued, pending-publish and claimed Probe jobs are never deleted.
+    database.cleanup_retained_history(max_age_hours=24)
+
     cycle_started_at = database.get_config_refresh_cycle_started_at()
     cycle_pending = (
         cycle_started_at is not None
