@@ -271,12 +271,14 @@ class Database:
                     DELETE FROM raw_configs
                     WHERE link_hash IN (
                         SELECT link_hash FROM recent
-                        WHERE rn<=?
+                        WHERE rn<=3
                         GROUP BY link_hash
-                        HAVING COUNT(*)=? AND
-                               SUM(CASE WHEN status='pass' THEN 1 ELSE 0 END)=0
+                        HAVING COUNT(*)=3 AND
+                               SUM(CASE WHEN status='pass'
+                                         AND instr(upper(COALESCE(details,'')),'SPEED=PASS')>0
+                                        THEN 1 ELSE 0 END)=0
                     )
-                """, (self.settings.max_fail_streak, self.settings.max_fail_streak))
+                """)
 
     def ensure_dedup_schema(self):
         with self.connect() as conn:
@@ -583,16 +585,33 @@ class Database:
                     status,test_core,latency_ms,probe_latency_ms,download_speed_kbps,
                     test_duration_ms,status,status,link_hash
                 ))
-            # Delete only when the latest N recorded attempts contain no PASS.
-            # INCONCLUSIVE counts as an attempt in this rolling window, but it
-            # never increments the FAIL streak or overwrites the last verdict.
-            window = max(1, int(self.settings.max_fail_streak))
+            # Keep only the three newest GitHub attempts per config.
+            conn.execute("""
+                DELETE FROM config_checks
+                WHERE id IN (
+                    SELECT id FROM (
+                        SELECT id, ROW_NUMBER() OVER (
+                            PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                        ) AS rn
+                        FROM config_checks WHERE link_hash=?
+                    ) WHERE rn>3
+                )
+            """, (link_hash,))
+
+            # Health PASS is not enough: only an explicit Proxy Download
+            # SPEED=PASS in the latest three GitHub attempts keeps the config.
             recent = conn.execute(
-                "SELECT status FROM config_checks WHERE link_hash=? "
-                "ORDER BY checked_at DESC,id DESC LIMIT ?",
-                (link_hash, window),
+                "SELECT status,details FROM config_checks WHERE link_hash=? "
+                "ORDER BY checked_at DESC,id DESC LIMIT 3",
+                (link_hash,),
             ).fetchall()
-            if len(recent) == window and not any(row["status"] == "pass" for row in recent):
+            has_proxy_download_pass = any(
+                row["status"] == "pass"
+                and "SPEED=PASS" in str(row["details"] or "").upper()
+                for row in recent
+            )
+            if len(recent) == 3 and not has_proxy_download_pass:
+                # FK ON DELETE CASCADE removes checks, Probe jobs and Probe results.
                 conn.execute("DELETE FROM raw_configs WHERE link_hash=?", (link_hash,))
             # INCONCLUSIVE remains in immutable config_checks history and does
             # not overwrite a definitive PASS/FAIL, its metrics, or either streak.
@@ -809,7 +828,66 @@ class Database:
                     updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
                 WHERE job_id=?
             """,(result["probe_id"],__import__("json").dumps(result,ensure_ascii=False),job_id))
+            # Retain only the three newest mobile Probe results for this config.
+            conn.execute("""
+                DELETE FROM probe_results
+                WHERE id IN (
+                    SELECT id FROM (
+                        SELECT id, ROW_NUMBER() OVER (
+                            PARTITION BY link_hash
+                            ORDER BY submitted_at DESC,received_at DESC,id DESC
+                        ) AS rn
+                        FROM probe_results WHERE link_hash=?
+                    ) WHERE rn>3
+                )
+            """, (link_hash,))
             return True
+
+    def cleanup_retained_history(self, max_age_hours: int = 24) -> dict:
+        """Bound test history and remove terminal operation rows older than the TTL.
+
+        This data-only cleanup does not alter tables, columns, indexes,
+        constraints, or migration versions. Active Probe jobs are preserved.
+        """
+        hours = max(1, int(max_age_hours))
+        with self.connect() as conn:
+            checks = conn.execute("""
+                DELETE FROM config_checks
+                WHERE id IN (
+                    SELECT id FROM (
+                        SELECT id, ROW_NUMBER() OVER (
+                            PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                        ) AS rn
+                        FROM config_checks
+                    ) WHERE rn>3
+                )
+            """).rowcount
+            probes = conn.execute("""
+                DELETE FROM probe_results
+                WHERE id IN (
+                    SELECT id FROM (
+                        SELECT id, ROW_NUMBER() OVER (
+                            PARTITION BY link_hash
+                            ORDER BY submitted_at DESC,received_at DESC,id DESC
+                        ) AS rn
+                        FROM probe_results
+                    ) WHERE rn>3
+                )
+            """).rowcount
+            jobs = conn.execute("""
+                DELETE FROM probe_jobs
+                WHERE status IN ('completed','expired','error')
+                  AND datetime(updated_at) < datetime('now', ?)
+            """, (f"-{hours} hours",)).rowcount
+        summary = {
+            "github_test_rows_pruned": int(checks),
+            "probe_test_rows_pruned": int(probes),
+            "terminal_operation_rows_deleted": int(jobs),
+            "operation_retention_hours": hours,
+            "test_history_per_config": 3,
+        }
+        print("🧹 retention cleanup: " + __import__("json").dumps(summary, ensure_ascii=False), flush=True)
+        return summary
 
     def has_probe_result(self, job_id: str, link_hash: str, probe_id: str) -> bool:
         """Return whether an identical result was already committed for this job.
@@ -861,7 +939,6 @@ class Database:
             """, hashes)
 
     def archive_failed(self):
-        window = max(1, int(self.settings.max_fail_streak))
         with self.connect() as conn:
             conn.execute("""
                 WITH recent AS (
@@ -874,12 +951,14 @@ class Database:
                 DELETE FROM raw_configs
                 WHERE link_hash IN (
                     SELECT link_hash FROM recent
-                    WHERE rn<=?
+                    WHERE rn<=3
                     GROUP BY link_hash
-                    HAVING COUNT(*)=? AND
-                           SUM(CASE WHEN status='pass' THEN 1 ELSE 0 END)=0
+                    HAVING COUNT(*)=3 AND
+                           SUM(CASE WHEN status='pass'
+                                     AND instr(upper(COALESCE(details,'')),'SPEED=PASS')>0
+                                    THEN 1 ELSE 0 END)=0
                 )
-            """, (window, window))
+            """)
 
     def clean_duplicate_links(self):
         # link_hash and link are unique in the SQLite schema; this is retained
