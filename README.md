@@ -17,13 +17,13 @@ The source repository `mahdishouryabi/codespaces-blank` is only the import origi
 3. The next operation is scheduled one hour after the previous operation finishes. A manual workflow dispatch can optionally bypass the cooldown.
 4. SQLite uses WAL, a 60-second busy timeout, foreign keys, NORMAL synchronous mode and serialized write transactions.
 5. The runner checks out `backend-data` and stores the database on the runner's local disk. It checkpoints the WAL and commits the database after every test batch.
-6. A config enters the public subscription only when its latest Backend Xray attempt is PASS and its latest mobile Probe Health result is PASS, tied to that same Backend PASS. Both Backend and Probe evidence must be no older than 24 hours; accepted Probe evidence must prove process-bound IranCell cellular (PLMN 43235). Speed remains a separate metric and does not override Health acceptance. If no config satisfies every gate, the public feed is cleared; if GitHub result synchronization or publication fails, no new feed is published.
+6. A config enters the public subscription only when its latest Backend sing-box attempt is PASS and its latest mobile Probe Health result is PASS, tied to that same Backend PASS. Both Backend and Probe evidence must be no older than 24 hours; accepted Probe evidence must prove process-bound IranCell cellular (PLMN 43235). Speed remains a separate metric and does not override Health acceptance. If no config satisfies every gate, the public feed is cleared; if GitHub result synchronization or publication fails, no new feed is published.
 
 The five-minute cron is only a due-check. It does not mean that tests run every five minutes; normal execution begins at the first check after the one-hour cooldown expires.
 
-### sing-box migration status
+### Backend test core
 
-The Backend currently keeps Xray as the authoritative production tester. A bounded 5% deterministic sample is additionally executed through the pinned shared GMVPN Engine (sing-box 1.14.9) in shadow mode. Shadow results are appended to existing test diagnostics only; they do not change the stored Xray verdict, config eligibility, queue behavior, or subscription publication. The shared engine source is checked out at an immutable commit and the Linux binary is verified against its SHA-256 manifest before use. SSR and unrepresentable fields remain explicitly unsupported by the sing-box renderer and are not silently converted. See [Backend sing-box shadow execution](docs/BACKEND_SINGBOX_SHADOW.md).
+The Backend uses the pinned shared GMVPN Engine and sing-box 1.14.9 as its sole proxy-testing core. Xray is not installed or invoked by Backend CI or scheduled runs, and there is no Xray fallback or shadow sampling. A config is eligible for Probe queueing and publication only after a current sing-box PASS. SSR and unrepresentable fields remain explicitly unsupported; they are never silently converted. The shared engine source is pinned to an immutable commit and the sing-box binary is SHA-256 verified before execution. See [Backend sing-box execution](docs/BACKEND_SINGBOX_SHADOW.md).
 
 ## GitHub Actions configuration
 
@@ -42,11 +42,11 @@ Optional repository variables:
 
 For publishing to the separate public repository, configure the repository secret `SUBSCRIPTION_TOKEN` with a fine-grained token that has **Contents: Read and write** access only to `gmvpn/gmvpn-subscription`. The built-in `GITHUB_TOKEN` is used for same-repository publishing and does not automatically grant write access to a different repository.
 
-GitHub code search uses the built-in token. Due scheduled runs download the pinned Xray Core 26.10.31 and the checksum-verified sing-box 1.14.9 Linux build at runtime; no core binaries are stored in this repository.
+GitHub code search uses the built-in token. Due scheduled runs download the checksum-verified sing-box 1.14.9 Linux build at runtime; no core binaries are stored in this repository.
 
 ## Mobile Probe queue
 
-The scheduled backend creates mobile verification jobs as GitHub Issues in this private repository. Only configs whose latest Backend Xray attempt is PASS are queued. Each job is bound to the exact config hash and requires the Android Probe to run Health followed by Speed on verified IranCell mobile data. A previous Probe result cannot authorize a newer Backend test: the Probe result timestamp must be at or after the latest Backend PASS.
+The scheduled backend creates mobile verification jobs as GitHub Issues in this private repository. Only configs whose latest Backend sing-box attempt is PASS are queued. Each job is bound to the exact config hash and requires the Android Probe to run Health followed by Speed on verified IranCell mobile data. A previous Probe result cannot authorize a newer Backend test: the Probe result timestamp must be at or after the latest Backend PASS.
 
 - Queue labels: `probe:queued`, `probe:claimed`, `probe:completed`, and `probe:job`.
 - Probe claims one issue at a time and posts a structured result comment.
@@ -54,7 +54,7 @@ The scheduled backend creates mobile verification jobs as GitHub Issues in this 
 - Verdict contract is tri-state: **PASS**, **FAIL**, or **INCONCLUSIVE**. Health PASS requires proxied HTTP 204 plus a complete 8 KiB transfer. Both proxy targets failing while direct internet is healthy is FAIL; an unavailable direct control, lost route, infrastructure error, or 120-second total Health+Speed budget per config is INCONCLUSIVE.
 - Speed is independent of acceptance: a complete 256 KiB proxy transfer is Speed PASS; incomplete transfer is Speed FAIL when direct internet is healthy. There is no minimum-speed threshold. A confirmed Health PASS remains the overall PASS even if Speed fails or times out; Speed is recorded separately.
 - INCONCLUSIVE/ERROR checks are kept in immutable history but do not overwrite the last definitive verdict or increment the FAIL streak. Only definitive FAILs advance that streak; a PASS resets it. A config is deleted when its latest three recorded attempts contain no PASS; INCONCLUSIVE counts as an attempt in this rolling three-result window, but not as a FAIL.
-- Backend imports completed results into separate `probe_jobs` and `probe_results` SQLite tables. It validates job/config identity, the winning unexpired claim and Probe ID, schema/version, verdict consistency, timestamps, and process-bound IranCell network evidence. Invalid reports are rejected and the issue is closed for a fresh job. Mobile DPI results do not overwrite the GitHub Xray test result.
+- Backend imports completed results into separate `probe_jobs` and `probe_results` SQLite tables. It validates job/config identity, the winning unexpired claim and Probe ID, schema/version, verdict consistency, timestamps, and process-bound IranCell network evidence. Invalid reports are rejected and the issue is closed for a fresh job. Mobile DPI results do not overwrite the GitHub sing-box test result.
 - The Probe credential must be a fine-grained token restricted to this private repository with **Issues: Read and write** only. Do not put the built-in Actions token or a full repository token in the APK.
 - The Probe app encrypts its replaceable credential with Android Keystore. Configure the token once on the phone; rotate/revoke it from GitHub if needed.
 
