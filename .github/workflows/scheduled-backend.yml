@@ -62,6 +62,23 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
+      - name: Checkout independent Telegram Discovery scraper
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-telegram-scraper
+          ref: main
+          path: telegram-discovery
+          fetch-depth: 1
+
+      - name: Checkout persistent SQLite database repository
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: main
+          path: state
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          fetch-depth: 0
+
       - name: Validate persistent SQLite database
         run: |
           set -euo pipefail
