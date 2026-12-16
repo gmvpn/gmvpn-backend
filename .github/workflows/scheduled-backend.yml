@@ -62,7 +62,33 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
+      - name: Validate persistent SQLite database
+        run: |
+          set -euo pipefail
+          test -s state/backend.sqlite3
+          python3 - <<'PY'
+          import sqlite3
+          db = sqlite3.connect("state/backend.sqlite3")
+          try:
+              result = db.execute("PRAGMA quick_check").fetchone()
+              if not result or result[0] != "ok":
+                  raise SystemExit(f"SQLite integrity check failed: {result}")
+              print("Persistent SQLite database integrity: ok")
+          finally:
+              db.close()
+          PY
+
+      - name: Check one-hour cooldown
+        id: due
+        working-directory: src
+        env:
+          SQLITE_PATH: ../state/backend.sqlite3
+          BACKEND_DATA_DIR: ../state
+          FORCE_RUN: ${{ inputs.force || false }}
+        run: python3 check_schedule.py
+
       - name: Checkout pinned shared GMVPN Engine
+        if: steps.due.outputs.due == 'true'
         uses: actions/checkout@v4
         with:
           repository: gmvpn/gmvpn-engine
@@ -71,6 +97,7 @@ jobs:
           fetch-depth: 1
 
       - name: Install pinned sing-box shadow core
+        if: steps.due.outputs.due == 'true'
         run: |
           set -euo pipefail
           source engine/toolchain/artifacts.env
@@ -105,31 +132,6 @@ jobs:
           path: state
           token: ${{ secrets.DATA_REPO_TOKEN }}
           fetch-depth: 0
-
-      - name: Validate persistent SQLite database
-        run: |
-          set -euo pipefail
-          test -s state/backend.sqlite3
-          python3 - <<'PY'
-          import sqlite3
-          db = sqlite3.connect("state/backend.sqlite3")
-          try:
-              result = db.execute("PRAGMA quick_check").fetchone()
-              if not result or result[0] != "ok":
-                  raise SystemExit(f"SQLite integrity check failed: {result}")
-              print("Persistent SQLite database integrity: ok")
-          finally:
-              db.close()
-          PY
-
-      - name: Check one-hour cooldown
-        id: due
-        working-directory: src
-        env:
-          SQLITE_PATH: ../state/backend.sqlite3
-          BACKEND_DATA_DIR: ../state
-          FORCE_RUN: ${{ inputs.force || false }}
-        run: python3 check_schedule.py
 
       - name: Publish scheduler state for Probe
         working-directory: src
