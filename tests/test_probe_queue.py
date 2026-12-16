@@ -65,7 +65,10 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         link_hash = self.database.insert_or_update_config(
             link, "vless", "fixture", 1, None
         )
-        self.database.mark_config_result(link_hash, "pass", latency_ms=20)
+        self.database.mark_config_result(
+            link_hash, "pass", latency_ms=20,
+            details="HEALTH=PASS; SPEED=PASS; fixture download completed",
+        )
         return link_hash
 
     def add_mobile_result(self, job_id, link_hash, issue_number, health="PASS", speed="PASS", network=None):
