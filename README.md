@@ -42,7 +42,7 @@ Optional repository variables:
 
 For publishing to the separate public repository, configure the repository secret `SUBSCRIPTION_TOKEN` with a fine-grained token that has **Contents: Read and write** access only to `gmvpn/gmvpn-subscription`. The built-in `GITHUB_TOKEN` is used for same-repository publishing and does not automatically grant write access to a different repository.
 
-GitHub code search uses the built-in token. The workflow downloads only the pinned Xray Core 26.10.31 Linux build at runtime; no core binaries are stored in this repository.
+GitHub code search uses the built-in token. Due scheduled runs download the pinned Xray Core 26.10.31 and the checksum-verified sing-box 1.14.9 Linux build at runtime; no core binaries are stored in this repository.
 
 ## Mobile Probe queue
 
