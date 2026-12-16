@@ -1,0 +1,172 @@
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+from app.db import Database
+
+
+class RetentionPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Database(SimpleNamespace(
+            sqlite_path=str(Path(self.temp.name) / "retention.sqlite3"),
+            max_fail_streak=3,
+        ))
+        self.database.init_schema()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def add_config(self, link="vless://retention@example.com:443?security=tls"):
+        return self.database.insert_or_update_config(
+            link, "vless", "retention-test", 1, None
+        )
+
+    def add_probe_result(self, link_hash, index, submitted_at=None):
+        submitted = submitted_at or datetime.now(timezone.utc)
+        created = submitted - timedelta(minutes=1)
+        job_id = f"retention-job-{index}"
+        self.database.save_probe_job(
+            job_id, link_hash, 900 + index,
+            created_at=created.isoformat().replace("+00:00", "Z"),
+        )
+        self.database.update_probe_job(job_id, "claimed", "probe-test")
+        result = {
+            "schema_version": 1,
+            "job_id": job_id,
+            "link_hash": link_hash,
+            "probe_id": "probe-test",
+            "status": "PASS",
+            "health_status": "PASS",
+            "speed_status": "PASS",
+            "speed_kbps": 250.0 + index,
+            "direct_speed_kbps": 1000.0,
+            "health_ttfb_ms": 100,
+            "speed_ttfb_ms": 150,
+            "duration_ms": 2000,
+            "failure_reason": None,
+            "network": {
+                "transport": "CELLULAR",
+                "plmn": "43235",
+                "process_bound": True,
+            },
+            "submitted_at": submitted.isoformat().replace("+00:00", "Z"),
+        }
+        self.assertTrue(self.database.save_probe_result(job_id, link_hash, result))
+        return job_id
+
+    def test_only_three_latest_github_results_are_kept(self):
+        link_hash = self.add_config()
+        for index in range(5):
+            self.database.mark_config_result(
+                link_hash, "pass", details=f"HEALTH=PASS; SPEED=PASS; sample={index}"
+            )
+        with self.database.connect() as conn:
+            rows = conn.execute(
+                "SELECT details FROM config_checks WHERE link_hash=? "
+                "ORDER BY checked_at DESC,id DESC",
+                (link_hash,),
+            ).fetchall()
+        self.assertEqual(len(rows), 3)
+        self.assertIn("sample=4", rows[0]["details"])
+        self.assertIn("sample=2", rows[-1]["details"])
+
+    def test_three_consecutive_health_passes_without_proxy_download_pass_delete_config(self):
+        link_hash = self.add_config()
+        # The overall status remains Health PASS, but the independent proxy
+        # download stage failed in all three consecutive attempts.
+        for _ in range(3):
+            self.database.mark_config_result(
+                link_hash, "pass", details="HEALTH=PASS; SPEED=FAIL; download incomplete"
+            )
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+        self.assertIsNone(row)
+
+    def test_one_proxy_download_pass_in_latest_three_keeps_config(self):
+        link_hash = self.add_config()
+        self.database.mark_config_result(
+            link_hash, "pass", details="HEALTH=PASS; SPEED=PASS; downloaded"
+        )
+        self.database.mark_config_result(
+            link_hash, "pass", details="HEALTH=PASS; SPEED=FAIL"
+        )
+        self.database.mark_config_result(
+            link_hash, "inconclusive", details="SPEED=INCONCLUSIVE"
+        )
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+        self.assertIsNotNone(row)
+
+    def test_only_three_latest_probe_results_are_kept(self):
+        link_hash = self.add_config()
+        for index in range(5):
+            self.add_probe_result(
+                link_hash, index,
+                datetime.now(timezone.utc) - timedelta(minutes=5-index),
+            )
+        with self.database.connect() as conn:
+            rows = conn.execute(
+                "SELECT COUNT(*) AS n FROM probe_results WHERE link_hash=?",
+                (link_hash,),
+            ).fetchone()
+        self.assertEqual(rows["n"], 3)
+
+    def test_24_hour_cleanup_deletes_old_terminal_jobs_but_preserves_active_jobs(self):
+        link_hash = self.add_config()
+        self.database.save_probe_job("old-completed", link_hash, 990)
+        self.database.update_probe_job("old-completed", "completed", "probe-test", "{}")
+        self.database.save_probe_job("old-error", link_hash, 991)
+        self.database.update_probe_job("old-error", "error", "probe-test")
+        self.database.save_probe_job("still-queued", link_hash, 992)
+        self.database.save_probe_job("still-claimed", link_hash, 993)
+        self.database.update_probe_job("still-claimed", "claimed", "probe-test")
+        old = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat().replace("+00:00", "Z")
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE probe_jobs SET updated_at=? WHERE job_id IN ('old-completed','old-error')",
+                (old,),
+            )
+        summary = self.database.cleanup_retained_history(max_age_hours=24)
+        self.assertEqual(summary["terminal_operation_rows_deleted"], 2)
+        with self.database.connect() as conn:
+            statuses = {
+                row["job_id"]: row["status"]
+                for row in conn.execute(
+                    "SELECT job_id,status FROM probe_jobs ORDER BY job_id"
+                ).fetchall()
+            }
+        self.assertEqual(set(statuses), {"still-queued", "still-claimed"})
+
+    def test_deleting_config_cascades_all_dependent_test_and_probe_data(self):
+        link_hash = self.add_config()
+        self.add_probe_result(link_hash, 1)
+        for _ in range(3):
+            self.database.mark_config_result(
+                link_hash, "fail", details="HEALTH=FAIL; SPEED=SKIPPED"
+            )
+        with self.database.connect() as conn:
+            counts = {
+                table: conn.execute(
+                    f"SELECT COUNT(*) AS n FROM {table}"
+                    + (" WHERE link_hash=?" if table != "probe_jobs" else " WHERE link_hash=?"),
+                    (link_hash,),
+                ).fetchone()["n"]
+                for table in ("raw_configs", "config_checks", "probe_jobs", "probe_results")
+            }
+        self.assertEqual(counts, {
+            "raw_configs": 0,
+            "config_checks": 0,
+            "probe_jobs": 0,
+            "probe_results": 0,
+        })
+
+
+if __name__ == "__main__":
+    unittest.main()
