@@ -169,7 +169,7 @@ async def run_operation(settings: Settings, database: Database):
             print("ℹ️ Telegram ingestion skipped; TG_API_ID, TG_API_HASH and TG_SESSION_STRING are required")
 
         # Bounded new-only global discovery reuses the existing Telegram secrets.
-        # It runs sequentially after the 13-channel scraper and before Xray testing.
+        # It runs sequentially after the 13-channel scraper and before sing-box testing.
         run_telegram_discovery(database, cycle_started_at)
 
         if settings.github_token:
@@ -205,7 +205,7 @@ async def run_operation(settings: Settings, database: Database):
             # the database checkpoint remains durable and the next run can retry.
             checkpoint_database(database)
 
-            # Feed every currently eligible Xray-PASS config to the mobile Probe
+            # Feed every currently eligible sing-box-PASS config to the mobile Probe
             # immediately after this batch, rather than waiting for the full run.
             # enqueue() is idempotent for queued/claimed jobs; repeat in bounded
             # chunks because the database candidate query caps each call at 50.
@@ -254,7 +254,7 @@ async def run_operation(settings: Settings, database: Database):
                     else:
                         print(
                             f"ℹ️ subscription unchanged after batch={batch_number}; "
-                            "no Xray-verified configs available",
+                            "no sing-box-verified configs available",
                             flush=True,
                         )
                 else:
