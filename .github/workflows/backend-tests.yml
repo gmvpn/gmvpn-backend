@@ -95,6 +95,7 @@ jobs:
           PYTHONPATH: engine/reference/python
         run: |
           set -euo pipefail
+          python -m pip install -r engine/requirements-dev.txt
           python -m unittest discover -s engine/tests -v
           python - "$SINGBOX_BIN" <<'PY'
           import json
