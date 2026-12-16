@@ -262,7 +262,7 @@ class Database:
                     )
                 cur.execute("""
                     WITH recent AS (
-                        SELECT link_hash,status,
+                        SELECT link_hash,status,details,
                                ROW_NUMBER() OVER (
                                    PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
                                ) AS rn
@@ -942,7 +942,7 @@ class Database:
         with self.connect() as conn:
             conn.execute("""
                 WITH recent AS (
-                    SELECT link_hash,status,
+                    SELECT link_hash,status,details,
                            ROW_NUMBER() OVER (
                                PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
                            ) AS rn
