@@ -260,13 +260,16 @@ class Database:
                         "UPDATE raw_configs SET last_status=?,fail_streak=?,pass_streak=0,is_active=1 WHERE link_hash=?",
                         (latest_status, fail_streak, link_hash),
                     )
+                # Config removal is governed exclusively by the three latest
+                # mobile Probe Proxy Download verdicts, never GitHub test results.
                 cur.execute("""
                     WITH recent AS (
-                        SELECT link_hash,status,details,
+                        SELECT link_hash,speed_status,
                                ROW_NUMBER() OVER (
-                                   PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                                   PARTITION BY link_hash
+                                   ORDER BY submitted_at DESC,received_at DESC,id DESC
                                ) AS rn
-                        FROM config_checks
+                        FROM probe_results
                     )
                     DELETE FROM raw_configs
                     WHERE link_hash IN (
@@ -274,9 +277,7 @@ class Database:
                         WHERE rn<=3
                         GROUP BY link_hash
                         HAVING COUNT(*)=3 AND
-                               SUM(CASE WHEN status='pass'
-                                         AND instr(upper(COALESCE(details,'')),'SPEED=PASS')>0
-                                        THEN 1 ELSE 0 END)=0
+                               SUM(CASE WHEN speed_status='PASS' THEN 1 ELSE 0 END)=0
                     )
                 """)
 
@@ -598,21 +599,8 @@ class Database:
                 )
             """, (link_hash,))
 
-            # Health PASS is not enough: only an explicit Proxy Download
-            # SPEED=PASS in the latest three GitHub attempts keeps the config.
-            recent = conn.execute(
-                "SELECT status,details FROM config_checks WHERE link_hash=? "
-                "ORDER BY checked_at DESC,id DESC LIMIT 3",
-                (link_hash,),
-            ).fetchall()
-            has_proxy_download_pass = any(
-                row["status"] == "pass"
-                and "SPEED=PASS" in str(row["details"] or "").upper()
-                for row in recent
-            )
-            if len(recent) == 3 and not has_proxy_download_pass:
-                # FK ON DELETE CASCADE removes checks, Probe jobs and Probe results.
-                conn.execute("DELETE FROM raw_configs WHERE link_hash=?", (link_hash,))
+            # GitHub test outcomes never trigger config deletion. The removal
+            # policy is evaluated only when mobile Probe results are received.
             # INCONCLUSIVE remains in immutable config_checks history and does
             # not overwrite a definitive PASS/FAIL, its metrics, or either streak.
 
@@ -841,6 +829,21 @@ class Database:
                     ) WHERE rn>3
                 )
             """, (link_hash,))
+
+            # Delete only after three Probe results exist and none reports a
+            # successful Proxy Download. A single PASS in that window keeps it.
+            recent_probe = conn.execute("""
+                SELECT speed_status
+                FROM probe_results
+                WHERE link_hash=?
+                ORDER BY submitted_at DESC,received_at DESC,id DESC
+                LIMIT 3
+            """, (link_hash,)).fetchall()
+            if len(recent_probe) == 3 and not any(
+                row["speed_status"] == "PASS" for row in recent_probe
+            ):
+                # ON DELETE CASCADE removes all dependent checks, jobs and results.
+                conn.execute("DELETE FROM raw_configs WHERE link_hash=?", (link_hash,))
             return True
 
     def cleanup_retained_history(self, max_age_hours: int = 24) -> dict:
@@ -939,14 +942,16 @@ class Database:
             """, hashes)
 
     def archive_failed(self):
+        """Remove configs with three latest Probe results lacking Proxy Download PASS."""
         with self.connect() as conn:
             conn.execute("""
                 WITH recent AS (
-                    SELECT link_hash,status,details,
+                    SELECT link_hash,speed_status,
                            ROW_NUMBER() OVER (
-                               PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                               PARTITION BY link_hash
+                               ORDER BY submitted_at DESC,received_at DESC,id DESC
                            ) AS rn
-                    FROM config_checks
+                    FROM probe_results
                 )
                 DELETE FROM raw_configs
                 WHERE link_hash IN (
@@ -954,9 +959,7 @@ class Database:
                     WHERE rn<=3
                     GROUP BY link_hash
                     HAVING COUNT(*)=3 AND
-                           SUM(CASE WHEN status='pass'
-                                     AND instr(upper(COALESCE(details,'')),'SPEED=PASS')>0
-                                    THEN 1 ELSE 0 END)=0
+                           SUM(CASE WHEN speed_status='PASS' THEN 1 ELSE 0 END)=0
                 )
             """)
 
