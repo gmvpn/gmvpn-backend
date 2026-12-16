@@ -131,7 +131,7 @@ jobs:
           test -n "$SINGBOX_BIN"
           chmod +x "$SINGBOX_BIN"
           "$SINGBOX_BIN" version
-          "$SINGBOX_BIN" version | grep -F "$SING_BOX_TAG"
+          "$SINGBOX_BIN" version | grep -F "${SING_BOX_TAG#v}"
           echo "SINGBOX_BIN=$SINGBOX_BIN" >> "$GITHUB_ENV"
       - name: Checkout independent Telegram Discovery scraper
         uses: actions/checkout@v4
