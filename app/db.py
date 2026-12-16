@@ -558,7 +558,7 @@ class Database:
 
     def mark_config_result(self, link_hash, status, latency_ms=None, details="",
                            probe_latency_ms=None, download_speed_kbps=None,
-                           test_duration_ms=None, test_core="xray"):
+                           test_duration_ms=None, test_core="sing-box"):
         # Legacy infrastructure "error" is normalized into the tri-state model.
         if status == "error":
             status = "inconclusive"
@@ -619,7 +619,7 @@ class Database:
                 FROM raw_configs r
                 JOIN latest_check c ON c.link_hash=r.link_hash AND c.rn=1 AND c.status='pass'
                 LEFT JOIN latest_probe p ON p.link_hash=r.link_hash AND p.rn=1
-                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
+                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='sing-box'
                   AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND (p.link_hash IS NULL OR p.submitted_at < c.checked_at)
                   AND NOT EXISTS (
@@ -835,7 +835,7 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("""
                 SELECT r.link FROM raw_configs r
-                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='xray'
+                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='sing-box'
                   AND EXISTS(
                     SELECT 1 FROM config_checks c
                     WHERE c.link_hash=r.link_hash AND c.status='pass'
