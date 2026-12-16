@@ -83,6 +83,53 @@ class ConfigPipelineTests(unittest.TestCase):
         with patch.dict("os.environ", {"DISABLE_DIRECT_INTERNET_MONITOR": "1"}):
             self.tester = ConfigTester(None)
 
+    def test_backend_vmess_string_zero_aid_reaches_singbox_as_integer(self):
+        from gm_engine.singbox import normalize_legacy_identity, render_outbound
+
+        payload = {
+            "add": "vmess.example.invalid",
+            "port": "443",
+            "id": "11111111-1111-4111-8111-111111111111",
+            "aid": "0",
+            "scy": "auto",
+            "net": "tcp",
+            "tls": "none",
+            "sni": "ignored.example.invalid",
+        }
+        encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+        identity = parse_config(f"vmess://{encoded}")
+        descriptor = normalize_legacy_identity(identity)
+        outbound = render_outbound(descriptor)
+        self.assertEqual(descriptor["alterId"], 0)
+        self.assertEqual(outbound["alter_id"], 0)
+        self.assertNotIn("tls", outbound)
+
+    def test_backend_reality_without_fp_gets_singbox_utls_default(self):
+        from gm_engine.singbox import normalize_legacy_identity, render_outbound
+
+        link = (
+            "vless://11111111-1111-4111-8111-111111111111@example.com:443"
+            "?security=reality&pbk=public-key&sid=abcd&sni=front.example"
+        )
+        outbound = render_outbound(normalize_legacy_identity(parse_config(link)))
+        self.assertEqual(
+            outbound["tls"]["utls"],
+            {"enabled": True, "fingerprint": "chrome"},
+        )
+
+    def test_backend_xhttp_is_inconclusive_at_engine_boundary_not_rewritten(self):
+        from gm_engine.singbox import ConversionError, normalize_legacy_identity, render_outbound
+
+        link = (
+            "vless://11111111-1111-4111-8111-111111111111@example.com:443"
+            "?security=tls&type=xhttp&path=%2Fstream&mode=auto"
+        )
+        descriptor = normalize_legacy_identity(parse_config(link))
+        with self.assertRaises(ConversionError) as raised:
+            render_outbound(descriptor)
+        self.assertEqual(raised.exception.code, "UNSUPPORTED_FEATURE")
+        self.assertEqual(raised.exception.field, "transport")
+
     def test_direct_monitor_uses_second_independent_endpoint_as_fallback(self):
         class FakeResponse:
             def __init__(self, status):
