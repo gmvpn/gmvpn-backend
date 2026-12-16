@@ -2002,7 +2002,6 @@ class ConfigTester:
     def _probe_through_singbox(self, link, test_id, stage="all"):
         """Run one non-authoritative sing-box shadow measurement."""
         from gm_engine.singbox import (
-            ConversionError,
             normalize_legacy_identity,
             render_config,
         )
@@ -2029,24 +2028,15 @@ class ConfigTester:
                 )
             return validated_config
 
-        try:
-            return self._run_core_probe(
-                self.singbox_bin,
-                "sing-box",
-                config,
-                started,
-                test_id,
-                stage=stage,
-                after_config_check=resolve_after_singbox_validation,
-            )
-        except ConversionError as exc:
-            return {
-                "status": "inconclusive",
-                "latency_ms": None,
-                "probe_latency_ms": None,
-                "download_speed_kbps": None,
-                "details": f"{exc.code}: {exc.field or 'configuration'}",
-            }
+        return self._run_core_probe(
+            self.singbox_bin,
+            "sing-box",
+            config,
+            started,
+            test_id,
+            stage=stage,
+            after_config_check=resolve_after_singbox_validation,
+        )
 
     def _with_singbox_shadow(self, link, test_id, result, stage="all"):
         """Attach sampled sing-box diagnostics without changing Xray verdicts."""
