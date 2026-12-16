@@ -24,7 +24,7 @@ class RetentionPolicyTests(unittest.TestCase):
             link, "vless", "retention-test", 1, None
         )
 
-    def add_probe_result(self, link_hash, index, submitted_at=None):
+    def add_probe_result(self, link_hash, index, submitted_at=None, speed_status="PASS"):
         submitted = submitted_at or datetime.now(timezone.utc)
         created = submitted - timedelta(minutes=1)
         job_id = f"retention-job-{index}"
@@ -40,7 +40,7 @@ class RetentionPolicyTests(unittest.TestCase):
             "probe_id": "probe-test",
             "status": "PASS",
             "health_status": "PASS",
-            "speed_status": "PASS",
+            "speed_status": speed_status,
             "speed_kbps": 250.0 + index,
             "direct_speed_kbps": 1000.0,
             "health_ttfb_ms": 100,
@@ -73,31 +73,33 @@ class RetentionPolicyTests(unittest.TestCase):
         self.assertIn("sample=4", rows[0]["details"])
         self.assertIn("sample=2", rows[-1]["details"])
 
-    def test_three_consecutive_health_passes_without_proxy_download_pass_delete_config(self):
+    def test_three_github_failures_do_not_delete_config(self):
         link_hash = self.add_config()
-        # The overall status remains Health PASS, but the independent proxy
-        # download stage failed in all three consecutive attempts.
         for _ in range(3):
             self.database.mark_config_result(
-                link_hash, "pass", details="HEALTH=PASS; SPEED=FAIL; download incomplete"
+                link_hash, "fail", details="GitHub test failed"
             )
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+        self.assertIsNotNone(row)
+
+    def test_three_consecutive_probe_download_failures_delete_config(self):
+        link_hash = self.add_config()
+        for index in range(3):
+            self.add_probe_result(link_hash, index, speed_status="FAIL")
         with self.database.connect() as conn:
             row = conn.execute(
                 "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
             ).fetchone()
         self.assertIsNone(row)
 
-    def test_one_proxy_download_pass_in_latest_three_keeps_config(self):
+    def test_one_proxy_download_pass_in_latest_three_probe_results_keeps_config(self):
         link_hash = self.add_config()
-        self.database.mark_config_result(
-            link_hash, "pass", details="HEALTH=PASS; SPEED=PASS; downloaded"
-        )
-        self.database.mark_config_result(
-            link_hash, "pass", details="HEALTH=PASS; SPEED=FAIL"
-        )
-        self.database.mark_config_result(
-            link_hash, "inconclusive", details="SPEED=INCONCLUSIVE"
-        )
+        self.add_probe_result(link_hash, 1, speed_status="PASS")
+        self.add_probe_result(link_hash, 2, speed_status="FAIL")
+        self.add_probe_result(link_hash, 3, speed_status="FAIL")
         with self.database.connect() as conn:
             row = conn.execute(
                 "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
@@ -146,11 +148,8 @@ class RetentionPolicyTests(unittest.TestCase):
 
     def test_deleting_config_cascades_all_dependent_test_and_probe_data(self):
         link_hash = self.add_config()
-        self.add_probe_result(link_hash, 1)
-        for _ in range(3):
-            self.database.mark_config_result(
-                link_hash, "fail", details="HEALTH=FAIL; SPEED=SKIPPED"
-            )
+        for index in range(3):
+            self.add_probe_result(link_hash, index, speed_status="FAIL")
         with self.database.connect() as conn:
             counts = {
                 table: conn.execute(
