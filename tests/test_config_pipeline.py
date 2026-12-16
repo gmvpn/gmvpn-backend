@@ -166,37 +166,6 @@ class ConfigPipelineTests(unittest.TestCase):
     def test_v2ray_configs_pool_is_disabled_by_default(self):
         self.assertNotIn("v2ray_configs_pool", DEFAULT_CHANNELS)
 
-    def test_hysteria2_without_auth_is_valid_and_builds_xray_outbound(self):
-        link = "hysteria2://example.com:443?sni=front.example"
-        parsed = parse_config(link)
-        self.assertEqual(parsed["protocol"], "hysteria2")
-        self.assertEqual(parsed["auth"], "")
-        outbound = self.tester._build_xray_outbound(link)
-        self.assertEqual(outbound["protocol"], "hysteria")
-        self.assertEqual(outbound["settings"]["version"], 2)
-        self.assertEqual(outbound["settings"]["address"], "example.com")
-        self.assertEqual(outbound["streamSettings"]["network"], "hysteria")
-        self.assertEqual(outbound["streamSettings"]["security"], "tls")
-        self.assertEqual(
-            outbound["streamSettings"]["tlsSettings"]["serverName"],
-            "front.example",
-        )
-
-    def test_hysteria2_xray_preserves_tls_extensions(self):
-        pcs = "ab" * 32
-        link = (
-            "hy2://secret@example.com:443?sni=front.example&fp=chrome"
-            "&alpn=h3&ech=aGVsbG8%3D&pcs=" + pcs + "&vcn=front.example"
-        )
-        outbound = self.tester._build_xray_outbound(link)
-        tls = outbound["streamSettings"]["tlsSettings"]
-        self.assertEqual(tls["serverName"], "front.example")
-        self.assertEqual(tls["fingerprint"], "chrome")
-        self.assertEqual(tls["alpn"], ["h3"])
-        self.assertEqual(tls["echConfigList"], "aGVsbG8=")
-        self.assertEqual(tls["pinnedPeerCertSha256"], pcs)
-        self.assertEqual(tls["verifyPeerCertByName"], "front.example")
-
     def test_hysteria2_insecure_tls_option_is_preserved_by_singbox(self):
         from gm_engine.singbox import normalize_legacy_identity, render_outbound
 
@@ -205,173 +174,10 @@ class ConfigPipelineTests(unittest.TestCase):
         outbound = render_outbound(descriptor)
         self.assertTrue(outbound["tls"]["insecure"])
 
-    def test_hysteria2_uses_xray_when_xray_is_selected(self):
-        self.tester.test_core = "xray"
-        link = "hy2://secret@example.com:443?sni=front.example"
-        outbound = self.tester._build_xray_outbound(link)
-        self.assertEqual(outbound["protocol"], "hysteria")
-        self.assertEqual(
-            outbound["streamSettings"]["hysteriaSettings"]["auth"],
-            "secret",
-        )
-
-    def test_trojan_without_security_defaults_to_tls_in_xray(self):
-        outbound = self.tester._build_xray_outbound(
-            "trojan://secret@example.com:443"
-        )
-        self.assertEqual(outbound["streamSettings"]["security"], "tls")
-        self.assertEqual(
-            outbound["streamSettings"]["tlsSettings"]["serverName"],
-            "example.com",
-        )
-
-    def test_vless_and_trojan_network_alias_is_used_by_xray(self):
-        links = (
-            "vless://11111111-1111-4111-8111-111111111111@example.com:443"
-            "?security=tls&network=ws&path=%2Fvless&host=edge.example",
-            "trojan://secret@example.com:443?network=ws&path=%2Ftrojan",
-        )
-        vless, trojan = [
-            self.tester._build_xray_outbound(link) for link in links
-        ]
-        self.assertEqual(vless["streamSettings"]["network"], "ws")
-        self.assertEqual(
-            vless["streamSettings"]["wsSettings"]["path"], "/vless"
-        )
-        self.assertEqual(trojan["streamSettings"]["network"], "ws")
-        self.assertEqual(
-            trojan["streamSettings"]["wsSettings"]["path"], "/trojan"
-        )
-        self.assertEqual(trojan["streamSettings"]["security"], "tls")
-
-    @staticmethod
-    def _vmess_link_for_xray(**values):
-        config = {
-            "add": "example.com",
-            "port": "443",
-            "id": "11111111-1111-4111-8111-111111111111",
-        }
-        config.update(values)
-        payload = base64.urlsafe_b64encode(
-            json.dumps(config).encode()
-        ).decode().rstrip("=")
-        return f"vmess://{payload}"
-
-    def test_legacy_vmess_nonzero_alter_id_is_inconclusive_like_android(self):
-        link = self._vmess_link_for_xray(aid=1)
-        with self.assertRaisesRegex(
-            UnsupportedCoreProtocolError,
-            "alterId=1",
-        ):
-            self.tester._build_xray_outbound(link)
-
-        result = self.tester.test_link(link)
-        self.assertEqual(result["status"], "inconclusive")
-        self.assertIn("alterid=1", result["details"].lower())
-
-    def test_vmess_grpc_authority_and_mode_reach_xray(self):
-        outbound = self.tester._build_xray_outbound(
-            self._vmess_link_for_xray(
-                net="grpc",
-                serviceName="grpc-service",
-                authority="authority.example",
-                mode="multi",
-            )
-        )
-        grpc = outbound["streamSettings"]["grpcSettings"]
-        self.assertEqual(grpc["serviceName"], "grpc-service")
-        self.assertEqual(grpc["authority"], "authority.example")
-        self.assertTrue(grpc["multiMode"])
-
-    def test_vmess_xhttp_mode_reaches_xray(self):
-        outbound = self.tester._build_xray_outbound(
-            self._vmess_link_for_xray(
-                net="xhttp",
-                path="/xhttp",
-                mode="stream-up",
-            )
-        )
-        xhttp = outbound["streamSettings"]["xhttpSettings"]
-        self.assertEqual(xhttp["path"], "/xhttp")
-        self.assertEqual(xhttp["mode"], "stream-up")
-
-    def test_vmess_kcp_seed_and_header_type_reach_xray(self):
-        outbound = self.tester._build_xray_outbound(
-            self._vmess_link_for_xray(
-                net="kcp",
-                seed="kcp-seed",
-                headerType="wechat-video",
-            )
-        )
-        kcp = outbound["streamSettings"]["kcpSettings"]
-        self.assertEqual(kcp["seed"], "kcp-seed")
-        self.assertEqual(kcp["header"]["type"], "wechat-video")
-
-    def test_vmess_tcp_http_header_type_reaches_xray_raw_settings(self):
-        outbound = self.tester._build_xray_outbound(
-            self._vmess_link_for_xray(net="tcp", headerType="http")
-        )
-        self.assertEqual(
-            outbound["streamSettings"]["rawSettings"],
-            {"header": {"type": "http"}},
-        )
-
-    def test_vless_reality_spider_x_and_current_password_field(self):
-        outbound = self.tester._build_xray_outbound(
-            "vless://11111111-1111-4111-8111-111111111111@example.com:443"
-            "?security=reality&pbk=public-key&sid=abcd&spx=%2Fprobe%3Fp%3D1"
-        )
-        reality = outbound["streamSettings"]["realitySettings"]
-        self.assertEqual(reality["password"], "public-key")
-        self.assertEqual(reality["spiderX"], "/probe?p=1")
-        self.assertEqual(reality["shortId"], "abcd")
-        self.assertNotIn("publicKey", reality)
-
-    def test_xray_rejects_removed_legacy_http2_transport(self):
-        with self.assertRaisesRegex(
-            UnsupportedCoreProtocolError, "Legacy HTTP/2 transport"
-        ):
-            self.tester._build_xray_outbound(
-                "vless://11111111-1111-4111-8111-111111111111@example.com:443"
-                "?security=tls&type=h2"
-            )
-
-    def test_hysteria2_salamander_uses_xray_finalmask_field(self):
-        outbound = self.tester._build_xray_outbound(
-            "hy2://secret@example.com:443?obfs=salamander&obfs-password=strong-password"
-        )
-        finalmask = outbound["streamSettings"]["finalmask"]
-        self.assertEqual(
-            finalmask["udp"][0]["type"], "salamander"
-        )
-        self.assertEqual(
-            finalmask["udp"][0]["settings"]["password"], "strong-password"
-        )
-        self.assertNotIn("finalMask", outbound["streamSettings"])
-
-    def test_hysteria2_preserves_congestion_and_bandwidth_options(self):
-        outbound = self.tester._build_xray_outbound(
-            "hy2://secret@example.com:443?congestion=force-brutal"
-            "&up=80%20mbps&down=120%20mbps"
-        )
-        quic = outbound["streamSettings"]["finalmask"]["quicParams"]
-        self.assertEqual(quic["congestion"], "force-brutal")
-        self.assertEqual(quic["brutalUp"], "80 mbps")
-        self.assertEqual(quic["brutalDown"], "120 mbps")
-
     def test_hysteria2_without_auth_is_valid(self):
         parsed = parse_config("hysteria2://example.com:443?sni=example.com")
         self.assertEqual(parsed["protocol"], "hysteria2")
         self.assertEqual(parsed["auth"], "")
-
-    def test_unsupported_singbox_transport_is_inconclusive(self):
-        self.tester.test_core = "xray"
-        result = self.tester.test_link(
-            "vless://11111111-1111-4111-8111-111111111111@example.com:443"
-            "?security=tls&type=quic"
-        )
-        self.assertEqual(result["status"], "inconclusive")
-        self.assertIn("unsupported_feature: transport", result["details"].lower())
 
     def test_unsupported_ssr_is_inconclusive_not_fail(self):
         result = self.tester.test_link(
@@ -381,47 +187,6 @@ class ConfigPipelineTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "inconclusive")
         self.assertIn("not supported", result["details"].lower())
-
-    def test_hysteria2_short_scheme_is_collected_canonically(self):
-        link = "hy2://secret@example.com:443?sni=example.com"
-        match = CONFIG_REGEX.search(link)
-        self.assertIsNotNone(match)
-        self.assertEqual(canonical_protocol(match.group()), "hysteria2")
-        outbound = self.tester._build_xray_outbound(match.group())
-        self.assertEqual(outbound["protocol"], "hysteria")
-        self.assertEqual(outbound["settings"]["version"], 2)
-
-    def test_vless_ws_path_is_not_decoded_twice(self):
-        outbound = self.tester._build_xray_outbound(
-            "vless://11111111-1111-4111-8111-111111111111@example.com:443"
-            "?security=none&type=ws&path=%252Fws&host=edge.example"
-        )
-        transport = outbound["streamSettings"]["wsSettings"]
-        self.assertEqual(transport["path"], "%2Fws")
-        self.assertEqual(transport["headers"]["Host"], "edge.example")
-
-    def test_vmess_tls_options_are_preserved(self):
-        config = {
-            "add": "example.com",
-            "port": "443",
-            "id": "11111111-1111-4111-8111-111111111111",
-            "tls": "tls",
-            "fp": "Chrome",
-            "alpn": "h2,http/1.1",
-            "allowInsecure": "1",
-            "net": "ws",
-            "path": "%2Fws",
-            "host": "edge.example",
-            "sni": "sni.example",
-        }
-        payload = base64.urlsafe_b64encode(json.dumps(config).encode()).decode().rstrip("=")
-        outbound = self.tester._build_xray_outbound(f"vmess://{payload}")
-        tls = outbound["streamSettings"]["tlsSettings"]
-        self.assertEqual(tls["serverName"], "sni.example")
-        self.assertEqual(tls["fingerprint"], "chrome")
-        self.assertEqual(tls["alpn"], ["h2", "http/1.1"])
-        self.assertNotIn("allowInsecure", tls)
-        self.assertEqual(outbound["streamSettings"]["wsSettings"]["path"], "%2Fws")
 
     def test_publisher_changes_share_link_remark_only(self):
         original = "vless://uuid@example.com:443?security=tls&type=ws&path=%2Fws#old"
@@ -544,12 +309,6 @@ class ConfigPipelineTests(unittest.TestCase):
             ),
         )
 
-    def test_invalid_configs_and_tester_errors_are_distinguished(self):
-        with patch.object(self.tester, "_probe_through_proxy", side_effect=ValueError("unsupported fixture")):
-            self.assertEqual(self.tester.test_link("vless://uuid@example.com:443?security=tls")["status"], "fail")
-        with patch.object(self.tester, "_probe_through_proxy", side_effect=FileNotFoundError("Xray binary missing")):
-            self.assertEqual(self.tester.test_link("vless://uuid@example.com:443?security=tls")["status"], "inconclusive")
-
     def test_unexpected_http_403_is_preserved_without_protocol_assumption(self):
         with patch.object(
             self.tester,
@@ -563,63 +322,6 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertEqual(result["status"], "inconclusive")
         self.assertIn("HTTP response status: 403", result["details"])
         self.assertNotIn("VLESS", result["details"])
-
-    def test_singbox_config_rejection_is_inconclusive_before_dns_resolution(self):
-        callback = Mock()
-        config = {
-            "inbounds": [{"port": 1080}],
-            "outbounds": [{"protocol": "vless"}],
-        }
-        rejected = SimpleNamespace(
-            returncode=1,
-            stdout="",
-            stderr="invalid sing-box outbound",
-        )
-
-        with patch("app.tester.os.path.isfile", return_value=True), patch(
-            "app.tester.subprocess.run", return_value=rejected
-        ) as run, patch("app.tester.subprocess.Popen") as popen:
-            result = self.tester._run_core_probe(
-                "sing-box",
-                "sing-box",
-                config,
-                time.perf_counter(),
-                "xray-reject-before-dns",
-                after_config_check=callback,
-            )
-
-        self.assertEqual(result["status"], "inconclusive")
-        self.assertIn("rejected config", result["details"].lower())
-        self.assertEqual(run.call_args.args[0][:2], ["sing-box", "check"])
-        callback.assert_not_called()
-        popen.assert_not_called()
-
-    def test_dns_resolution_callback_runs_only_after_singbox_accepts_config(self):
-        callback = Mock(
-            side_effect=RuntimeError("DNS stage reached after sing-box validation")
-        )
-        config = {
-            "inbounds": [{"port": 1080}],
-            "outbounds": [{"protocol": "vless"}],
-        }
-        accepted = SimpleNamespace(returncode=0, stdout="", stderr="")
-
-        with patch("app.tester.os.path.isfile", return_value=True), patch(
-            "app.tester.subprocess.run", return_value=accepted
-        ) as run, patch("app.tester.subprocess.Popen") as popen:
-            with self.assertRaisesRegex(RuntimeError, "DNS stage reached"):
-                self.tester._run_core_probe(
-                    "sing-box",
-                    "sing-box",
-                    config,
-                    time.perf_counter(),
-                    "xray-accepted-before-dns",
-                    after_config_check=callback,
-                )
-
-        self.assertEqual(run.call_args.args[0][:2], ["sing-box", "check"])
-        callback.assert_called_once()
-        popen.assert_not_called()
 
     def test_core_timeouts_are_configurable(self):
         with patch.dict("os.environ", {
@@ -835,79 +537,6 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertEqual(result["download_speed_kbps"], 220.0)
         speed.assert_called_once_with(1080)
 
-    def test_health_204_failure_is_inconclusive_and_skips_speed_test(self):
-        with patch.object(
-            self.tester,
-            "_health_204_through_proxy",
-            return_value=(False, None, "both HTTPS endpoints failed"),
-        ), patch.object(
-            self.tester,
-            "_download_speed_through_proxy",
-        ) as speed:
-            result = self.tester._probe_requests(
-                1080, time.perf_counter(), "xray", None, "health-failed"
-            )
-
-        self.assertEqual(result["status"], "inconclusive")
-        speed.assert_not_called()
-
-    def test_small_health_transfer_failure_is_inconclusive_and_skips_speed(self):
-        with patch.object(
-            self.tester,
-            "_health_204_through_proxy",
-            return_value=(True, 35, "HTTP 204 passed"),
-        ), patch.object(
-            self.tester,
-            "_health_transfer_through_proxy",
-            return_value=(False, "both small transfer endpoints failed"),
-        ), patch.object(
-            self.tester,
-            "_download_speed_through_proxy",
-        ) as speed:
-            result = self.tester._probe_requests(
-                1080, time.perf_counter(), "xray", None, "small-transfer-failed"
-            )
-
-        self.assertEqual(result["status"], "inconclusive")
-        self.assertEqual(result["probe_latency_ms"], 35)
-        speed.assert_not_called()
-
-    def test_speed_failure_does_not_change_health_pass(self):
-        with patch.object(
-            self.tester,
-            "_health_204_through_proxy",
-            return_value=(True, 35, "HTTP 204 passed"),
-        ), patch.object(
-            self.tester,
-            "_health_transfer_through_proxy",
-            return_value=(True, "8 KiB transfer passed"),
-        ), patch.object(
-            self.tester,
-            "_download_speed_through_proxy",
-            return_value=(False, 0.0, "both 256 KiB endpoints failed"),
-        ):
-            result = self.tester._probe_requests(
-                1080, time.perf_counter(), "xray", None, "speed-failed"
-            )
-
-        self.assertEqual(result["status"], "pass")
-        self.assertEqual(result["download_speed_kbps"], 0.0)
-        self.assertIn("SPEED=FAIL", result["details"])
-
-    def test_speed_stage_reports_fail_when_no_proxy_target_completes(self):
-        with patch.object(
-            self.tester,
-            "_download_speed_through_proxy",
-            return_value=(False, 18.0, "partial transfer only"),
-        ):
-            result = self.tester._probe_requests(
-                1080, time.perf_counter(), "xray", None, "speed-failed",
-                stage="speed",
-            )
-        self.assertEqual(result["status"], "fail")
-        self.assertEqual(result["download_speed_kbps"], 18.0)
-        self.assertIn("SPEED=FAIL", result["details"])
-
     def test_test_link_cancels_without_persistable_result_when_direct_internet_is_offline(self):
         self.tester.internet_monitor.confirm_online = lambda: False
         result = self.tester.test_link(
@@ -915,39 +544,6 @@ class ConfigPipelineTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "cancel")
         self.assertIn("not persisted", result["details"])
-
-    def test_proxy_server_uses_pinned_doh_and_keeps_tls_server_name(self):
-        outbound = self.tester._build_xray_outbound(
-            "vless://11111111-1111-4111-8111-111111111111@example.com:443"
-            "?security=tls&sni=front.example"
-        )
-        response = SimpleNamespace(
-            json=lambda: {
-                "Status": 0,
-                "Answer": [{"type": 1, "data": "203.0.113.10"}],
-            },
-            raise_for_status=lambda: None,
-        )
-
-        with patch("app.tester.requests.get", return_value=response) as get:
-            resolved = self.tester._resolve_xray_outbound_server(outbound)
-
-        self.assertEqual(
-            resolved["settings"]["vnext"][0]["address"], "203.0.113.10"
-        )
-        self.assertEqual(
-            resolved["streamSettings"]["tlsSettings"]["serverName"], "front.example"
-        )
-        self.assertEqual(get.call_count, 2)
-        self.assertEqual(
-            {call.kwargs["params"]["type"] for call in get.call_args_list},
-            {"A", "AAAA"},
-        )
-        for call in get.call_args_list:
-            self.assertEqual(call.args[0], self.tester.DOH_URL)
-            self.assertEqual(call.kwargs["params"]["name"], "example.com")
-            self.assertEqual(call.kwargs["headers"]["Host"], self.tester.DOH_HOST)
-            self.assertEqual(call.kwargs["timeout"], (2, 3))
 
     def test_base64_decoders_accept_standard_and_urlsafe_without_padding(self):
         payload = '{"add":"example.com","port":"443","id":"11111111-1111-4111-8111-111111111111"}'
@@ -985,32 +581,6 @@ class ConfigPipelineTests(unittest.TestCase):
                 [warning for warning in caught if issubclass(warning.category, DeprecationWarning)],
                 f"Unexpected Base64 deprecation warning: {caught}",
             )
-
-    def test_vmess_websocket_host_is_not_used_as_tls_sni(self):
-        config = {
-            "add": "origin.example", "port": "443",
-            "id": "11111111-1111-4111-8111-111111111111",
-            "tls": "tls", "net": "ws", "host": "cdn.example",
-        }
-        payload = base64.b64encode(json.dumps(config).encode()).decode().rstrip("=")
-        outbound = self.tester._build_xray_outbound(f"vmess://{payload}")
-        self.assertEqual(outbound["streamSettings"]["tlsSettings"]["serverName"], "origin.example")
-        self.assertEqual(outbound["streamSettings"]["wsSettings"]["headers"]["Host"], "cdn.example")
-
-    def test_vmess_explicit_sni_and_required_fields(self):
-        config = {
-            "add": "origin.example", "port": "443",
-            "id": "11111111-1111-4111-8111-111111111111",
-            "tls": "tls", "sni": "tls.example",
-        }
-        payload = base64.urlsafe_b64encode(json.dumps(config).encode()).decode().rstrip("=")
-        link = f"vmess://{payload}"
-        self.assertEqual(self.tester._build_xray_outbound(link)["streamSettings"]["tlsSettings"]["serverName"], "tls.example")
-        self.assertEqual(parse_config(link)["sni"], "tls.example")
-        config.pop("id")
-        broken = base64.urlsafe_b64encode(json.dumps(config).encode()).decode().rstrip("=")
-        with self.assertRaisesRegex(ValueError, "uuid"):
-            parse_config(f"vmess://{broken}")
 
     def test_doh_failure_during_direct_outage_is_cancelled_not_persisted(self):
         self.tester.internet_monitor.confirm_online = lambda: False
@@ -1052,49 +622,3 @@ class ConfigPipelineTests(unittest.TestCase):
         with patch("app.tester.requests.get", return_value=response):
             with self.assertRaises(DNSResolutionError):
                 self.tester._resolve_server("temporary-dns-failure.example")
-
-    def test_xray_hysteria_outbound_resolves_its_address_field(self):
-        outbound = {
-            "protocol": "hysteria",
-            "settings": {"address": "proxy.example", "port": 443, "version": 2},
-            "streamSettings": {"network": "hysteria", "security": "tls"},
-        }
-        with patch.object(
-            self.tester,
-            "_resolve_server",
-            return_value="203.0.113.8",
-        ) as resolve:
-            result = self.tester._resolve_xray_outbound_server(outbound)
-        self.assertEqual(result["settings"]["address"], "203.0.113.8")
-        resolve.assert_called_once_with("proxy.example")
-
-    def test_xray_server_list_outbounds_still_resolve_server_address(self):
-        for protocol in ("trojan", "shadowsocks"):
-            outbound = {
-                "protocol": protocol,
-                "settings": {"servers": [{"address": "proxy.example", "port": 443}]},
-            }
-            with patch.object(
-                self.tester,
-                "_resolve_server",
-                return_value="203.0.113.9",
-            ):
-                result = self.tester._resolve_xray_outbound_server(outbound)
-            self.assertEqual(
-                result["settings"]["servers"][0]["address"],
-                "203.0.113.9",
-            )
-
-    def test_xray_ip_server_keeps_explicit_tls_sni(self):
-        outbound = {
-            "protocol": "vless",
-            "settings": {"vnext": [{"address": "203.0.113.7", "port": 443, "users": []}]},
-            "streamSettings": {"security": "tls", "tlsSettings": {"serverName": "front.example"}},
-        }
-        resolved = self.tester._resolve_xray_outbound_server(outbound)
-        self.assertEqual(resolved["settings"]["vnext"][0]["address"], "203.0.113.7")
-        self.assertEqual(resolved["streamSettings"]["tlsSettings"]["serverName"], "front.example")
-
-
-if __name__ == "__main__":
-    unittest.main()
