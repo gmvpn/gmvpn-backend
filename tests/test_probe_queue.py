@@ -140,7 +140,7 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         self.assertEqual(stats["statuses"]["inconclusive"], 1)
         self.assertEqual(stats["definitive_statuses"]["fail"], 1)
 
-    def test_three_latest_attempts_without_pass_delete_config_even_with_inconclusive(self):
+    def test_github_results_do_not_delete_config_without_probe_download_history(self):
         link_hash = self.add_pass_config()
         self.database.mark_config_result(link_hash, "fail", details="first failure")
         self.database.mark_config_result(link_hash, "inconclusive", details="network interruption")
@@ -149,7 +149,9 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             row = conn.execute(
                 "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
             ).fetchone()
-        self.assertIsNone(row)
+        # Config removal is driven exclusively by the latest three Probe
+        # download results, never by GitHub-side health/test verdicts.
+        self.assertIsNotNone(row)
 
     def test_health_pass_is_overall_pass_even_when_speed_fails(self):
         link_hash = self.add_pass_config()
