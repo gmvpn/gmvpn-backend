@@ -1,7 +1,6 @@
 import base64
 import binascii
 import ipaddress
-import hashlib
 import json
 import logging
 import multiprocessing
@@ -110,30 +109,6 @@ def _diagnostic_core_summary(core_name, config):
     """Return useful core settings without exposing UUIDs, passwords or keys."""
     try:
         outbound = (config.get("outbounds") or [{}])[0]
-        if core_name == "xray":
-            settings = outbound.get("settings") or {}
-            if outbound.get("protocol") in {"vmess", "vless"}:
-                server = (settings.get("vnext") or [{}])[0]
-                server = server.get("address"), server.get("port")
-            elif outbound.get("protocol") in {"trojan", "shadowsocks"}:
-                server = (settings.get("servers") or [{}])[0]
-                server = server.get("address"), server.get("port")
-            else:
-                server = settings.get("address"), settings.get("port")
-            stream = outbound.get("streamSettings") or {}
-            return {
-                "protocol": outbound.get("protocol"),
-                "server": server[0],
-                "port": server[1],
-                "network": stream.get("network"),
-                "security": stream.get("security"),
-                "tls_server_name": (stream.get("tlsSettings") or {}).get("serverName")
-                    or (stream.get("realitySettings") or {}).get("serverName"),
-                "transport_settings": {
-                    key: value for key, value in stream.items()
-                    if key.endswith("Settings") and key not in {"tlsSettings", "realitySettings"}
-                },
-            }
         if core_name == "sing-box":
             tls = outbound.get("tls") or {}
             transport = outbound.get("transport") or {}
@@ -287,39 +262,11 @@ class ConfigTester:
         self.internet_monitor = DirectInternetMonitor()
         self.debug_enabled = os.getenv("TESTER_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
 
-        self.xray_bin = os.getenv(
-            "XRAY_BIN",
-            r"C:\Users\mahdi\Desktop\v2rayproject\codespaces-blank\xray\xray.exe"
-        ).strip().strip('"')
-
-        self.test_core = os.getenv(
-            "TEST_CORE",
-            "xray"
-        ).strip().lower()
-
-        if self.test_core != "xray":
-            raise ValueError(
-                f"GMVPN is standardized on Xray Core only; unsupported TEST_CORE: {self.test_core}"
-            )
-
-        # sing-box is shadow-only until the cross-engine acceptance gate passes.
+        # sing-box is the sole Backend proxy-testing core.
+        self.test_core = "sing-box"
         self.singbox_bin = os.getenv("SINGBOX_BIN", "").strip().strip('"')
-        self.singbox_shadow_enabled = os.getenv(
-            "SINGBOX_SHADOW_ENABLED", ""
-        ).strip().lower() in {"1", "true", "yes", "on"}
-        try:
-            self.singbox_shadow_sample_rate = min(
-                1.0, max(0.0, float(os.getenv("SINGBOX_SHADOW_SAMPLE_RATE", "0.05")))
-            )
-        except (TypeError, ValueError):
-            self.singbox_shadow_sample_rate = 0.05
-
-        # Xray diagnostic log level.
-        # Default to WARNING to reduce logging overhead during config tests.
-        self.xray_log_level = (
-            "debug" if self.debug_enabled else
-            os.getenv("XRAY_LOG_LEVEL", "warning").strip().lower()
-        )
+        if not self.singbox_bin:
+            logger.warning("SINGBOX_BIN is not configured; proxy tests will be INCONCLUSIVE")
 
         # PROXY_TEST_WORKERS overrides the shared TEST_WORKERS setting.
         try:
@@ -338,13 +285,13 @@ class ConfigTester:
         self._test_counter = 0
         self._test_counter_lock = threading.Lock()
 
-        logger.debug(
-            "ConfigTester initialized | core=%s | workers=%s | Xray log level=%s",
-            self.test_core, self.test_workers, self.xray_log_level,
+        logger.info(
+            "ConfigTester initialized | core=%s | workers=%s",
+            self.test_core, self.test_workers,
         )
         _tester_debug(
             "TESTER_INITIALIZED", core=self.test_core, workers=self.test_workers,
-            xray_log_level=self.xray_log_level, download_bytes=self.DOWNLOAD_TEST_BYTES,
+            download_bytes=self.DOWNLOAD_TEST_BYTES,
             health_sample_bytes=self.HEALTH_SAMPLE_BYTES,
         )
 
@@ -400,12 +347,12 @@ class ConfigTester:
         self.health_connect_timeout = (3, 5)
         self.check_timeout = max(
             10.0,
-            float(os.getenv("XRAY_CHECK_TIMEOUT", "30"))
+            float(os.getenv("CORE_CHECK_TIMEOUT", os.getenv("XRAY_CHECK_TIMEOUT", "30")))
         )
 
         self.startup_timeout = max(
             5.0,
-            float(os.getenv("XRAY_STARTUP_TIMEOUT", "30"))
+            float(os.getenv("CORE_STARTUP_TIMEOUT", os.getenv("XRAY_STARTUP_TIMEOUT", "30")))
         )
 
     # =========================================================
@@ -511,7 +458,7 @@ class ConfigTester:
         alter_id = int(normalized.get("aid") or 0)
         if alter_id != 0:
             raise UnsupportedCoreProtocolError(
-                f"Legacy VMess alterId={alter_id} is not supported by the Android libXray share-link parser"
+                f"Legacy VMess alterId={alter_id} is not supported by the shared GMVPN parser"
             )
 
         return {
@@ -1742,9 +1689,8 @@ class ConfigTester:
                     ),
                 }
 
-            # Xray's own parser is authoritative. Only after it accepts the
-            # generated config do we perform external DNS resolution and
-            # substitute the resolved address before starting the core.
+            # The selected core's config validator must accept the generated
+            # config before external DNS resolution is attempted.
             if after_config_check is not None:
                 config = after_config_check(config)
                 with open(config_path, "w", encoding="utf-8") as config_file:
@@ -1767,8 +1713,8 @@ class ConfigTester:
                 )
                 _tester_debug("CORE_PROCESS_START", test_id=test_id, core=core_name, local_port=local_port)
 
-                # stdout and stderr go to the SAME per-test log.
-                # This prevents losing useful Xray diagnostics.
+                # stdout and stderr go to the same per-test log.
+                # This preserves useful sing-box diagnostics.
                 process = subprocess.Popen(
                     run_command,
                     stdout=core_log,
@@ -1922,85 +1868,8 @@ class ConfigTester:
     # XRAY TEST
     # =========================================================
 
-    def _probe_through_xray(self, link, test_id, stage="all"):
-        started = time.perf_counter()
-
-        outbound = self._build_xray_outbound(link)
-
-        local_port = self._unused_port()
-
-        config = {
-            "log": {
-                "loglevel": self.xray_log_level
-            },
-            "inbounds": [{
-                "tag": "test-in",
-                "listen": "127.0.0.1",
-                "port": local_port,
-                "protocol": "socks",
-                "settings": {
-                    "auth": "noauth",
-                    "udp": True,
-                    "userLevel": 0,
-                },
-            }],
-            "outbounds": [
-                outbound
-            ],
-        }
-
-        def resolve_after_xray_validation(validated_config):
-            # Do not let DNS/network failures mask a malformed or unsupported
-            # Xray config. The pinned Xray binary must accept the exact
-            # generated outbound before any external DNS lookup is attempted.
-            resolved_outbound = self._resolve_xray_outbound_server(
-                validated_config["outbounds"][0]
-            )
-            validated_config["outbounds"][0] = resolved_outbound
-
-            protocol = resolved_outbound["protocol"]
-            if protocol in {"vmess", "vless"}:
-                server = resolved_outbound["settings"]["vnext"][0]["address"]
-                port = resolved_outbound["settings"]["vnext"][0]["port"]
-            elif protocol in {"trojan", "shadowsocks"}:
-                server = resolved_outbound["settings"]["servers"][0]["address"]
-                port = resolved_outbound["settings"]["servers"][0]["port"]
-            else:
-                server = resolved_outbound["settings"].get("address")
-                port = resolved_outbound["settings"].get("port")
-
-            if self.debug_enabled and protocol != "hysteria":
-                _tester_debug(
-                    "PROXY_SERVER_TCP_DIAGNOSTIC",
-                    test_id=test_id,
-                    core="xray",
-                    server=server,
-                    port=port,
-                    **_diagnose_tcp_reachability(server, port),
-                )
-            elif self.debug_enabled:
-                _tester_debug(
-                    "PROXY_SERVER_TCP_DIAGNOSTIC_SKIPPED",
-                    test_id=test_id,
-                    core="xray",
-                    protocol=protocol,
-                    reason="UDP-based transport; TCP probe is not applicable",
-                )
-
-            return validated_config
-
-        return self._run_core_probe(
-            self.xray_bin,
-            "xray",
-            config,
-            started,
-            test_id,
-            stage=stage,
-            after_config_check=resolve_after_xray_validation,
-        )
-
     def _probe_through_singbox(self, link, test_id, stage="all"):
-        """Run one non-authoritative sing-box shadow measurement."""
+        """Run the authoritative Backend config test using sing-box."""
         from gm_engine.singbox import (
             normalize_legacy_identity,
             render_config,
@@ -2038,52 +1907,6 @@ class ConfigTester:
             after_config_check=resolve_after_singbox_validation,
         )
 
-    def _with_singbox_shadow(self, link, test_id, result, stage="all"):
-        """Attach sampled sing-box diagnostics without changing Xray verdicts."""
-        if not self.singbox_shadow_enabled:
-            return result
-        if result.get("status") not in {"pass", "fail"}:
-            return result
-        sample = int(hashlib.sha256(link.encode("utf-8")).hexdigest()[:8], 16) / 0xFFFFFFFF
-        if sample >= self.singbox_shadow_sample_rate:
-            return result
-        if not self.singbox_bin or not os.path.isfile(self.singbox_bin):
-            shadow = {
-                "status": "inconclusive",
-                "details": "Pinned sing-box executable is unavailable",
-            }
-        else:
-            try:
-                self._ensure_direct_online()
-                shadow = self._probe_through_singbox(link, test_id, stage=stage)
-            except Exception as exc:
-                shadow = {
-                    "status": "inconclusive",
-                    "details": f"{type(exc).__name__}: {str(exc)[:300]}",
-                }
-
-        summary = (
-            f"SINGBOX_SHADOW status={shadow.get('status', 'unknown')} "
-            f"probe_latency_ms={shadow.get('probe_latency_ms')} "
-            f"download_speed_kbps={shadow.get('download_speed_kbps')} "
-            f"duration_ms={shadow.get('test_duration_ms')} "
-            f"details={str(shadow.get('details') or '')[:700]}"
-        )
-        result["details"] = " | ".join(
-            part for part in (result.get("details") or "", summary) if part
-        )
-        _tester_debug(
-            "SINGBOX_SHADOW_RESULT",
-            test_id=test_id,
-            primary_core="xray",
-            primary_status=result.get("status"),
-            shadow_status=shadow.get("status"),
-            shadow_probe_latency_ms=shadow.get("probe_latency_ms"),
-            shadow_download_speed_kbps=shadow.get("download_speed_kbps"),
-            shadow_details=shadow.get("details"),
-        )
-        return result
-
     # =========================================================
     # TEST DISPATCH
     # =========================================================
@@ -2092,12 +1915,11 @@ class ConfigTester:
         scheme = link.partition("://")[0].strip().lower()
         if scheme == "ssr":
             raise UnsupportedCoreProtocolError(
-                "ShadowsocksR is not supported by Xray Core"
+                "ShadowsocksR is not supported by sing-box"
             )
-        result = self._probe_through_xray(link, test_id, stage=stage)
-        # Xray remains authoritative. sing-box runs only as a bounded shadow
-        # sample and its result is appended to diagnostics, never the verdict.
-        return self._with_singbox_shadow(link, test_id, result, stage=stage)
+        if not self.singbox_bin or not os.path.isfile(self.singbox_bin):
+            raise FileNotFoundError("Pinned sing-box executable is unavailable")
+        return self._probe_through_singbox(link, test_id, stage=stage)
 
     # =========================================================
     # SINGLE CONFIG TEST
