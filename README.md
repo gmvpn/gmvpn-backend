@@ -21,6 +21,10 @@ The source repository `mahdishouryabi/codespaces-blank` is only the import origi
 
 The five-minute cron is only a due-check. It does not mean that tests run every five minutes; normal execution begins at the first check after the one-hour cooldown expires.
 
+### sing-box migration status
+
+The Backend currently keeps Xray as the authoritative production tester. A bounded 5% deterministic sample is additionally executed through the pinned shared GMVPN Engine (sing-box 1.14.9) in shadow mode. Shadow results are appended to existing test diagnostics only; they do not change the stored Xray verdict, config eligibility, queue behavior, or subscription publication. The shared engine source is checked out at an immutable commit and the Linux binary is verified against its SHA-256 manifest before use. SSR and unrepresentable fields remain explicitly unsupported by the sing-box renderer and are not silently converted. See [Backend sing-box shadow execution](docs/BACKEND_SINGBOX_SHADOW.md).
+
 ## GitHub Actions configuration
 
 The scheduled workflow uses the repository's built-in `GITHUB_TOKEN` with `contents: write`. Configure these repository secrets:
