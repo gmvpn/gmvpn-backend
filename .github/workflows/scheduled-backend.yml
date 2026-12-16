@@ -62,6 +62,33 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
+      - name: Checkout pinned shared GMVPN Engine
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-engine
+          ref: 5ea1e2af14c790e51344023c14c2e77622bd0190
+          path: engine
+          fetch-depth: 1
+
+      - name: Install pinned sing-box shadow core
+        run: |
+          set -euo pipefail
+          source engine/toolchain/artifacts.env
+          tag_commit="$(git ls-remote "https://github.com/${SING_BOX_REPOSITORY}.git" "refs/tags/${SING_BOX_TAG}^{}" | awk '{print $1}')"
+          if [ -z "$tag_commit" ]; then
+            tag_commit="$(git ls-remote "https://github.com/${SING_BOX_REPOSITORY}.git" "refs/tags/${SING_BOX_TAG}" | awk '{print $1}')"
+          fi
+          test "$tag_commit" = "$SING_BOX_COMMIT"
+          mkdir -p "$RUNNER_TEMP/gmvpn-tools/sing-box"
+          curl -fsSL -o "$RUNNER_TEMP/sing-box.tar.gz" "$SING_BOX_LINUX_AMD64_URL"
+          echo "$SING_BOX_LINUX_AMD64_SHA256  $RUNNER_TEMP/sing-box.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/sing-box.tar.gz" -C "$RUNNER_TEMP/gmvpn-tools/sing-box"
+          SINGBOX_BIN="$(find "$RUNNER_TEMP/gmvpn-tools/sing-box" -type f -name sing-box -print -quit)"
+          test -n "$SINGBOX_BIN"
+          chmod +x "$SINGBOX_BIN"
+          "$SINGBOX_BIN" version
+          "$SINGBOX_BIN" version | grep -F "$SING_BOX_TAG"
+          echo "SINGBOX_BIN=$SINGBOX_BIN" >> "$GITHUB_ENV"
       - name: Checkout independent Telegram Discovery scraper
         uses: actions/checkout@v4
         with:
@@ -177,6 +204,10 @@ jobs:
           SUBSCRIPTION_FILE: subscription.txt
           XRAY_BIN: ${{ runner.temp }}/gmvpn-tools/xray/xray
           TEST_CORE: xray
+          SINGBOX_BIN: ${{ runner.temp }}/gmvpn-tools/sing-box/sing-box
+          PYTHONPATH: ../engine/reference/python
+          SINGBOX_SHADOW_ENABLED: "true"
+          SINGBOX_SHADOW_SAMPLE_RATE: "0.05"
           TEST_WORKERS: "1"
           PROXY_TEST_WORKERS: "1"
           PROXY_TEST_HARD_TIMEOUT: "120"
