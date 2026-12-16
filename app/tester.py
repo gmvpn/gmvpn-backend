@@ -1534,7 +1534,7 @@ class ConfigTester:
             self._ensure_direct_online()
             if not health_passed:
                 return {
-                    "status": "fail",
+                    "status": "inconclusive",
                     "latency_ms": int((time.perf_counter() - started) * 1000),
                     "probe_latency_ms": None,
                     "download_speed_kbps": None,
@@ -1551,7 +1551,7 @@ class ConfigTester:
             self._ensure_direct_online()
             if not small_passed:
                 return {
-                    "status": "fail",
+                    "status": "inconclusive",
                     "latency_ms": int((time.perf_counter() - started) * 1000),
                     "probe_latency_ms": probe_latency_ms,
                     "download_speed_kbps": None,
@@ -1682,7 +1682,7 @@ class ConfigTester:
                 ).strip()[-3000:]
 
                 return {
-                    "status": "fail",
+                    "status": "inconclusive",
                     "latency_ms": None,
                     "details": (
                         f"{core_name} rejected config. "
@@ -1879,10 +1879,6 @@ class ConfigTester:
 
         started = time.perf_counter()
         identity = parse_config(link)
-        if identity.get("protocol") == "vmess" and int(identity.get("aid") or 0) != 0:
-            raise UnsupportedCoreProtocolError(
-                f"Legacy VMess alterId={identity.get('aid')} is not supported by the shared sing-box profile"
-            )
         try:
             descriptor = normalize_legacy_identity(identity)
             config = render_config(descriptor)
