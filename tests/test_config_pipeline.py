@@ -621,10 +621,10 @@ class ConfigPipelineTests(unittest.TestCase):
         callback.assert_called_once()
         popen.assert_not_called()
 
-    def test_xray_timeouts_are_configurable(self):
+    def test_core_timeouts_are_configurable(self):
         with patch.dict("os.environ", {
-            "XRAY_CHECK_TIMEOUT": "45",
-            "XRAY_STARTUP_TIMEOUT": "40",
+            "CORE_CHECK_TIMEOUT": "45",
+            "CORE_STARTUP_TIMEOUT": "40",
         }):
             tester = ConfigTester(None)
 
