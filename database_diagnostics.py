@@ -72,7 +72,7 @@ def main():
                 row = conn.execute(
                     f"SELECT COUNT({qcol}) AS nonnull_count, "
                     f"COALESCE(SUM(length({qcol})),0) AS total_chars, "
-                    f"COALESCE(AVG(length({qcol}),0) AS avg_chars, "
+                    f"COALESCE(AVG(length({qcol})),0) AS avg_chars, "
                     f"COALESCE(MAX(length({qcol})),0) AS max_chars FROM \"{table}\""
                 ).fetchone()
                 report["large_text_fields"][f"{table}.{column}"] = dict(row)
