@@ -1879,6 +1879,10 @@ class ConfigTester:
 
         started = time.perf_counter()
         identity = parse_config(link)
+        if identity.get("protocol") == "vmess" and int(identity.get("aid") or 0) != 0:
+            raise UnsupportedCoreProtocolError(
+                f"Legacy VMess alterId={identity.get('aid')} is not supported by the shared sing-box profile"
+            )
         try:
             descriptor = normalize_legacy_identity(identity)
             config = render_config(descriptor)
