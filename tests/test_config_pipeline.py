@@ -564,7 +564,7 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertIn("HTTP response status: 403", result["details"])
         self.assertNotIn("VLESS", result["details"])
 
-    def test_xray_config_rejection_happens_before_dns_resolution(self):
+    def test_singbox_config_rejection_is_inconclusive_before_dns_resolution(self):
         callback = Mock()
         config = {
             "inbounds": [{"port": 1080}],
@@ -573,30 +573,30 @@ class ConfigPipelineTests(unittest.TestCase):
         rejected = SimpleNamespace(
             returncode=1,
             stdout="",
-            stderr="invalid Xray outbound",
+            stderr="invalid sing-box outbound",
         )
 
         with patch("app.tester.os.path.isfile", return_value=True), patch(
             "app.tester.subprocess.run", return_value=rejected
         ) as run, patch("app.tester.subprocess.Popen") as popen:
             result = self.tester._run_core_probe(
-                "xray",
-                "xray",
+                "sing-box",
+                "sing-box",
                 config,
                 time.perf_counter(),
                 "xray-reject-before-dns",
                 after_config_check=callback,
             )
 
-        self.assertEqual(result["status"], "fail")
+        self.assertEqual(result["status"], "inconclusive")
         self.assertIn("rejected config", result["details"].lower())
-        self.assertEqual(run.call_args.args[0][:3], ["xray", "run", "-test"])
+        self.assertEqual(run.call_args.args[0][:2], ["sing-box", "check"])
         callback.assert_not_called()
         popen.assert_not_called()
 
-    def test_dns_resolution_callback_runs_only_after_xray_accepts_config(self):
+    def test_dns_resolution_callback_runs_only_after_singbox_accepts_config(self):
         callback = Mock(
-            side_effect=RuntimeError("DNS stage reached after Xray validation")
+            side_effect=RuntimeError("DNS stage reached after sing-box validation")
         )
         config = {
             "inbounds": [{"port": 1080}],
@@ -609,15 +609,15 @@ class ConfigPipelineTests(unittest.TestCase):
         ) as run, patch("app.tester.subprocess.Popen") as popen:
             with self.assertRaisesRegex(RuntimeError, "DNS stage reached"):
                 self.tester._run_core_probe(
-                    "xray",
-                    "xray",
+                    "sing-box",
+                    "sing-box",
                     config,
                     time.perf_counter(),
                     "xray-accepted-before-dns",
                     after_config_check=callback,
                 )
 
-        self.assertEqual(run.call_args.args[0][:3], ["xray", "run", "-test"])
+        self.assertEqual(run.call_args.args[0][:2], ["sing-box", "check"])
         callback.assert_called_once()
         popen.assert_not_called()
 
@@ -827,7 +827,7 @@ class ConfigPipelineTests(unittest.TestCase):
             return_value=(True, 220.0, "256 KiB speed sample passed"),
         ) as speed:
             result = self.tester._probe_requests(
-                1080, time.perf_counter(), "xray", None, "health-pass"
+                1080, time.perf_counter(), "sing-box", None, "health-pass"
             )
 
         self.assertEqual(result["status"], "pass")
@@ -835,7 +835,7 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertEqual(result["download_speed_kbps"], 220.0)
         speed.assert_called_once_with(1080)
 
-    def test_health_204_failure_is_fail_and_skips_speed_test(self):
+    def test_health_204_failure_is_inconclusive_and_skips_speed_test(self):
         with patch.object(
             self.tester,
             "_health_204_through_proxy",
@@ -848,10 +848,10 @@ class ConfigPipelineTests(unittest.TestCase):
                 1080, time.perf_counter(), "xray", None, "health-failed"
             )
 
-        self.assertEqual(result["status"], "fail")
+        self.assertEqual(result["status"], "inconclusive")
         speed.assert_not_called()
 
-    def test_small_health_transfer_failure_is_fail_and_skips_speed(self):
+    def test_small_health_transfer_failure_is_inconclusive_and_skips_speed(self):
         with patch.object(
             self.tester,
             "_health_204_through_proxy",
@@ -868,7 +868,7 @@ class ConfigPipelineTests(unittest.TestCase):
                 1080, time.perf_counter(), "xray", None, "small-transfer-failed"
             )
 
-        self.assertEqual(result["status"], "fail")
+        self.assertEqual(result["status"], "inconclusive")
         self.assertEqual(result["probe_latency_ms"], 35)
         speed.assert_not_called()
 
