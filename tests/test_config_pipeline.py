@@ -363,14 +363,14 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertEqual(parsed["protocol"], "hysteria2")
         self.assertEqual(parsed["auth"], "")
 
-    def test_unsupported_xray_transport_is_inconclusive(self):
+    def test_unsupported_singbox_transport_is_inconclusive(self):
         self.tester.test_core = "xray"
         result = self.tester.test_link(
             "vless://11111111-1111-4111-8111-111111111111@example.com:443"
             "?security=tls&type=quic"
         )
         self.assertEqual(result["status"], "inconclusive")
-        self.assertIn("unsupported xray transport", result["details"].lower())
+        self.assertIn("unsupported_feature: transport", result["details"].lower())
 
     def test_unsupported_ssr_is_inconclusive_not_fail(self):
         result = self.tester.test_link(
