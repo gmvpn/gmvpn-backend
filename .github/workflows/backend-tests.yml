@@ -44,7 +44,7 @@ jobs:
           path: engine
           fetch-depth: 1
 
-      - name: Install pinned sing-box shadow core
+      - name: Install pinned sing-box core
         run: |
           set -euo pipefail
           source engine/toolchain/artifacts.env
@@ -73,23 +73,6 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-      - name: Install pinned Xray Core
-        run: |
-          set -euo pipefail
-          source toolchain/xray-version.env
-          tag_commit="$(git ls-remote https://github.com/XTLS/Xray-core.git "refs/tags/v${XRAY_CORE_VERSION}^{}" | awk '{print $1}')"
-          if [ -z "$tag_commit" ]; then
-            tag_commit="$(git ls-remote https://github.com/XTLS/Xray-core.git "refs/tags/v${XRAY_CORE_VERSION}" | awk '{print $1}')"
-          fi
-          test "$tag_commit" = "$XRAY_CORE_COMMIT"
-          mkdir -p "$RUNNER_TEMP/gmvpn-tools/xray"
-          curl -fsSL -o "$RUNNER_TEMP/xray.zip" \
-            "https://github.com/XTLS/Xray-core/releases/download/v${XRAY_CORE_VERSION}/Xray-linux-64.zip"
-          unzip -o "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/gmvpn-tools/xray"
-          chmod +x "$RUNNER_TEMP/gmvpn-tools/xray/xray"
-          "$RUNNER_TEMP/gmvpn-tools/xray/xray" version | tee "$RUNNER_TEMP/xray-version.txt"
-          grep -F "Xray ${XRAY_CORE_VERSION}" "$RUNNER_TEMP/xray-version.txt"
-
       - name: Validate shared engine golden vectors with pinned sing-box
         env:
           PYTHONPATH: engine/reference/python
@@ -129,7 +112,5 @@ jobs:
           PROXY_TEST_WORKERS: "1"
           DISABLE_DIRECT_INTERNET_MONITOR: "1"
           SQLITE_PATH: ":memory:"
-          TEST_CORE: xray
-          XRAY_BIN: ${{ runner.temp }}/gmvpn-tools/xray/xray
           PYTHONPATH: engine/reference/python
         run: python -m unittest discover -s tests -v
