@@ -32,21 +32,71 @@ def checkpoint_database(database: Database):
         raise RuntimeError("SQLITE_PATH must point inside BACKEND_DATA_DIR on scheduled runs") from exc
 
     def git(*args, check=True):
-        return subprocess.run(
+        completed = subprocess.run(
             ["git", "-C", str(state_dir), *args],
-            check=check,
+            check=False,
             text=True,
             capture_output=True,
         )
+        if check and completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout or "").strip()
+            raise RuntimeError(
+                f"git {' '.join(args)} failed with exit={completed.returncode}: "
+                f"{detail[-4000:]}"
+            )
+        return completed
 
     git("add", str(relative))
     staged = git("diff", "--cached", "--quiet", check=False)
     if staged.returncode == 0:
+        print("💾 SQLite checkpoint unchanged; no data-repo commit needed", flush=True)
         return
+    if staged.returncode != 1:
+        raise RuntimeError(
+            f"Unable to inspect staged SQLite checkpoint: "
+            f"{(staged.stderr or staged.stdout or '').strip()[-2000:]}"
+        )
+
     git("config", "user.name", "github-actions[bot]")
     git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
     git("commit", "-m", "Checkpoint backend SQLite state")
-    git("push", "origin", "HEAD:main")
+    try:
+        git("push", "origin", "HEAD:main")
+    except RuntimeError as push_error:
+        message = str(push_error).lower()
+        rejected = any(token in message for token in (
+            "non-fast-forward", "fetch first", "[rejected]", "fetching",
+        ))
+        if not rejected:
+            # Permission, authentication, branch-protection and network errors
+            # are not retried as if they were a race. Preserve the actual stderr.
+            raise
+
+        print(
+            "⚠️ SQLite checkpoint push was non-fast-forward; checking whether "
+            "the remote database changed before a safe retry",
+            flush=True,
+        )
+        git("fetch", "origin", "main")
+        remote_db_changed = git(
+            "diff", "--quiet", "HEAD^", "origin/main", "--", str(relative),
+            check=False,
+        )
+        if remote_db_changed.returncode == 1:
+            raise RuntimeError(
+                "Refusing to overwrite a newer remote SQLite database snapshot. "
+                "The data repository was updated concurrently; the scheduler "
+                "must reload the remote database before continuing."
+            ) from push_error
+        if remote_db_changed.returncode != 0:
+            raise RuntimeError(
+                "Unable to determine whether the remote SQLite snapshot changed: "
+                f"{(remote_db_changed.stderr or remote_db_changed.stdout or '').strip()}"
+            ) from push_error
+
+        git("rebase", "origin/main")
+        git("push", "origin", "HEAD:main")
+        print("✅ SQLite checkpoint pushed after safe non-fast-forward retry", flush=True)
 
 
 def enqueue_probe_jobs_until_empty(probe_queue, limit):
