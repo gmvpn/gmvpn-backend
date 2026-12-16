@@ -102,5 +102,4 @@ jobs:
           TEST_CORE: xray
           XRAY_BIN: ${{ runner.temp }}/gmvpn-tools/xray/xray
           PYTHONPATH: engine/reference/python
-          SINGBOX_BIN: ${{ runner.temp }}/gmvpn-tools/sing-box/sing-box
         run: python -m unittest discover -s tests -v
