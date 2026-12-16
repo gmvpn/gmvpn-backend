@@ -2054,15 +2054,15 @@ class ConfigTester:
             return result
         if result.get("status") not in {"pass", "fail"}:
             return result
+        sample = int(hashlib.sha256(link.encode("utf-8")).hexdigest()[:8], 16) / 0xFFFFFFFF
+        if sample >= self.singbox_shadow_sample_rate:
+            return result
         if not self.singbox_bin or not os.path.isfile(self.singbox_bin):
             shadow = {
                 "status": "inconclusive",
                 "details": "Pinned sing-box executable is unavailable",
             }
         else:
-            sample = int(hashlib.sha256(link.encode("utf-8")).hexdigest()[:8], 16) / 0xFFFFFFFF
-            if sample >= self.singbox_shadow_sample_rate:
-                return result
             try:
                 self._ensure_direct_online()
                 shadow = self._probe_through_singbox(link, test_id, stage=stage)
