@@ -90,6 +90,35 @@ jobs:
           "$RUNNER_TEMP/gmvpn-tools/xray/xray" version | tee "$RUNNER_TEMP/xray-version.txt"
           grep -F "Xray ${XRAY_CORE_VERSION}" "$RUNNER_TEMP/xray-version.txt"
 
+      - name: Validate shared engine golden vectors with pinned sing-box
+        env:
+          PYTHONPATH: engine/reference/python
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s engine/tests -v
+          python - "$SINGBOX_BIN" <<'PY'
+          import json
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+          from gm_engine.singbox import render_config
+
+          binary = sys.argv[1]
+          descriptors = json.loads(Path("engine/fixtures/proxy-descriptors.json").read_text())
+          checked = 0
+          with tempfile.TemporaryDirectory(prefix="gmvpn-singbox-vectors-") as directory:
+              for descriptor in descriptors:
+                  if descriptor["protocol"] == "shadowsocksr":
+                      continue
+                  path = Path(directory) / f'{descriptor["protocol"]}.json'
+                  path.write_text(json.dumps(render_config(descriptor)))
+                  subprocess.run([binary, "check", "-c", str(path)], check=True,
+                                 capture_output=True, text=True, timeout=20)
+                  checked += 1
+          print(f"Validated {checked} shared sing-box protocol configs")
+          PY
+
       - name: Compile Python modules
         run: python -m compileall -q .
 
