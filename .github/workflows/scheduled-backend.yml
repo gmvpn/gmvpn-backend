@@ -159,11 +159,18 @@ jobs:
         run: python3 publish_scheduler_status.py
 
       - name: Set up Python
+        id: python_setup
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: src/requirements.txt
+
+      - name: Diagnose SQLite storage before backend run
+        working-directory: src
+        env:
+          SQLITE_PATH: ../state/backend.sqlite3
+        run: python database_diagnostics.py
 
       - name: Install Python dependencies
         if: steps.due.outputs.due == 'true'
@@ -216,3 +223,10 @@ jobs:
           else
             python run_scheduled.py
           fi
+
+      - name: Diagnose SQLite storage after backend run
+        if: always() && steps.python_setup.outcome == 'success'
+        working-directory: src
+        env:
+          SQLITE_PATH: ../state/backend.sqlite3
+        run: python database_diagnostics.py
