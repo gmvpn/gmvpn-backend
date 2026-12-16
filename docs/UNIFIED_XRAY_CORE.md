@@ -1,5 +1,7 @@
 # GMVPN Unified Xray Core Version Contract
 
+> Historical baseline: this document describes the pre-migration Xray contract. The Backend now has a bounded sing-box 1.14.9 shadow path through `gmvpn/gmvpn-engine`, while Xray remains authoritative. Do not interpret the legacy Xray-only rules below as the current migration target. See [Backend sing-box shadow execution](BACKEND_SINGBOX_SHADOW.md) and [the shared engine repository](https://github.com/gmvpn/gmvpn-engine).
+
 Status: implementation branch; production `main` is unchanged.
 
 ## One core, one source revision
