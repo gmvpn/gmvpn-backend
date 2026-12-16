@@ -15,13 +15,10 @@ class CheckpointDatabasePushTests(unittest.TestCase):
         self.database_file = self.state / "backend.sqlite3"
         self.database_file.write_bytes(b"sqlite snapshot")
 
-        class FakeDatabase:
-            db_path = str(self.database_file)
-
-            def checkpoint(self):
-                pass
-
-        self.database = FakeDatabase()
+        self.database = SimpleNamespace(
+            db_path=str(self.database_file),
+            checkpoint=lambda: None,
+        )
 
     def tearDown(self):
         self.temp.cleanup()
