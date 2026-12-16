@@ -204,7 +204,6 @@ jobs:
           SUBSCRIPTION_FILE: subscription.txt
           XRAY_BIN: ${{ runner.temp }}/gmvpn-tools/xray/xray
           TEST_CORE: xray
-          SINGBOX_BIN: ${{ runner.temp }}/gmvpn-tools/sing-box/sing-box
           PYTHONPATH: ../engine/reference/python
           SINGBOX_SHADOW_ENABLED: "true"
           SINGBOX_SHADOW_SAMPLE_RATE: "0.05"
