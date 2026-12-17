@@ -86,7 +86,7 @@ def _normalize_port_ranges(raw):
         if value.isdigit():
             start = end = int(value)
         else:
-            match = re.fullmatch(r"(\\d+)[-:](\\d+)", value)
+            match = re.fullmatch(r"(\d+)[-:](\d+)", value)
             if not match:
                 raise ValueError(f"Invalid port range: {value}")
             start, end = int(match.group(1)), int(match.group(2))
