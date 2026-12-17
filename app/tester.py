@@ -1209,7 +1209,7 @@ class ConfigTester:
                 for outbound in validated_config.get("outbounds", []):
                     server = outbound.get("server")
                     port = outbound.get("server_port")
-                    if server and port and outbound.get("type") not in {"direct", "block", "dns"}:
+                    if server and outbound.get("type") not in {"direct", "block", "dns"}:
                         outbound["server"] = self._resolve_server(server)
                 for endpoint in validated_config.get("endpoints", []):
                     for peer in endpoint.get("peers", []):
