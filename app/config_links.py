@@ -45,9 +45,9 @@ def canonical_protocol(link: str) -> str:
                 return "xray"
             if first.get("type"):
                 return "sing-box"
-    if re.search(r"(?im)^\\s*proxies\\s*:", value):
+    if re.search(r"(?im)^\s*proxies\s*:", value):
         return "clash"
-    if re.search(r"(?im)^\\s*(?:outbounds|endpoints)\\s*:", value):
+    if re.search(r"(?im)^\s*(?:outbounds|endpoints)\s*:", value):
         return "sing-box"
     protocol = value.split("://", 1)[0].lower()
     return "hysteria2" if protocol == "hy2" else protocol
@@ -76,8 +76,8 @@ def extract_config_candidates(text: str):
 
     native_hint = (
         source.startswith("{") or source.startswith("[") or
-        re.search(r"(?im)^\\s*(?:proxies|outbounds|endpoints)\\s*:", source) is not None or
-        re.search(r"(?im)^\\s*\\[Interface\\]\\s*$", source) is not None
+        re.search(r"(?im)^\s*(?:proxies|outbounds|endpoints)\s*:", source) is not None or
+        re.search(r"(?im)^\s*\[Interface\]\s*$", source) is not None
     )
     if native_hint and is_native_document(source):
         return [source]
