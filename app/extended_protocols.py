@@ -13,6 +13,10 @@ import re
 from urllib.parse import parse_qs, unquote, urlsplit
 
 
+class UnsupportedConfigFormatError(Exception):
+    """The document is recognizable but its proxy format/type has no adapter."""
+
+
 SINGBOX_SCHEMES = {
     "tuic", "anytls", "shadowtls", "hysteria", "hysteria2", "hy2", "socks", "socks4", "socks5",
     "http", "https", "ssh", "naive", "naive+https", "wg", "wireguard",
@@ -795,7 +799,12 @@ def _parse_yaml_config(text):
         return None
     outbounds, endpoints, name_to_tag = [], [], {}
     for index, proxy in enumerate(proxies):
-        built = _clash_proxy(proxy, index)
+        try:
+            built = _clash_proxy(proxy, index)
+        except ValueError as exc:
+            if str(exc).startswith("Unsupported Clash proxy type"):
+                raise UnsupportedConfigFormatError(str(exc)) from exc
+            raise
         item = built["value"]
         name_to_tag[str(proxy.get("name") or f"clash-{index}")] = item["tag"]
         (endpoints if built["endpoint"] else outbounds).append(item)
