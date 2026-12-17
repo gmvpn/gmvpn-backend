@@ -203,6 +203,28 @@ route:
                     if checked.returncode:
                         self.fail(f"sing-box rejected {link.split(':', 1)[0]}: {checked.stdout} {checked.stderr}")
 
+            clash_yaml = """proxies:
+  - name: clash-vless
+    type: vless
+    server: example.com
+    port: 443
+    uuid: 00000000-0000-0000-0000-000000000001
+    tls: true
+    network: ws
+    ws-opts:
+      path: /ws
+      headers:
+        Host: cdn.example.com
+"""
+            parsed = parse_extended_config(clash_yaml)
+            config = prepare_singbox_config(parsed["config"], 23100)
+            path = Path(directory) / "clash.json"
+            path.write_text(json.dumps(config))
+            checked = subprocess.run([binary, "check", "-c", str(path)],
+                                     capture_output=True, text=True, timeout=25)
+            if checked.returncode:
+                self.fail(f"sing-box rejected converted Clash YAML: {checked.stdout} {checked.stderr}")
+
     @unittest.skipUnless(__import__("os").environ.get("XRAY_BIN"), "pinned Xray binary is not configured")
     def test_masque_config_passes_native_xray_validation(self):
         import os
