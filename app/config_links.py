@@ -43,7 +43,12 @@ def extract_config_candidates(text: str):
         except Exception:
             return False
 
-    if is_native_document(source):
+    native_hint = (
+        source.startswith("{") or source.startswith("[") or
+        re.search(r"(?im)^\\s*(?:proxies|outbounds|endpoints)\\s*:", source) is not None or
+        re.search(r"(?im)^\\s*\\[Interface\\]\\s*$", source) is not None
+    )
+    if native_hint and is_native_document(source):
         return [source]
 
     matches = [normalize_config_link(m.group()) for m in CONFIG_REGEX.finditer(source)]
