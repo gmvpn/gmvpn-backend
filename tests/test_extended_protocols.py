@@ -172,6 +172,11 @@ route:
         self.assertEqual(len(array_candidates), 1)
         self.assertEqual(parse_extended_config(array_candidates[0])["engine"], "sing-box")
 
+        fenced = "Here is the config:\n\`\`\`yaml\n" + clash + "\`\`\`\nMore notes."
+        fenced_candidates = extract_config_candidates(fenced)
+        self.assertEqual(len(fenced_candidates), 1)
+        self.assertEqual(parse_extended_config(fenced_candidates[0])["engine"], "sing-box")
+
     @unittest.skipUnless(__import__("os").environ.get("SINGBOX_BIN"), "pinned sing-box binary is not configured")
     def test_extended_singbox_configs_pass_native_schema_validation(self):
         import os
