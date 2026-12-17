@@ -167,6 +167,7 @@ class Database:
                     ("probe_latency_ms", "INTEGER"),
                     ("download_speed_kbps", "REAL"),
                     ("test_duration_ms", "INTEGER"),
+                    ("test_core", "TEXT NOT NULL DEFAULT 'sing-box'"),
                 ]:
                     self._add_column(cur, "config_checks", name, declaration)
                 # Normalize legacy infrastructure errors into the tri-state model.
@@ -562,9 +563,9 @@ class Database:
             conn.execute("""
                 INSERT INTO config_checks(
                     link_hash,status,latency_ms,probe_latency_ms,
-                    download_speed_kbps,test_duration_ms,details,checked_at
-                ) VALUES(?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-            """, (link_hash,status,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,details))
+                    download_speed_kbps,test_duration_ms,details,checked_at,test_core
+                ) VALUES(?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?)
+            """, (link_hash,status,latency_ms,probe_latency_ms,download_speed_kbps,test_duration_ms,details,test_core))
             if status in {"pass", "fail"}:
                 conn.execute("""
                     UPDATE raw_configs SET last_status=?,last_test_core=?,
@@ -600,7 +601,7 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("""
                 WITH latest_check AS (
-                    SELECT link_hash,status,checked_at,
+                    SELECT link_hash,status,checked_at,test_core,
                            ROW_NUMBER() OVER (
                                PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
                            ) AS rn
@@ -614,11 +615,12 @@ class Database:
                            ) AS rn
                     FROM probe_results
                 )
-                SELECT r.link,r.link_hash,r.protocol,r.download_speed_kbps
+                SELECT r.link,r.link_hash,r.protocol,r.download_speed_kbps,
+                       c.test_core AS backend_test_core
                 FROM raw_configs r
                 JOIN latest_check c ON c.link_hash=r.link_hash AND c.rn=1 AND c.status='pass'
                 LEFT JOIN latest_probe p ON p.link_hash=r.link_hash AND p.rn=1
-                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='sing-box'
+                WHERE r.is_active=1 AND r.last_status='pass'
                   AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND (p.link_hash IS NULL OR p.submitted_at < c.checked_at)
                   AND NOT EXISTS (
@@ -998,7 +1000,7 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("""
                 WITH ranked_probe AS (
-                    SELECT link_hash,speed_kbps,submitted_at,
+                    SELECT link_hash,speed_kbps,speed_status,health_status,submitted_at,
                            ROW_NUMBER() OVER (
                                PARTITION BY link_hash
                                ORDER BY submitted_at DESC,received_at DESC,id DESC
@@ -1007,17 +1009,32 @@ class Database:
                 ),
                 recent_probe AS (
                     SELECT link_hash,
-                           MAX(CASE WHEN rn <= 2 THEN COALESCE(speed_kbps,0) ELSE 0 END) AS best_recent_speed,
+                           MAX(CASE WHEN rn <= 2 AND speed_status='PASS'
+                                    THEN COALESCE(speed_kbps,0) ELSE 0 END) AS best_recent_speed,
                            MAX(CASE WHEN rn = 1 THEN submitted_at END) AS latest_submitted_at,
-                           MAX(CASE WHEN rn = 1 THEN speed_kbps END) AS latest_speed
+                           MAX(CASE WHEN rn = 1 THEN speed_kbps END) AS latest_speed,
+                           MAX(CASE WHEN rn = 1 THEN health_status END) AS latest_health_status
                     FROM ranked_probe
                     WHERE rn <= 2
                     GROUP BY link_hash
+                ),
+                latest_backend AS (
+                    SELECT link_hash,status,checked_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                           ) AS rn
+                    FROM config_checks
+                    WHERE status IN ('pass','fail')
                 )
                 SELECT r.link
                 FROM raw_configs r
                 JOIN recent_probe p ON p.link_hash=r.link_hash
-                WHERE p.latest_submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
+                JOIN latest_backend b ON b.link_hash=r.link_hash AND b.rn=1
+                WHERE r.is_active=1 AND r.last_status='pass'
+                  AND b.status='pass'
+                  AND b.checked_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
+                  AND p.latest_submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
+                  AND p.latest_health_status='PASS'
                   AND p.best_recent_speed >= 40
                 ORDER BY COALESCE(p.latest_speed,0) DESC,
                          p.best_recent_speed DESC,
