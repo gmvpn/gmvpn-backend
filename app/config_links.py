@@ -1,3 +1,4 @@
+import base64
 import re
 
 
@@ -19,3 +20,51 @@ def normalize_config_link(link: str) -> str:
 def canonical_protocol(link: str) -> str:
     protocol = link.split("://", 1)[0].lower()
     return "hysteria2" if protocol == "hy2" else protocol
+
+
+
+def extract_config_candidates(text: str):
+    """Extract share URIs or retain a complete native JSON/YAML/WireGuard config."""
+    if not isinstance(text, str):
+        return []
+    source = text.replace("\x00", "").strip()
+    if not source:
+        return []
+
+    # A whole native document is one test candidate, not a bag of URI substrings.
+    def is_native_document(value):
+        stripped = value.strip()
+        if not stripped:
+            return False
+        try:
+            from app.extended_protocols import parse_extended_config
+            parsed = parse_extended_config(stripped)
+            return parsed is not None
+        except Exception:
+            return False
+
+    if is_native_document(source):
+        return [source]
+
+    matches = [normalize_config_link(m.group()) for m in CONFIG_REGEX.finditer(source)]
+    matches = [item for item in matches if item]
+    if matches:
+        return list(dict.fromkeys(matches))
+
+    # Subscription providers commonly publish base64 bodies with whitespace
+    # and optional padding. Decode only when the result is a recognized config.
+    compact = "".join(source.split())
+    if compact and len(compact) >= 16:
+        try:
+            padded = compact + "=" * (-len(compact) % 4)
+            decoded = base64.b64decode(padded, altchars=b"-_", validate=True).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            decoded = ""
+        if decoded and decoded.strip() != source and is_native_document(decoded):
+            return [decoded.strip()]
+        if decoded:
+            decoded_matches = [normalize_config_link(m.group()) for m in CONFIG_REGEX.finditer(decoded)]
+            decoded_matches = [item for item in decoded_matches if item]
+            if decoded_matches:
+                return list(dict.fromkeys(decoded_matches))
+    return []
