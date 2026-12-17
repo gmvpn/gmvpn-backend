@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from app.config_links import CONFIG_REGEX
 from app.github_scraper import GitHubCollector, NATIVE_SEARCH_QUERIES, SEARCH_QUERIES
 
 
@@ -64,6 +65,9 @@ class FakeApiSession:
 
 
 class GitHubCollectorTests(unittest.TestCase):
+    def test_scraper_does_not_ingest_ssr_unsupported_by_available_cores(self):
+        self.assertFalse(any("ssr://" in query for query in SEARCH_QUERIES))
+        self.assertIsNone(CONFIG_REGEX.search("ssr://unsupported@example.com:443"))
     def test_native_config_searches_are_prioritized_after_first_link_query(self):
         self.assertEqual(SEARCH_QUERIES[0], '"vless://" size:<2097152')
         self.assertTrue(NATIVE_SEARCH_QUERIES)
