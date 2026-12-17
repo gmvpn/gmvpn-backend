@@ -127,6 +127,61 @@ route:
         self.assertEqual(endpoint["private_key"], "private-key")
         self.assertEqual(endpoint["mtu"], 1280)
 
+    def test_subscription_candidate_extraction_preserves_native_documents(self):
+        from app.config_links import extract_config_candidates
+        links = "tuic://00000000-0000-0000-0000-000000000001:secret@example.com:443\\nanytls://secret@example.com:443"
+        self.assertEqual(len(extract_config_candidates(links)), 2)
+        clash = "proxies:\\n  - name: p\\n    type: socks5\\n    server: example.com\\n    port: 1080\\n"
+        self.assertEqual(extract_config_candidates(clash), [clash])
+
+    @unittest.skipUnless(__import__("os").environ.get("SINGBOX_BIN"), "pinned sing-box binary is not configured")
+    def test_extended_singbox_configs_pass_native_schema_validation(self):
+        import os
+        import json
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        links = [
+            "tuic://00000000-0000-0000-0000-000000000001:secret@example.com:443?congestion_control=bbr",
+            "anytls://secret@example.com:443?sni=example.com",
+            "shadowtls://secret@example.com:443?version=3",
+            "hysteria://secret@example.com:443?upmbps=20&downmbps=100",
+            "socks5://user:pass@example.com:1080",
+            "socks4://user@example.com:1080",
+            "http://user:pass@example.com:8080",
+            "https://user:pass@example.com:443",
+            "ssh://user:pass@example.com:22",
+            "naive://user:pass@example.com:443",
+            "wg://private-key@example.com:51820?publickey=peer-key&local_address=10.0.0.2%2F32",
+        ]
+        binary = os.environ["SINGBOX_BIN"]
+        with tempfile.TemporaryDirectory(prefix="gmvpn-extended-singbox-") as directory:
+            for index, link in enumerate(links):
+                with self.subTest(link=link.split(":", 1)[0]):
+                    parsed = parse_extended_config(link)
+                    config = prepare_singbox_config(parsed["config"], 23000 + index)
+                    path = Path(directory) / f"{index}.json"
+                    path.write_text(json.dumps(config))
+                    subprocess.run([binary, "check", "-c", str(path)], check=True,
+                                   capture_output=True, text=True, timeout=25)
+
+    @unittest.skipUnless(__import__("os").environ.get("XRAY_BIN"), "pinned Xray binary is not configured")
+    def test_masque_config_passes_native_xray_validation(self):
+        import os
+        import json
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        parsed = parse_extended_config("masque://private-key@masque.example.com:443?publicKey=peer-key&alpn=h3")
+        config = prepare_xray_config(parsed["config"], 23050)
+        with tempfile.TemporaryDirectory(prefix="gmvpn-masque-xray-") as directory:
+            path = Path(directory) / "masque.json"
+            path.write_text(json.dumps(config))
+            subprocess.run([os.environ["XRAY_BIN"], "run", "-test", "-config", str(path)],
+                           check=True, capture_output=True, text=True, timeout=30)
+
     def test_unknown_scheme_is_not_claimed(self):
         self.assertIsNone(parse_extended_config("unknown://user@example.com:443"))
 
