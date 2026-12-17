@@ -606,10 +606,39 @@ class ProbeGitHubQueue:
             if expired:
                 LOG.warning("Released %s orphaned pre-publish Probe jobs", expired)
 
+        # The mobile Probe is a finite-capacity consumer. Bound the total
+        # active backlog so one backend cycle cannot create thousands of Issues
+        # faster than the phone can process them.
+        try:
+            max_active_configs = int(os.getenv("PROBE_MAX_ACTIVE_CONFIGS", "1000"))
+        except (TypeError, ValueError):
+            max_active_configs = 1000
+        max_active_configs = max(20, min(max_active_configs, 10000))
+        get_active_jobs = getattr(self.database, "get_active_probe_jobs", None)
+        active_job_count = (
+            len(get_active_jobs()) if get_active_jobs
+            else len(active_hashes)
+        )
+        available_slots = max_active_configs - max(active_job_count, len(active_hashes))
+        if available_slots <= 0:
+            LOG.info(
+                "Probe dispatch paused: active backlog at capacity active=%s "
+                "issue_configs=%s cap=%s",
+                active_job_count, len(active_hashes), max_active_configs,
+            )
+            return 0
+
+        candidate_limit = min(max(int(limit), 0), 50, available_slots)
         candidates = [
-            item for item in self.database.get_probe_candidates(limit=min(max(int(limit), 0), 50))
+            item for item in self.database.get_probe_candidates(limit=candidate_limit)
             if item["link_hash"] not in active_hashes
         ]
+        LOG.info(
+            "Probe dispatch capacity active=%s issue_configs=%s cap=%s "
+            "available_slots=%s selected=%s",
+            active_job_count, len(active_hashes), max_active_configs,
+            available_slots, len(candidates),
+        )
         # Keep each GitHub Issue comfortably below the 65,536-character
         # body limit, even when share links are unusually long.
         groups = []
