@@ -24,7 +24,7 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def add_probe(self, suffix, speed_status, speed_kbps, age_hours=1,
-                  backend_status="fail", health_status="FAIL", network_json=None,
+                  backend_status="pass", health_status="PASS", network_json=None,
                   create_job=False):
         link = f"vless://{suffix}@example.com:443?security=tls"
         link_hash = self.database.insert_or_update_config(
@@ -34,9 +34,12 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
             "%Y-%m-%dT%H:%M:%S.%fZ"
         )
         job_id = f"job-{suffix}"
+        self.database.mark_config_result(
+            link_hash, backend_status, details="publication gate fixture", test_core="sing-box"
+        )
         with self.database.connect() as conn:
             conn.execute(
-                "UPDATE raw_configs SET last_status=?,last_test_core='sing-box',is_active=0 WHERE link_hash=?",
+                "UPDATE raw_configs SET last_status=?,last_test_core='sing-box',is_active=1 WHERE link_hash=?",
                 (backend_status, link_hash),
             )
             if create_job:
@@ -81,14 +84,14 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
                 """INSERT INTO probe_results(
                     job_id,link_hash,probe_id,overall_status,health_status,speed_status,
                     speed_kbps,submitted_at
-                ) VALUES('newest-result',?,'probe-test','FAIL','FAIL','FAIL',0,?)""",
+                ) VALUES('newest-result',?,'probe-test','PASS','PASS','FAIL',0,?)""",
                 (link_hash, newer),
             )
         self.assertIn(link, self.database.get_ranked_subscription_configs())
 
-    def test_backend_health_network_and_job_state_do_not_filter_probe_downloads(self):
+    def test_backend_fail_and_probe_health_fail_block_publication(self):
         link = self.add_probe(
-            "independent", "FAIL", 3.2, backend_status="fail",
+            "independent", "FAIL", 40.0, backend_status="fail",
             health_status="FAIL", network_json=None, create_job=False
         )
         link_hash = self.database.hash_link(link)
@@ -97,7 +100,7 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
                 "UPDATE probe_results SET speed_kbps=40 WHERE link_hash=?",
                 (link_hash,),
             )
-        self.assertIn(link, self.database.get_ranked_subscription_configs())
+        self.assertNotIn(link, self.database.get_ranked_subscription_configs())
 
 
 if __name__ == "__main__":
