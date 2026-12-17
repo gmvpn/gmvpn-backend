@@ -477,20 +477,27 @@ def prepare_xray_config(source: dict, local_port: int) -> dict:
     return config
 
 
-def _clash_tls(proxy):
-    if not proxy.get("tls") and not proxy.get("servername") and not proxy.get("sni"):
+def _clash_tls(proxy, required=False, allow_reality=False):
+    reality = proxy.get("reality-opts") or proxy.get("reality_opts")
+    enabled = required or proxy.get("tls") is True or bool(reality) or bool(proxy.get("servername") or proxy.get("sni"))
+    if not enabled:
         return None
-    tls = {"enabled": True}
-    name = proxy.get("servername") or proxy.get("sni")
-    if name:
-        tls["server_name"] = name
-    if proxy.get("skip-cert-verify") is True:
+    tls = {"enabled": True, "server_name": proxy.get("servername") or proxy.get("sni") or proxy.get("server")}
+    if proxy.get("skip-cert-verify") is True or proxy.get("allow-insecure") is True:
         tls["insecure"] = True
     alpn = proxy.get("alpn")
     if isinstance(alpn, list) and alpn:
         tls["alpn"] = alpn
     if proxy.get("client-fingerprint"):
         tls["utls"] = {"enabled": True, "fingerprint": proxy["client-fingerprint"]}
+    if reality:
+        if not allow_reality:
+            raise ValueError("Reality is supported only for VLESS")
+        public_key = reality.get("public-key") or reality.get("public_key")
+        if not public_key:
+            raise ValueError("VLESS Reality config has no public key")
+        tls["reality"] = {"enabled": True, "public_key": public_key,
+                          "short_id": reality.get("short-id") or reality.get("short_id") or ""}
     return tls
 
 
@@ -503,7 +510,7 @@ def _clash_proxy(proxy, index):
     if not server or not port:
         raise ValueError(f"Clash proxy {name} has no server/port")
     outbound = {"tag": name, "server": server, "server_port": int(port)}
-    tls = _clash_tls(proxy)
+    tls = _clash_tls(proxy, required=(kind == "trojan"), allow_reality=(kind == "vless"))
     if kind in {"vless", "vmess", "trojan"}:
         outbound["type"] = kind
         if kind in {"vless", "vmess"}:
@@ -563,7 +570,7 @@ def _clash_proxy(proxy, index):
             outbound["congestion_control"] = proxy["congestion-controller"]
         if proxy.get("udp-relay-mode"):
             outbound["udp_relay_mode"] = proxy["udp-relay-mode"]
-        outbound["tls"] = tls or {"enabled": True, "server_name": proxy.get("servername") or server}
+        outbound["tls"] = _clash_tls(proxy, required=True)
         return outbound
     if kind in {"socks5", "socks"}:
         outbound["type"] = "socks"
@@ -605,14 +612,18 @@ def _parse_yaml_config(text):
     proxies = value.get("proxies")
     if not isinstance(proxies, list) or not proxies:
         return None
-    outbounds = [_clash_proxy(proxy, i) for i, proxy in enumerate(proxies)]
-    tags = [x["tag"] for x in outbounds]
+    outbounds, endpoints, name_to_tag = [], [], {}
+    for index, proxy in enumerate(proxies):
+        built = _clash_proxy(proxy, index)
+        name_to_tag[str(proxy.get("name") or f"clash-{index}")] = built["tag"]
+        outbounds.append(built)
+    tags = list(name_to_tag.values())
     groups = value.get("proxy-groups") or []
     selected = None
     for group in groups:
-        if not isinstance(group, dict) or str(group.get("type", "")).lower() not in {"select", "url-test", "fallback", "load-balance"}:
+        if not isinstance(group, dict) or not group.get("proxies"):
             continue
-        members = [str(x) for x in group.get("proxies", []) if str(x) in tags]
+        members = [name_to_tag[str(x)] for x in group.get("proxies", []) if str(x) in name_to_tag]
         if members:
             selected = str(group.get("name") or "gm-clash-selector")
             outbounds.insert(0, {"type": "selector", "tag": selected, "outbounds": members, "default": members[0]})
