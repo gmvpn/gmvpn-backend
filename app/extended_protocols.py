@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 
 SINGBOX_SCHEMES = {
-    "tuic", "anytls", "shadowtls", "hysteria", "socks", "socks4", "socks5",
+    "tuic", "anytls", "shadowtls", "hysteria", "hysteria2", "hy2", "socks", "socks4", "socks5",
     "http", "https", "ssh", "naive", "naive+https", "wg", "wireguard",
 }
 XRAY_SCHEMES = {"masque"}
@@ -278,6 +278,100 @@ def parse_extended_config(raw: str):
     host, port = _endpoint(parsed, defaults.get(scheme, 80))
     outbound = {"tag": "gm-backend-proxy", "server": host, "server_port": port}
 
+    if scheme in {"hysteria2", "hy2"}:
+        allowed = {
+            "auth", "password", "security", "sni", "servername", "hostname", "peer",
+            "alpn", "fp", "fingerprint", "pcs", "pinnedpeercertificatesha256",
+            "vcn", "verifypeercertificatebyname", "insecure", "allowinsecure",
+            "pinsha256", "ech", "obfs", "obfspassword", "up", "upmbps", "down",
+            "downmbps", "serverports", "mport", "hopinterval", "obfsminpacketsize",
+            "obfsmaxpacketsize", "nosni", "disablesni", "fragment",
+            "fragmentfallbackdelay", "fgsleep", "minversion", "maxversion",
+        }
+        unknown = set(q) - allowed
+        if unknown:
+            raise ValueError(f"Unsupported Hysteria2 query parameter: {sorted(unknown)[0]}")
+        user_auth = _auth(parsed, q, required=False)
+        if user_auth and ":" not in user_auth:
+            try:
+                decoded_auth = base64.urlsafe_b64decode(user_auth + "=" * (-len(user_auth) % 4)).decode("utf-8")
+                if ":" in decoded_auth:
+                    user_auth = decoded_auth
+            except Exception:
+                pass
+        query_auth = _pick(q, "auth", "password")
+        if user_auth and query_auth and user_auth != query_auth:
+            raise ValueError("Conflicting Hysteria2 authentication values")
+        auth = user_auth or query_auth
+        if not auth:
+            raise ValueError("Hysteria2 URI requires authentication")
+        outbound.update({"type": "hysteria2", "password": auth})
+        tls = _tls(q, host)
+        disable_sni = _bool(_pick(q, "nosni", "disablesni"))
+        if disable_sni:
+            tls["disable_sni"] = True
+        if _bool(_pick(q, "fragment")):
+            tls["fragment"] = True
+        fallback = _pick(q, "fragmentfallbackdelay", "fgsleep")
+        if fallback:
+            if not tls.get("fragment"):
+                raise ValueError("fragmentFallbackDelay requires fragment=true")
+            tls["fragment_fallback_delay"] = fallback
+        for source, target in (("minversion", "min_version"), ("maxversion", "max_version")):
+            version = _pick(q, source)
+            if version:
+                if version not in {"1.0", "1.1", "1.2", "1.3"}:
+                    raise ValueError(f"Invalid TLS {source}")
+                tls[target] = version
+        pins = _pick(q, "pcs", "pinnedpeercertificatesha256")
+        public_pins = _pick(q, "pinsha256")
+        if pins and public_pins:
+            raise ValueError("Conflicting Hysteria2 certificate pin sources")
+        pin_value = pins or public_pins
+        if pin_value:
+            tls["certificate_public_key_sha256"] = [x.strip() for x in pin_value.split(",") if x.strip()]
+        if _pick(q, "vcn", "verifypeercertificatebyname"):
+            raise ValueError("Hysteria2 verifyPeerCertificateByName is not representable by pinned sing-box")
+        outbound["tls"] = tls
+        obfs = _pick(q, "obfs")
+        if obfs:
+            if obfs not in {"salamander", "gecko"}:
+                raise ValueError("Unsupported Hysteria2 obfuscation type")
+            obfs_config = {"type": obfs}
+            if obfs == "salamander":
+                password = _pick(q, "obfspassword")
+                if not password:
+                    raise ValueError("Hysteria2 Salamander requires obfs-password")
+                obfs_config["password"] = password
+                if _pick(q, "obfsminpacketsize", "obfsmaxpacketsize"):
+                    raise ValueError("Gecko packet sizes cannot be used with Salamander")
+            else:
+                for source, target in (("obfsminpacketsize", "min_packet_size"),
+                                       ("obfsmaxpacketsize", "max_packet_size")):
+                    value = _int(_pick(q, source), source)
+                    if value is not None:
+                        obfs_config[target] = value
+                if _pick(q, "obfspassword"):
+                    raise ValueError("Gecko does not use obfs-password")
+            outbound["obfs"] = obfs_config
+        elif _pick(q, "obfspassword", "obfsminpacketsize", "obfsmaxpacketsize"):
+            raise ValueError("Hysteria2 obfuscation options require obfs")
+        for source, target in (("up", "up_mbps"), ("upmbps", "up_mbps"),
+                               ("down", "down_mbps"), ("downmbps", "down_mbps")):
+            value = _pick(q, source)
+            if value:
+                numeric = value.lower().replace("mbps", "").strip()
+                number = float(numeric)
+                if number <= 0 or not number.is_integer():
+                    raise ValueError(f"Invalid Hysteria2 {source} bandwidth")
+                outbound[target] = int(number)
+        ports = _pick(q, "serverports", "mport")
+        if ports:
+            outbound.pop("server_port", None)
+            outbound["server_ports"] = [x.strip() for x in ports.split(",") if x.strip()]
+        if _pick(q, "hopinterval"):
+            outbound["hop_interval"] = _pick(q, "hopinterval")
+        return _native_config(outbound=outbound)
     if scheme == "tuic":
         auth = _auth(parsed, q)
         if ":" not in auth:
