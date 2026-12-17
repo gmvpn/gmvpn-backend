@@ -398,11 +398,14 @@ def parse_extended_config(raw: str):
                 if _pick(q, "obfsminpacketsize", "obfsmaxpacketsize"):
                     raise ValueError("Gecko packet sizes cannot be used with Salamander")
             else:
-                for source, target in (("obfsminpacketsize", "min_packet_size"),
-                                       ("obfsmaxpacketsize", "max_packet_size")):
-                    value = _int(_pick(q, source), source)
-                    if value is not None:
-                        obfs_config[target] = value
+                minimum = _int(_pick(q, "obfsminpacketsize"), "obfsMinPacketSize")
+                maximum = _int(_pick(q, "obfsmaxpacketsize"), "obfsMaxPacketSize")
+                if minimum is not None:
+                    obfs_config["min_packet_size"] = minimum
+                if maximum is not None:
+                    obfs_config["max_packet_size"] = maximum
+                if minimum is not None and maximum is not None and minimum > maximum:
+                    raise ValueError("Hysteria2 Gecko minimum packet size exceeds maximum")
             outbound["obfs"] = obfs_config
         elif _pick(q, "obfspassword", "obfsminpacketsize", "obfsmaxpacketsize"):
             raise ValueError("Hysteria2 obfuscation options require obfs")
