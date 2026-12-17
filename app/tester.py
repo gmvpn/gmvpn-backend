@@ -1294,6 +1294,7 @@ class ConfigTester:
                 return result
             except UnsupportedCoreProtocolError as xray_error:
                 raise UnsupportedCoreProtocolError(
+                    f"Protocol/feature not supported by available cores; "
                     f"sing-box: {singbox_error}; xray: {xray_error}"
                 ) from xray_error
 
