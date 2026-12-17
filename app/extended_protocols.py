@@ -353,11 +353,11 @@ def parse_extended_config(raw: str):
             if obfs not in {"salamander", "gecko"}:
                 raise ValueError("Unsupported Hysteria2 obfuscation type")
             obfs_config = {"type": obfs}
+            password = _pick(q, "obfspassword")
+            if not password:
+                raise ValueError(f"Hysteria2 {obfs} obfuscation requires obfs-password")
+            obfs_config["password"] = password
             if obfs == "salamander":
-                password = _pick(q, "obfspassword")
-                if not password:
-                    raise ValueError("Hysteria2 Salamander requires obfs-password")
-                obfs_config["password"] = password
                 if _pick(q, "obfsminpacketsize", "obfsmaxpacketsize"):
                     raise ValueError("Gecko packet sizes cannot be used with Salamander")
             else:
@@ -366,8 +366,6 @@ def parse_extended_config(raw: str):
                     value = _int(_pick(q, source), source)
                     if value is not None:
                         obfs_config[target] = value
-                if _pick(q, "obfspassword"):
-                    raise ValueError("Gecko does not use obfs-password")
             outbound["obfs"] = obfs_config
         elif _pick(q, "obfspassword", "obfsminpacketsize", "obfsmaxpacketsize"):
             raise ValueError("Hysteria2 obfuscation options require obfs")
