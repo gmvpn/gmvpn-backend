@@ -17,8 +17,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 
 from app.db import Database
-from app.config_parser import parse_config
+from app.config_parser import PROTOCOL_FIELDS, parse_config
 from app.extended_protocols import (
+    UnsupportedConfigFormatError,
     parse_extended_config,
     prepare_singbox_config,
     prepare_xray_config,
@@ -1371,14 +1372,54 @@ class ConfigTester:
         test_id = self._next_test_id()
 
         scheme = link.partition("://")[0].lower()
+        if "://" not in link or len(scheme) > 32 or any(ch.isspace() for ch in scheme):
+            scheme = "native-config"
 
         try:
             self._ensure_direct_online()
-            extended_config = parse_extended_config(link)
-            parsed_config = (
-                {"protocol": "native-" + extended_config.get("engine", "unknown")}
-                if extended_config is not None else parse_config(link)
-            )
+            try:
+                extended_config = parse_extended_config(link)
+            except UnsupportedConfigFormatError as exc:
+                raise UnsupportedCoreProtocolError(str(exc)) from exc
+
+            if extended_config is not None:
+                native = extended_config.get("config") or {}
+                engine_name = extended_config.get("engine", "unknown")
+                server = port = None
+                if engine_name == "sing-box":
+                    for outbound in native.get("outbounds", []):
+                        if outbound.get("server"):
+                            server = outbound.get("server")
+                            port = outbound.get("server_port") or (outbound.get("server_ports") or [None])[0]
+                            break
+                    if not server:
+                        for endpoint in native.get("endpoints", []):
+                            peers = endpoint.get("peers") or []
+                            if peers:
+                                server, port = peers[0].get("address"), peers[0].get("port")
+                                break
+                else:
+                    for outbound in native.get("outbounds", []):
+                        settings = outbound.get("settings") or {}
+                        if outbound.get("protocol") == "masque":
+                            server, port = settings.get("address"), settings.get("port")
+                        targets = settings.get("vnext") or settings.get("servers") or []
+                        if not server and targets:
+                            server, port = targets[0].get("address"), targets[0].get("port")
+                        if server:
+                            break
+                parsed_config = {
+                    "protocol": "native-" + engine_name,
+                    "server": server,
+                    "port": port,
+                }
+                scheme = parsed_config["protocol"]
+            else:
+                if scheme == "native-config" or scheme not in PROTOCOL_FIELDS:
+                    raise UnsupportedCoreProtocolError(
+                        f"No backend adapter for input protocol/format: {scheme}"
+                    )
+                parsed_config = parse_config(link)
             _tester_debug(
                 "CONFIG_TEST_START", test_id=test_id, protocol=scheme,
                 server=parsed_config.get("server"), port=parsed_config.get("port"),
