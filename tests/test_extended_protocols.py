@@ -64,7 +64,7 @@ PersistentKeepalive = 25
         self.assertEqual(parsed["config"]["outbounds"][0]["protocol"], "masque")
         prepared = prepare_xray_config(parsed["config"], 2081)
         self.assertEqual(prepared["inbounds"][0]["port"], 2081)
-        self.assertEqual(prepared["routing"]["rules"][0]["outboundTag"], "gm-native-out-0")
+        self.assertEqual(prepared["routing"]["rules"][0]["outboundTag"], "gm-backend-masque")
 
     def test_native_singbox_and_xray_json_are_classified(self):
         singbox = parse_extended_config('{"outbounds":[{"type":"tuic","tag":"proxy","server":"example.com","server_port":443}]}')
@@ -94,6 +94,36 @@ PersistentKeepalive = 25
         self.assertEqual(outbound["type"], "vless")
         self.assertEqual(outbound["transport"]["type"], "ws")
         self.assertEqual(outbound["tls"]["enabled"], True)
+
+    def test_native_singbox_yaml_is_classified(self):
+        raw = """outbounds:
+  - type: socks
+    tag: proxy
+    server: proxy.example.com
+    server_port: 1080
+route:
+  final: proxy
+"""
+        parsed = parse_extended_config(raw)
+        self.assertEqual(parsed["engine"], "sing-box")
+        self.assertEqual(parsed["config"]["route"]["final"], "proxy")
+
+    def test_clash_wireguard_becomes_native_endpoint(self):
+        raw = """proxies:
+  - name: wg-node
+    type: wireguard
+    server: wg.example.com
+    port: 51820
+    ip: 10.0.0.2
+    private-key: private-key
+    public-key: peer-key
+    mtu: 1280
+"""
+        parsed = parse_extended_config(raw)
+        endpoint = parsed["config"]["endpoints"][0]
+        self.assertEqual(endpoint["type"], "wireguard")
+        self.assertEqual(endpoint["private_key"], "private-key")
+        self.assertEqual(endpoint["mtu"], 1280)
 
     def test_unknown_scheme_is_not_claimed(self):
         self.assertIsNone(parse_extended_config("unknown://user@example.com:443"))
