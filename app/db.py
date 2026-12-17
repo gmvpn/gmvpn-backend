@@ -532,33 +532,23 @@ class Database:
         return stats
 
     def delete_expired_configs(self, max_age_hours: int = 24) -> int:
-        modifier = f"-{max(0, int(max_age_hours))} hours"
+        """Deprecated compatibility hook; age/GitHub verdicts never delete configs.
+
+        Config removal is exclusively governed by the latest three mobile Probe
+        Proxy Download results. Keep this method as a no-op because older
+        scheduler code still calls it during startup.
+        """
         with self.connect() as conn:
-            ids = [row["id"] for row in conn.execute("""
-                SELECT r.id FROM raw_configs r
-                WHERE (r.last_status='unknown' AND datetime(r.first_seen)<datetime('now',?))
-                   OR (r.last_status='fail' AND (
-                       SELECT MAX(c.checked_at) FROM config_checks c
-                       WHERE c.link_hash=r.link_hash
-                   ) IS NOT NULL AND datetime((
-                       SELECT MAX(c.checked_at) FROM config_checks c
-                       WHERE c.link_hash=r.link_hash
-                   ))<datetime('now',?))
-                ORDER BY r.id
-            """, (modifier, modifier)).fetchall()]
-            if not ids:
-                print("🧹 cleanup: no configs eligible for deletion")
-                return 0
-            batch_size = max(1, math.ceil(len(ids) / 10))
-            deleted = 0
-            for offset in range(0, len(ids), batch_size):
-                batch = ids[offset:offset + batch_size]
-                marks = ",".join("?" for _ in batch)
-                cur = conn.execute(f"DELETE FROM raw_configs WHERE id IN ({marks})", batch)
-                deleted += cur.rowcount
-                conn.commit()
-                print(f"🧹 cleanup progress: deleted {deleted}/{len(ids)}")
-            return deleted
+            total = int(conn.execute(
+                "SELECT COUNT(*) AS n FROM raw_configs"
+            ).fetchone()["n"])
+        print(
+            "🧹 age-based config deletion disabled; "
+            f"retained={total}; removal requires three latest Probe results "
+            "without Proxy Download PASS",
+            flush=True,
+        )
+        return 0
 
     def mark_config_result(self, link_hash, status, latency_ms=None, details="",
                            probe_latency_ms=None, download_speed_kbps=None,
