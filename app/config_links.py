@@ -81,6 +81,7 @@ def extract_config_candidates(text: str):
     native_hint = (
         source.startswith("{") or source.startswith("[") or
         re.search(r"(?im)^\s*(?:proxies|outbounds|endpoints)\s*:", source) is not None or
+        re.search(r"(?im)^\s*-\s*(?:type|protocol)\s*:", source) is not None or
         re.search(r"(?im)^\s*\[Interface\]\s*$", source) is not None
     )
     if native_hint and is_native_document(source):
