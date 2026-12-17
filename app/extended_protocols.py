@@ -509,8 +509,12 @@ def _clash_proxy(proxy, index):
     server, port = proxy.get("server"), proxy.get("port")
     if not server or not port:
         raise ValueError(f"Clash proxy {name} has no server/port")
-    outbound = {"tag": name, "server": server, "server_port": int(port)}
-    tls = _clash_tls(proxy, required=(kind == "trojan"), allow_reality=(kind == "vless"))
+    port = int(port)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"Clash proxy {name} has invalid port")
+    outbound = {"tag": name, "server": server, "server_port": port}
+    tls = _clash_tls(proxy, required=kind in {"trojan", "hysteria", "hysteria2", "hy2", "tuic"},
+                     allow_reality=(kind == "vless"))
     if kind in {"vless", "vmess", "trojan"}:
         outbound["type"] = kind
         if kind in {"vless", "vmess"}:
@@ -519,7 +523,7 @@ def _clash_proxy(proxy, index):
             outbound["password"] = proxy.get("password")
         if kind == "vmess":
             outbound["security"] = proxy.get("cipher") or "auto"
-            outbound["alter_id"] = int(proxy.get("alterId") or 0)
+            outbound["alter_id"] = int(proxy.get("alterId") or proxy.get("alter-id") or 0)
         if kind == "vless" and proxy.get("flow"):
             outbound["flow"] = proxy["flow"]
         if tls:
@@ -530,18 +534,19 @@ def _clash_proxy(proxy, index):
         if network in {"ws", "grpc", "http", "httpupgrade"}:
             transport = {"type": network}
             if network == "ws":
-                path = opts.get("path")
-                if path:
-                    transport["path"] = path
+                if opts.get("path"):
+                    transport["path"] = opts["path"]
                 headers = opts.get("headers") or {}
-                if headers.get("Host"):
-                    transport["headers"] = {"Host": headers["Host"]}
+                if headers.get("Host") or headers.get("host"):
+                    transport["headers"] = {"Host": headers.get("Host") or headers.get("host")}
             elif network == "grpc":
-                service = grpc.get("grpc-service-name") or grpc.get("service-name")
+                service = grpc.get("grpc-service-name") or grpc.get("service-name") or grpc.get("service_name")
                 if service:
                     transport["service_name"] = service
+                if grpc.get("authority"):
+                    transport["authority"] = grpc["authority"]
             outbound["transport"] = transport
-        return outbound
+        return {"endpoint": False, "value": outbound}
     if kind in {"ss", "shadowsocks"}:
         outbound.update({"type": "shadowsocks", "method": proxy.get("cipher") or proxy.get("method"),
                          "password": proxy.get("password")})
@@ -550,36 +555,60 @@ def _clash_proxy(proxy, index):
             outbound["plugin"] = plugin
             opts = proxy.get("plugin-opts") or {}
             outbound["plugin_opts"] = ";".join(f"{k}={v}" for k, v in opts.items())
-        return outbound
+        return {"endpoint": False, "value": outbound}
     if kind in {"hysteria2", "hy2"}:
         outbound["type"] = "hysteria2"
         if proxy.get("password"):
             outbound["password"] = proxy["password"]
-        if proxy.get("obfs"):
-            obfs = proxy["obfs"]
+        obfs = proxy.get("obfs")
+        if obfs:
             if isinstance(obfs, dict):
                 outbound["obfs"] = {"type": obfs.get("type") or "salamander",
                                     "password": obfs.get("password") or proxy.get("obfs-password", "")}
-        if tls:
-            outbound["tls"] = tls
-        return outbound
+            else:
+                outbound["obfs"] = {"type": str(obfs), "password": proxy.get("obfs-password") or proxy.get("obfs-password", "")}
+        ports = proxy.get("ports") or proxy.get("server-ports")
+        if ports:
+            outbound.pop("server_port", None)
+            outbound["server_ports"] = [x.strip() for x in str(ports).split(",")]
+        if proxy.get("hop-interval"):
+            outbound["hop_interval"] = proxy["hop-interval"]
+        if proxy.get("up"):
+            outbound["up_mbps"] = int(str(proxy["up"]).lower().replace("mbps", "").strip())
+        if proxy.get("down"):
+            outbound["down_mbps"] = int(str(proxy["down"]).lower().replace("mbps", "").strip())
+        outbound["tls"] = tls
+        return {"endpoint": False, "value": outbound}
+    if kind == "hysteria":
+        outbound["type"] = "hysteria"
+        auth = proxy.get("auth") or proxy.get("auth-str") or proxy.get("auth_str")
+        if auth:
+            outbound["auth_str"] = auth
+        for target, source in (("up_mbps", "up"), ("down_mbps", "down")):
+            value = proxy.get(source) or proxy.get(source + "-mbps")
+            if value:
+                outbound[target] = int(str(value).lower().replace("mbps", "").strip())
+        if proxy.get("obfs"):
+            outbound["obfs"] = proxy["obfs"]
+        outbound["tls"] = tls
+        return {"endpoint": False, "value": outbound}
     if kind == "tuic":
-        outbound.update({"type": "tuic", "uuid": proxy.get("uuid"),
-                         "password": proxy.get("password")})
-        if proxy.get("congestion-controller"):
-            outbound["congestion_control"] = proxy["congestion-controller"]
-        if proxy.get("udp-relay-mode"):
-            outbound["udp_relay_mode"] = proxy["udp-relay-mode"]
-        outbound["tls"] = _clash_tls(proxy, required=True)
-        return outbound
+        outbound.update({"type": "tuic", "uuid": proxy.get("uuid"), "password": proxy.get("password")})
+        if proxy.get("congestion-controller") or proxy.get("congestion_control"):
+            outbound["congestion_control"] = proxy.get("congestion-controller") or proxy.get("congestion_control")
+        if proxy.get("udp-relay-mode") or proxy.get("udp_relay_mode"):
+            outbound["udp_relay_mode"] = proxy.get("udp-relay-mode") or proxy.get("udp_relay_mode")
+        if proxy.get("zero-rtt-handshake") is True or proxy.get("reduce-rtt") is True:
+            outbound["zero_rtt_handshake"] = True
+        outbound["tls"] = tls
+        return {"endpoint": False, "value": outbound}
     if kind in {"socks5", "socks"}:
-        outbound["type"] = "socks"
-        outbound["version"] = "5"
+        outbound.update({"type": "socks", "version": "5"})
         if proxy.get("username"):
             outbound["username"] = proxy["username"]
         if proxy.get("password"):
             outbound["password"] = proxy["password"]
-        return outbound
+        return {"endpoint": False, "value": outbound}
     if kind == "http":
         outbound["type"] = "http"
         if proxy.get("username"):
@@ -588,14 +617,37 @@ def _clash_proxy(proxy, index):
             outbound["password"] = proxy["password"]
         if tls:
             outbound["tls"] = tls
-        return outbound
+        return {"endpoint": False, "value": outbound}
     if kind == "ssh":
         outbound.update({"type": "ssh", "user": proxy.get("username") or proxy.get("user")})
         if proxy.get("password"):
             outbound["password"] = proxy["password"]
-        if proxy.get("private-key"):
-            outbound["private_key"] = proxy["private-key"]
-        return outbound
+        if proxy.get("private-key") or proxy.get("private_key"):
+            outbound["private_key"] = proxy.get("private-key") or proxy.get("private_key")
+        if proxy.get("private-key-passphrase"):
+            outbound["private_key_passphrase"] = proxy["private-key-passphrase"]
+        if proxy.get("host-key"):
+            outbound["host_key"] = [proxy["host-key"]]
+        return {"endpoint": False, "value": outbound}
+    if kind == "wireguard":
+        private_key = proxy.get("private-key") or proxy.get("private_key")
+        public_key = proxy.get("public-key") or proxy.get("public_key")
+        addresses = [str(proxy[k]).strip() for k in ("ip", "ipv6") if proxy.get(k)]
+        if not private_key or not public_key or not addresses:
+            raise ValueError("Clash WireGuard requires private-key, public-key and ip/ipv6")
+        peer = {"address": server, "port": port, "public_key": public_key,
+                "allowed_ips": ["0.0.0.0/0", "::/0"]}
+        psk = proxy.get("pre-shared-key") or proxy.get("pre_shared_key")
+        if psk:
+            peer["pre_shared_key"] = psk
+        keepalive = proxy.get("persistent-keepalive") or proxy.get("persistent_keepalive")
+        if keepalive is not None:
+            peer["persistent_keepalive_interval"] = int(keepalive)
+        endpoint = {"type": "wireguard", "tag": name, "address": addresses,
+                    "private_key": private_key, "peers": [peer]}
+        if proxy.get("mtu"):
+            endpoint["mtu"] = int(proxy["mtu"])
+        return {"endpoint": True, "value": endpoint}
     raise ValueError(f"Unsupported Clash proxy type: {kind or 'missing'}")
 
 
@@ -615,8 +667,9 @@ def _parse_yaml_config(text):
     outbounds, endpoints, name_to_tag = [], [], {}
     for index, proxy in enumerate(proxies):
         built = _clash_proxy(proxy, index)
-        name_to_tag[str(proxy.get("name") or f"clash-{index}")] = built["tag"]
-        outbounds.append(built)
+        item = built["value"]
+        name_to_tag[str(proxy.get("name") or f"clash-{index}")] = item["tag"]
+        (endpoints if built["endpoint"] else outbounds).append(item)
     tags = list(name_to_tag.values())
     groups = value.get("proxy-groups") or []
     selected = None
@@ -631,4 +684,6 @@ def _parse_yaml_config(text):
     config = {"log": {"disabled": False, "level": "warn"},
               "outbounds": outbounds,
               "route": {"final": selected or tags[0]}}
+    if endpoints:
+        config["endpoints"] = endpoints
     return {"engine": "sing-box", "config": config}
