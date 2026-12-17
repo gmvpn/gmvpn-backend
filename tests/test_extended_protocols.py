@@ -132,7 +132,7 @@ route:
         links = "tuic://00000000-0000-0000-0000-000000000001:secret@example.com:443\nanytls://secret@example.com:443"
         self.assertEqual(len(extract_config_candidates(links)), 2)
         clash = "proxies:\n  - name: p\n    type: socks5\n    server: example.com\n    port: 1080\n"
-        self.assertEqual(extract_config_candidates(clash), [clash])
+        self.assertEqual(extract_config_candidates(clash), [clash.strip()])
 
     @unittest.skipUnless(__import__("os").environ.get("SINGBOX_BIN"), "pinned sing-box binary is not configured")
     def test_extended_singbox_configs_pass_native_schema_validation(self):
