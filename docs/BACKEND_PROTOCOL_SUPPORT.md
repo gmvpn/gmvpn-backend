@@ -40,7 +40,7 @@ INCONCLUSIVE by the native core validator.
 ## Native config formats
 
 - Full sing-box JSON/YAML, a single outbound object, and outbound arrays.
-- Full Xray JSON, a single outbound object, and outbound arrays.
+- Full Xray JSON/YAML, a single outbound object, and outbound arrays.
 - Clash / Clash.Meta YAML common proxy subset: VLESS, VMess, Trojan,
   Shadowsocks, Hysteria, Hysteria2, TUIC, WireGuard, SOCKS5, HTTP and SSH.
 - Clash proxy groups are represented as a sing-box selector when their
@@ -57,7 +57,7 @@ inbound-specific routing rule.
 
 Telegram messages, GitHub code-search files and configured GitHub subscription
 feeds now recognize the additional URI schemes. Whole native JSON/YAML and
-WireGuard wg-quick documents are retained as one candidate rather than split
+WireGuard wg-quick documents (including DNS routing) are retained as one candidate rather than split
 into individual strings. Base64 and URL-safe Base64 subscription bodies are
 decoded before candidate extraction.
 
