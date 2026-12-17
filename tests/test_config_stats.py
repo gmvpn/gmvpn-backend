@@ -213,14 +213,14 @@ class ConfigStatsTests(unittest.TestCase):
             test_core="legacy-core",
         )
         self.assertEqual(self.database.get_ranked_subscription_configs(limit=10), [])
+        self.add_mobile_pass("job-legacy-core", link_hash, 703)
+        # A healthy Probe result cannot make an unsupported Backend engine publishable.
+        self.assertEqual(self.database.get_ranked_subscription_configs(limit=10), [])
 
         self.database.mark_config_result(
             link_hash, "pass", probe_latency_ms=8, download_speed_kbps=600,
             test_core="sing-box",
         )
-        # An sing-box PASS alone is not enough; mobile Health must independently pass.
-        self.assertEqual(self.database.get_ranked_subscription_configs(limit=10), [])
-        self.add_mobile_pass("job-legacy-core", link_hash, 703)
         self.assertEqual(
             self.database.get_ranked_subscription_configs(limit=10),
             ["fixture://legacy-core"],
