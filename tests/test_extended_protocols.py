@@ -173,7 +173,7 @@ route:
         links = [
             "tuic://00000000-0000-0000-0000-000000000001:secret@example.com:443?congestion_control=bbr",
             "anytls://secret@example.com:443?sni=example.com",
-            "hysteria2://user:pass@example.com?sni=example.com&obfs=gecko&obfsMinPacketSize=64&obfsMaxPacketSize=128&serverPorts=443,8443&hopInterval=30s",
+            "hysteria2://user:pass@example.com?sni=example.com&obfs=gecko&obfs-password=secret&obfsMinPacketSize=64&obfsMaxPacketSize=128&serverPorts=443,8443&hopInterval=30s",
             "shadowtls://secret@example.com:443?version=3",
             "hysteria://secret@example.com:443?upmbps=20&downmbps=100",
             "socks5://user:pass@example.com:1080",
@@ -205,7 +205,7 @@ route:
         import tempfile
         from pathlib import Path
 
-        parsed = parse_extended_config("masque://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D@masque.example.com:443?publicKey=AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D&alpn=h3")
+        parsed = parse_extended_config("masque://masque.example.com:443?alpn=h3")
         config = prepare_xray_config(parsed["config"], 23050)
         with tempfile.TemporaryDirectory(prefix="gmvpn-masque-xray-") as directory:
             path = Path(directory) / "masque.json"
