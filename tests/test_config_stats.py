@@ -159,7 +159,7 @@ class ConfigStatsTests(unittest.TestCase):
             "نامشخص: 3", "تست‌نشده: 4", "سایر وضعیت‌ها: 5", "کل: 16",
         ])
 
-    def test_expired_config_cleanup_deletes_old_unknown_and_fail_rows(self):
+    def test_expired_config_cleanup_never_deletes_old_unknown_or_fail_rows(self):
         old = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()
         unknown_hash = self.add_config("fixture://old-unknown")
         fail_hash = self.add_config("fixture://old-fail", "fail")
@@ -168,10 +168,10 @@ class ConfigStatsTests(unittest.TestCase):
             conn.execute("UPDATE config_checks SET checked_at=? WHERE link_hash=?", (old, fail_hash))
         with patch("builtins.print"):
             deleted = self.database.delete_expired_configs(max_age_hours=24)
-        self.assertEqual(deleted, 2)
+        self.assertEqual(deleted, 0)
         with self.database.connect() as conn:
             remaining = conn.execute("SELECT COUNT(*) AS n FROM raw_configs").fetchone()["n"]
-        self.assertEqual(remaining, 0)
+        self.assertEqual(remaining, 2)
 
 
     def test_ranked_subscription_uses_only_recent_probe_download_results(self):
