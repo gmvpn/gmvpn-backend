@@ -176,7 +176,7 @@ route:
         import tempfile
         from pathlib import Path
 
-        parsed = parse_extended_config("masque://private-key@masque.example.com:443?publicKey=peer-key&alpn=h3")
+        parsed = parse_extended_config("masque://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D@masque.example.com:443?publicKey=AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D&alpn=h3")
         config = prepare_xray_config(parsed["config"], 23050)
         with tempfile.TemporaryDirectory(prefix="gmvpn-masque-xray-") as directory:
             path = Path(directory) / "masque.json"
