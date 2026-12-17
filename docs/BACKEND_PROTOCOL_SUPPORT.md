@@ -33,7 +33,9 @@ is implemented.
 | MASQUE URI | Xray-native adapter | Xray |
 
 Unknown URI query parameters and conflicting repeated values are rejected;
-the adapter does not silently discard them.
+the adapter does not silently discard them. MASQUE WARP mode requires an Xray-
+compatible PKCS#8 or SEC1 private key; invalid WARP material is reported as
+INCONCLUSIVE by the native core validator.
 
 ## Native config formats
 
@@ -67,7 +69,8 @@ decoded before candidate extraction.
 - The Clash converter intentionally rejects unimplemented proxy types and
   fields instead of silently dropping them.
 - Optional features remain conditional on the pinned sing-box 1.14.9 / Xray
-  26.10.31 binaries accepting the generated native schema.
+  26.10.31 binaries accepting the generated native schema. CI validates generated
+  URI configs with the actual pinned core binaries without making network requests.
 - CI schema validation is not a live-server connectivity test. Physical
   Probe-device acceptance remains a separate step.
 
