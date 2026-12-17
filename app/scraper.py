@@ -17,6 +17,10 @@ from app.config_links import canonical_protocol, extract_config_candidates
 from app.db import Database
 
 
+MAX_CONFIG_ATTACHMENT_BYTES = 2 * 1024 * 1024
+CONFIG_ATTACHMENT_EXTENSIONS = {".txt", ".json", ".yaml", ".yml", ".conf", ".ini", ".wg", ".config"}
+
+
 class TelegramScraper:
     def __init__(self, settings: Settings, database: Database):
         self.settings = settings
@@ -87,12 +91,27 @@ class TelegramScraper:
                 text_chunks.append(msg.text)
 
             if msg.media and isinstance(msg.media, MessageMediaDocument):
-                if msg.media.document.mime_type == "text/plain":
-                    path = await msg.download_media(file=os.path.join(self.txt_tmp_dir, f"{channel}_{msg.id}.txt"))
+                document = msg.media.document
+                filenames = [
+                    getattr(attribute, "file_name", "")
+                    for attribute in (getattr(document, "attributes", None) or [])
+                ]
+                extension = os.path.splitext(next((name for name in filenames if name), ""))[1].lower()
+                mime_type = (getattr(document, "mime_type", "") or "").lower()
+                is_config_document = (
+                    mime_type.startswith("text/")
+                    or mime_type in {"application/json", "application/yaml", "application/x-yaml"}
+                    or extension in CONFIG_ATTACHMENT_EXTENSIONS
+                )
+                file_size = int(getattr(document, "size", 0) or 0)
+                if is_config_document and 0 < file_size <= MAX_CONFIG_ATTACHMENT_BYTES:
+                    safe_name = f"{channel}_{msg.id}{extension or '.txt'}"
+                    path = await msg.download_media(file=os.path.join(self.txt_tmp_dir, safe_name))
                     if path and os.path.exists(path):
                         try:
-                            with open(path, "r", encoding="utf-8", errors="ignore") as handle:
-                                text_chunks.append(handle.read())
+                            if os.path.getsize(path) <= MAX_CONFIG_ATTACHMENT_BYTES:
+                                with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+                                    text_chunks.append(handle.read())
                         finally:
                             try:
                                 os.remove(path)
