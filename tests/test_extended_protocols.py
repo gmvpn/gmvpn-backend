@@ -12,7 +12,7 @@ class ExtendedProtocolAdapterTests(unittest.TestCase):
         cases = {
             "tuic://00000000-0000-0000-0000-000000000001:secret@example.com:443?congestion_control=bbr": "tuic",
             "anytls://secret@example.com:443?sni=example.com": "anytls",
-            "hysteria2://user:pass@example.com?sni=example.com&obfs=gecko&obfs-password=secret&obfsMinPacketSize=64&obfsMaxPacketSize=128&serverPorts=443,8443&hopInterval=30s": "hysteria2",
+            "hysteria2://user:pass@example.com?sni=example.com&obfs=gecko&obfs-password=secret&obfsMinPacketSize=512&obfsMaxPacketSize=1200&serverPorts=443,8443&hopInterval=30s": "hysteria2",
             "shadowtls://secret@example.com:443?version=3": "shadowtls",
             "hysteria://secret@example.com:443?upmbps=20&downmbps=100": "hysteria",
             "socks5://user:pass@example.com:1080": "socks",
