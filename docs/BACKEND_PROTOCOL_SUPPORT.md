@@ -32,7 +32,7 @@ is implemented.
 | WireGuard wg-quick .conf | Interface/Peer INI adapter | sing-box endpoint + selector |
 | MASQUE URI | Xray-native adapter | Xray |
 
-Unknown URI query parameters and conflicting repeated values are rejected;
+`shadowsocks://` is normalized to the standard `ss://` scheme without changing its encoded payload. Unknown URI query parameters and conflicting repeated values are rejected;
 the adapter does not silently discard them. MASQUE WARP mode requires an ECDSA P-256 PKCS#8/SEC1 private key and a
 matching PKIX public key; invalid WARP material is reported as INCONCLUSIVE
 by the native core validator.
@@ -56,7 +56,7 @@ inbound-specific routing rule.
 ## Ingestion
 
 Telegram messages, GitHub code-search files and configured GitHub subscription
-feeds now recognize the additional URI schemes. Whole native JSON/YAML and
+feeds now recognize the additional URI schemes, including the Shadowsocks alias. The Telegram worker uses protocol-specific terms plus targeted `http proxy`, `https proxy`, `socks proxy`, `ssh proxy`, `sing-box`, `xray config`, `clash config` and WireGuard config searches; generic HTTP URLs are not ingested as proxy links unless they carry proxy credentials. Whole native JSON/YAML and
 WireGuard wg-quick documents (including DNS routing) are retained as one candidate rather than split
 into individual strings. Base64 and URL-safe Base64 subscription bodies are
 decoded before candidate extraction.
