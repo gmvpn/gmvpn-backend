@@ -83,6 +83,11 @@ class GitHubCollectorTests(unittest.TestCase):
         self.assertIn("shadowsocks", PROTOCOLS)
         self.assertIsNotNone(CONFIG_REGEX.search(alias))
 
+    def test_native_json_closing_delimiters_are_not_trimmed(self):
+        from app.config_links import normalize_config_link
+        native = '{"outbounds":[{"type":"tuic","server":"example.com","server_port":443}]}'
+        self.assertEqual(normalize_config_link(native), native)
+
     def test_native_config_searches_are_prioritized_after_first_link_query(self):
         self.assertEqual(SEARCH_QUERIES[0], '"vless://" size:<2097152')
         self.assertTrue(NATIVE_SEARCH_QUERIES)
