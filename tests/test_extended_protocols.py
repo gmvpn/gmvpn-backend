@@ -235,11 +235,11 @@ route:
         from urllib.parse import quote
 
         pem = """-----BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VuBCIEIJiPWkeeqIIctdAqWGjN9bOVyIXzS1xDITBRB0QLRy5Z
+MC4CAQAwBQYDK2VuBCIEICgOFsXPEVcU19njI/0zrcsO5T42lQx4NZqgDqz/JgFK
 -----END PRIVATE KEY-----"""
         links = [
             "masque://masque.example.com:443?alpn=h3",
-            "masque://masque.example.com:443?alpn=h3&privateKey=" + quote(pem, safe=""),
+            "masque://masque.example.com:443?alpn=h3&privateKey=" + quote(pem, safe="") + "&publicKey=hyiRM6AsyZqy5m1NvlV%2BS7Ft9v7N9%2BZ4IA5x7XdfWWs=",
         ]
         with tempfile.TemporaryDirectory(prefix="gmvpn-masque-xray-") as directory:
             for index, link in enumerate(links):
