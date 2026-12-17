@@ -140,6 +140,16 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         self.assertEqual(stats["statuses"]["inconclusive"], 1)
         self.assertEqual(stats["definitive_statuses"]["fail"], 1)
 
+    def test_inconclusive_backend_check_does_not_remove_probe_candidate(self):
+        link_hash = self.add_pass_config("vless://inconclusive@example.com:443")
+        self.database.mark_config_result(
+            link_hash, "inconclusive", details="temporary resolver timeout"
+        )
+        self.assertEqual(
+            [item["link_hash"] for item in self.database.get_probe_candidates()],
+            [link_hash],
+        )
+
     def test_github_results_do_not_delete_config_without_probe_download_history(self):
         link_hash = self.add_pass_config()
         self.database.mark_config_result(link_hash, "fail", details="first failure")
