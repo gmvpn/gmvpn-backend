@@ -1,34 +1,35 @@
-# Backend sing-box-only execution
+# Backend dual-core execution
 
-Status: sing-box is the sole authoritative Backend test core.
+Status: the current Backend test runner contains both sing-box and Xray execution paths. This document supersedes the older sing-box-only description.
 
-## Pinned implementation
+## Runtime selection
 
-- Shared engine repository: `gmvpn/gmvpn-engine`
-- Shared engine commit: `5ea1e2af14c790e51344023c14c2e77622bd0190`
-- sing-box server core: `1.14.9`
-- Upstream source commit: `45705f2fd5aaece9b64ee55802b5ec04e658c6a0`
-- Python reference adapter: `reference/python/gm_engine/singbox.py`
+- The pinned sing-box executable is the primary test core for supported legacy share links and native sing-box configurations.
+- Explicit native Xray configurations are routed to the Xray auxiliary core.
+- If sing-box cannot represent a legacy descriptor because of an explicitly unsupported protocol/feature, the runner may attempt the Xray adapter.
+- A native start failure, remote connection failure, DNS failure or download failure is not silently retried through another core. Fallback is for representation/capability rejection, not for hiding runtime failures.
+- Unsupported protocol/feature or unavailable required core is INCONCLUSIVE. It must not be counted as a remote-server FAIL, increase a server fail streak, or be published as a bad endpoint.
+- Both engines use the common local SOCKS test inlet and shared health, download-speed and cleanup pipeline. The result records the engine actually used (test_core).
 
-The Backend parses legacy share links with its input parser, normalizes them through the shared engine, and renders native sing-box configuration. Unsupported protocols and unrepresentable fields are rejected rather than silently dropped.
+## Pinned implementations
 
-## Runtime behavior
+- sing-box: 1.14.9, installed by the Backend workflow.
+- Xray: pinned executable/source configured by the Backend build/runtime.
+- Shared parser and renderers: gm_engine.singbox and gm_engine.xray.
 
-- Every supported Backend config test runs through sing-box; there is no Xray execution, Xray fallback, shadow sampling, or dual-core verdict.
-- sing-box performs config validation, starts the local SOCKS inbound, and is used for HTTPS health, the 8 KiB health transfer, and the 256 KiB speed measurement.
-- A missing sing-box executable is INCONCLUSIVE; the Backend never falls back to another core.
-- SSR remains explicitly unsupported by the sing-box renderer.
-- The stored Backend core identity is `sing-box`. Probe queueing and subscription publication require a fresh sing-box PASS.
-- Existing Xray-era database verdicts are not relabeled as sing-box results. They become eligible only after a new sing-box test records a PASS.
+## CI and runtime guarantees
 
-## CI guarantees
+Backend CI must cover:
+1. Sing-box primary dispatch for supported legacy and native sing-box fixtures.
+2. Explicit native Xray dispatch.
+3. Xray fallback only on sing-box capability/representation rejection.
+4. No fallback after a native startup, DNS, connectivity or download failure.
+5. INCONCLUSIVE outcomes do not increment remote endpoint failure counters.
+6. The result persists the actual engine identity and test stage.
+7. Queue cadence, worker limits, Probe leases, thresholds and publisher rules remain unchanged by engine selection.
 
-Backend CI:
-1. Checks out the shared engine at the immutable commit above.
-2. Verifies the pinned sing-box release tag and source commit.
-3. Verifies the server archive SHA-256 before extraction.
-4. Runs shared engine golden tests.
-5. Renders each supported canonical protocol fixture and runs the pinned sing-box `check` command.
-6. Runs Backend unit tests for the sing-box-only dispatch and existing scheduling, queue, and publication behavior.
+CI schema validation is not a live-server connectivity test. Protocol-specific runtime support remains conditional on the pinned core accepting the generated native config and completing a proxied transfer.
 
-The scheduled workflow installs the pinned sing-box binary only after the cooldown check reports that a Backend run is due. Queue cadence, worker count, timeouts, thresholds, Probe leases, SQLite schema, and publisher rules remain unchanged.
+## Canonical matrix
+
+The cross-component protocol and evidence matrix is maintained in gmvpn/goatvpn/gm-engine/CAPABILITY_MATRIX.md. It is the source of truth for GoatVPN, Probe and Backend. Do not maintain a second independent protocol-support table here.
