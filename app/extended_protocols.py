@@ -413,7 +413,7 @@ def parse_extended_config(raw: str):
 
 
 def prepare_singbox_config(source: dict, local_port: int) -> dict:
-    """Attach the backend SOCKS test inlet while preserving native config sections."""
+    """Attach Probe's SOCKS inlet and endpoint selector without discarding config sections."""
     config = json.loads(json.dumps(source))
     outbounds = config.setdefault("outbounds", [])
     endpoints = config.get("endpoints") or []
@@ -421,24 +421,32 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         raise ValueError("Invalid sing-box outbounds/endpoints")
     if not outbounds and not endpoints:
         raise ValueError("Native sing-box config has no usable outbound or endpoint")
+    selected = None
     for index, outbound in enumerate(outbounds):
         if not isinstance(outbound, dict) or not outbound.get("type"):
             raise ValueError(f"Invalid sing-box outbound at index {index}")
         outbound.setdefault("tag", f"gm-native-out-{index}")
+        if selected is None and outbound.get("type") not in {"direct", "block", "dns"}:
+            selected = outbound["tag"]
+    endpoint_tags = []
     for index, endpoint in enumerate(endpoints):
         if not isinstance(endpoint, dict) or not endpoint.get("type"):
             raise ValueError(f"Invalid sing-box endpoint at index {index}")
         endpoint.setdefault("tag", f"gm-native-endpoint-{index}")
-    selected = None
-    if outbounds:
-        route = config.get("route") or {}
-        final = route.get("final")
-        selected = final if isinstance(final, str) and any(x.get("tag") == final for x in outbounds) else None
-        if not selected:
-            selected = next((x["tag"] for x in outbounds
-                             if x.get("type") not in {"direct", "block", "dns"}), outbounds[0]["tag"])
-    elif endpoints:
-        selected = endpoints[0]["tag"]
+        endpoint_tags.append(endpoint["tag"])
+    if selected is None and endpoint_tags:
+        if not any(x.get("type") == "direct" for x in outbounds):
+            outbounds.append({"type": "direct", "tag": "gm-backend-direct"})
+        selector_tag = "gm-backend-endpoint-selector"
+        outbounds.append({
+            "type": "selector", "tag": selector_tag,
+            "outbounds": endpoint_tags, "default": endpoint_tags[0],
+        })
+        selected = selector_tag
+    if selected is None:
+        raise ValueError("sing-box config has no usable proxy outbound or endpoint")
+    config["outbounds"] = outbounds
+    config["endpoints"] = endpoints
     config["inbounds"] = [{
         "type": "socks", "tag": "gm-backend-socks-in",
         "listen": "127.0.0.1", "listen_port": int(local_port),
@@ -447,8 +455,13 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
     rules = route.setdefault("rules", [])
     if not isinstance(rules, list):
         raise ValueError("Invalid sing-box route.rules")
-    rules.insert(0, {"inbound": ["gm-backend-socks-in"], "outbound": selected})
-    route["final"] = selected
+    rules.insert(0, {
+        "inbound": ["gm-backend-socks-in"],
+        "action": "route",
+        "outbound": selected,
+    })
+    if not route.get("final"):
+        route["final"] = selected
     config.setdefault("log", {"disabled": False, "level": "warn"})
     return config
 
