@@ -10,9 +10,18 @@ from app.db import Database
 from app.deduplicator import calculate_dedup_hash
 
 PROTOCOLS = ("vless", "vmess", "trojan", "hysteria2", "hy2", "ss", "ssr", "tuic", "anytls", "shadowtls", "hysteria", "socks", "socks4", "socks5", "ssh", "naive", "naive+https", "wg", "wireguard", "masque")
+NATIVE_SEARCH_QUERIES = (
+    '"outbounds" extension:json size:<2097152',
+    '"outbounds:" extension:yaml size:<2097152',
+    '"proxies:" extension:yaml size:<2097152',
+    '"protocol" "settings" extension:json size:<2097152',
+    '"type:" "server:" extension:yaml size:<2097152',
+    '"[Interface]" "PrivateKey" size:<2097152',
+)
+SEARCH_QUERIES = tuple('"' + protocol + '://" size:<2097152' for protocol in PROTOCOLS) + NATIVE_SEARCH_QUERIES
 MAX_FILE_BYTES = 2 * 1024 * 1024
 SEARCH_PAGE_SIZE = 100
-MAX_SEARCH_PAGES_PER_PROTOCOL = 10
+MAX_SEARCH_PAGES_PER_QUERY = 10
 SEARCH_REQUEST_TIMEOUT_SECONDS = 15
 FILE_CONNECT_TIMEOUT_SECONDS = 5
 FILE_READ_TIMEOUT_SECONDS = 10
@@ -70,12 +79,12 @@ class GitHubCollector:
         files_read = 0
         stop_reason = "search space exhausted"
 
-        for protocol in PROTOCOLS:
+        for search_query in SEARCH_QUERIES:
             if len(rows) >= target:
                 stop_reason = "target reached"
                 break
 
-            for page in range(1, MAX_SEARCH_PAGES_PER_PROTOCOL + 1):
+            for page in range(1, MAX_SEARCH_PAGES_PER_QUERY + 1):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     stop_reason = "time budget reached"
@@ -88,7 +97,7 @@ class GitHubCollector:
                     response = api.get(
                         "https://api.github.com/search/code",
                         params={
-                            "q": f'"{protocol}://" size:<2097152',
+                            "q": search_query,
                             "per_page": SEARCH_PAGE_SIZE,
                             "page": page,
                             "sort": "indexed",
@@ -113,7 +122,7 @@ class GitHubCollector:
                     payload = response.json()
                     items = payload.get("items", [])
                 except requests.RequestException as exc:
-                    print(f"⚠️ GitHub search failed for {protocol} page={page}: {exc}")
+                    print(f"⚠️ GitHub search failed for query={search_query!r} page={page}: {exc}")
                     break
 
                 if not items:
