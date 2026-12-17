@@ -502,10 +502,82 @@ class ProbeGitHubQueue:
                     self._close_rejected_issue(
                         issue, payload, "completed issue has no structured result comment"
                     )
+        # Reconcile SQLite's active jobs against every surviving queue Issue.
+        # Batch siblings have no issue_number (the DB column is UNIQUE), so
+        # identity is recovered from each Issue's immutable payload/job_id.
+        known_issues = {}
+        for queue_issue in self._list_issues([JOB_LABEL], state="all"):
+            raw_payload = self._issue_payload(queue_issue.get("body"))
+            if not isinstance(raw_payload, dict):
+                continue
+            raw_items = (
+                raw_payload.get("items", [])
+                if raw_payload.get("schema_version") == 2
+                else [raw_payload]
+            )
+            for raw_item in raw_items:
+                if isinstance(raw_item, dict) and raw_item.get("job_id"):
+                    known_issues[str(raw_item["job_id"])] = queue_issue
+
+        get_active_jobs = getattr(self.database, "get_active_probe_jobs", None)
+        release_orphans = getattr(self.database, "release_orphaned_probe_jobs", None)
+        closed_without_result = []
+        missing_issues = []
+        if get_active_jobs and release_orphans:
+            active_jobs = get_active_jobs()
+            for job in active_jobs:
+                job_id = str(job.get("job_id") or "")
+                owner_issue = known_issues.get(job_id)
+                if owner_issue is None:
+                    missing_issues.append(job_id)
+                    continue
+                if owner_issue.get("state") != "closed":
+                    continue
+
+                # A manually closed Issue may still contain a valid result.
+                # Import it before considering the job orphaned.
+                owner_payload = self._issue_payload(owner_issue.get("body"))
+                if not isinstance(owner_payload, dict):
+                    closed_without_result.append(job_id)
+                    continue
+                comments = self._request(
+                    "GET", f"/issues/{int(owner_issue['number'])}/comments",
+                    params={"per_page": 100},
+                )
+                try:
+                    if self._sync_issue_result(owner_issue, owner_payload, comments):
+                        synced += 1
+                        continue
+                except Exception:
+                    LOG.exception(
+                        "Closed Probe Issue reconciliation failed issue=%s job=%s",
+                        owner_issue.get("number"), job_id,
+                    )
+                closed_without_result.append(job_id)
+
+            # A closed Issue cannot be claimed again; a short grace allows a
+            # just-posted report to arrive before the comment fetch completes.
+            released_closed = release_orphans(
+                closed_without_result, older_than_minutes=5
+            )
+            # Missing/deleted Issues may represent a still-running one-hour
+            # claim. Wait two hours before releasing their DB rows.
+            released_missing = release_orphans(
+                missing_issues, older_than_minutes=120
+            )
+            if released_closed or released_missing:
+                LOG.warning(
+                    "Probe orphan reconciliation released closed=%s missing=%s "
+                    "active_jobs=%s known_issue_jobs=%s",
+                    released_closed, released_missing, len(active_jobs),
+                    len(known_issues),
+                )
         LOG.info(
             "Probe reconciliation finished repository=%s synced_issues=%s "
-            "claimed_issues_seen=%s",
-            self.repository, synced, len(seen),
+            "claimed_issues_seen=%s known_jobs=%s missing_jobs=%s "
+            "closed_without_result=%s",
+            self.repository, synced, len(seen), len(known_issues),
+            len(missing_issues), len(closed_without_result),
         )
         return synced
 
