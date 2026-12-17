@@ -111,6 +111,31 @@ route:
         self.assertEqual(parsed["engine"], "sing-box")
         self.assertEqual(parsed["config"]["route"]["final"], "proxy")
 
+    def test_yaml_outbound_arrays_and_xray_yaml_are_classified(self):
+        singbox = """- type: socks
+  tag: proxy
+  server: proxy.example.com
+  server_port: 1080
+"""
+        xray = """- protocol: vless
+  tag: proxy
+  settings:
+    vnext: []
+"""
+        self.assertEqual(parse_extended_config(singbox)["engine"], "sing-box")
+        self.assertEqual(parse_extended_config(xray)["engine"], "xray")
+
+    def test_unknown_clash_proxy_type_is_explicitly_unsupported(self):
+        from app.extended_protocols import UnsupportedConfigFormatError
+        raw = """proxies:
+  - name: unsupported
+    type: amneziawg
+    server: example.com
+    port: 443
+"""
+        with self.assertRaises(UnsupportedConfigFormatError):
+            parse_extended_config(raw)
+
     def test_clash_wireguard_becomes_native_endpoint(self):
         raw = """proxies:
   - name: wg-node
