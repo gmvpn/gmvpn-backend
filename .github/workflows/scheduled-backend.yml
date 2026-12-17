@@ -133,23 +133,6 @@ jobs:
           "$SINGBOX_BIN" version
           "$SINGBOX_BIN" version | grep -F "${SING_BOX_TAG#v}"
           echo "SINGBOX_BIN=$SINGBOX_BIN" >> "$GITHUB_ENV"
-      - name: Checkout independent Telegram Discovery scraper
-        uses: actions/checkout@v4
-        with:
-          repository: gmvpn/gmvpn-telegram-scraper
-          ref: main
-          path: telegram-discovery
-          fetch-depth: 1
-
-      - name: Checkout persistent SQLite database repository
-        uses: actions/checkout@v4
-        with:
-          repository: gmvpn/gmvpn-backend-data
-          ref: main
-          path: state
-          token: ${{ secrets.DATA_REPO_TOKEN }}
-          fetch-depth: 0
-
       - name: Publish scheduler state for Probe
         working-directory: src
         env:
@@ -212,7 +195,8 @@ jobs:
           TEST_WORKERS: "1"
           PROXY_TEST_WORKERS: "1"
           PROXY_TEST_HARD_TIMEOUT: "120"
-          LOG_LEVEL: INFO
+          LOG_LEVEL: DEBUG
+          PYTHONUNBUFFERED: "1"
         run: |
           if [ "${{ inputs.force || false }}" = "true" ]; then
             if [ -n "$REQUEST_CREATED_AT" ]; then
@@ -230,3 +214,17 @@ jobs:
         env:
           SQLITE_PATH: ../state/backend.sqlite3
         run: python database_diagnostics.py
+
+      - name: Upload backend diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            state/backend.sqlite3
+            state/backend.sqlite3-wal
+            state/backend.sqlite3-shm
+            src/*.log
+            src/*diagnostic*.jsonl
+          if-no-files-found: warn
+          retention-days: 14

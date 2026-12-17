@@ -419,6 +419,7 @@ class ProbeGitHubQueue:
         self._ensure_labels()
         synced=0
         seen=set()
+        LOG.info("Probe reconciliation started repository=%s", self.repository)
 
         for issue in self._list_issues([CLAIMED_LABEL]):
             payload=self._validated_issue_payload(issue)
@@ -441,9 +442,25 @@ class ProbeGitHubQueue:
             lease_expired=False
             if not claim:
                 # Recover the crash window where Probe added the claimed label
-                # but died before posting its claim comment.
-                updated=self._parse_iso(issue.get("updated_at"))
-                lease_expired=updated is not None and updated <= datetime.now(timezone.utc)-timedelta(minutes=15)
+                # but died before posting its claim comment. Match the timeout
+                # to the lease advertised to Probe; a fixed 15-minute timeout
+                # can release a legitimate one-hour claim prematurely.
+                lease_seconds = payload.get("lease_seconds", 3600)
+                if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int):
+                    lease_seconds = 3600
+                lease_seconds = max(60, min(lease_seconds, 24 * 60 * 60))
+                recovery_grace = timedelta(seconds=lease_seconds + 300)
+                updated = self._parse_iso(issue.get("updated_at"))
+                lease_expired = (
+                    updated is not None
+                    and updated <= datetime.now(timezone.utc) - recovery_grace
+                )
+                LOG.info(
+                    "Probe claim recovery check issue=%s lease_seconds=%s "
+                    "grace_seconds=%s issue_updated_at=%s expired=%s",
+                    issue_number, lease_seconds, int(recovery_grace.total_seconds()),
+                    issue.get("updated_at"), lease_expired,
+                )
             if lease_expired:
                 self._request("PATCH",f"/issues/{issue_number}",json={
                     "labels":[JOB_LABEL,QUEUE_LABEL],
@@ -485,6 +502,11 @@ class ProbeGitHubQueue:
                     self._close_rejected_issue(
                         issue, payload, "completed issue has no structured result comment"
                     )
+        LOG.info(
+            "Probe reconciliation finished repository=%s synced_issues=%s "
+            "claimed_issues_seen=%s",
+            self.repository, synced, len(seen),
+        )
         return synced
 
     def enqueue(self, limit=50):
