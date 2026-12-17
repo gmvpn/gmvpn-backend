@@ -15,7 +15,16 @@ TRAILING_LINK_PUNCTUATION = ".,;:!?)]}>\"'`|،؛؟»）】"
 
 
 def normalize_config_link(link: str) -> str:
-    normalized = link.strip().rstrip(TRAILING_LINK_PUNCTUATION)
+    normalized = link.strip()
+    # Native JSON/YAML and WireGuard documents are complete payloads, not
+    # prose-embedded URLs. Never strip closing braces/brackets from them.
+    native_document = (
+        normalized.startswith("{") or normalized.startswith("[") or
+        re.match(r"(?is)^(?:proxies|outbounds|endpoints)\\s*:", normalized) is not None or
+        re.match(r"(?is)^-\\s*(?:type|protocol)\\s*:", normalized) is not None
+    )
+    if not native_document:
+        normalized = normalized.rstrip(TRAILING_LINK_PUNCTUATION)
     # "shadowsocks://" is a common non-canonical alias for the standard
     # "ss://" share-link format. Normalize only the scheme; preserve payload.
     if normalized.lower().startswith("shadowsocks://"):
