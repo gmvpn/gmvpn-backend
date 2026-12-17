@@ -7,6 +7,7 @@ import requests
 
 from app.config import Settings
 from app.config_links import (
+    CONFIG_REGEX,
     canonical_protocol,
     extract_config_candidates,
 )
