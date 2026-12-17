@@ -172,7 +172,8 @@ route:
         self.assertEqual(len(array_candidates), 1)
         self.assertEqual(parse_extended_config(array_candidates[0])["engine"], "sing-box")
 
-        fenced = "Here is the config:\n\`\`\`yaml\n" + clash + "\`\`\`\nMore notes."
+        fence = chr(96) * 3
+        fenced = "Here is the config:\\n" + fence + "yaml\\n" + clash + fence + "\\nMore notes."
         fenced_candidates = extract_config_candidates(fenced)
         self.assertEqual(len(fenced_candidates), 1)
         self.assertEqual(parse_extended_config(fenced_candidates[0])["engine"], "sing-box")
