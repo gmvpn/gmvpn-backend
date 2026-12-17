@@ -74,6 +74,15 @@ class GitHubCollectorTests(unittest.TestCase):
             with self.subTest(scheme=scheme):
                 self.assertIn(scheme, PROTOCOLS)
                 self.assertIsNotNone(CONFIG_REGEX.search(f"{scheme}://user:pass@example.com:443"))
+    def test_shadowsocks_alias_is_normalized_to_standard_ss_uri(self):
+        from app.config_links import normalize_config_link, canonical_protocol
+        alias = "shadowsocks://YWVzLTI1Ni1nY206cGFzcw==@example.com:8388"
+        normalized = normalize_config_link(alias)
+        self.assertTrue(normalized.startswith("ss://"))
+        self.assertEqual(canonical_protocol(normalized), "ss")
+        self.assertIn("shadowsocks", PROTOCOLS)
+        self.assertIsNotNone(CONFIG_REGEX.search(alias))
+
     def test_native_config_searches_are_prioritized_after_first_link_query(self):
         self.assertEqual(SEARCH_QUERIES[0], '"vless://" size:<2097152')
         self.assertTrue(NATIVE_SEARCH_QUERIES)
