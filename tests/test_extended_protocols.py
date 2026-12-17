@@ -235,9 +235,7 @@ route:
         from urllib.parse import quote
 
         pem = """-----BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgoKK+Y+4Br+o2mT5B
-jkKbYsjxlYew4Yzmj21ip4CLQimhRANCAATZvCqqvAMrdTWGxifnQ+Zi9dR77BKg
-wZtuKlOFBe/SBTJMqwoqWGQuyzB5xM9AnutpGy0WdA0lLZpYeNenAEuU
+MC4CAQAwBQYDK2VuBCIEIJiPWkeeqIIctdAqWGjN9bOVyIXzS1xDITBRB0QLRy5Z
 -----END PRIVATE KEY-----"""
         links = [
             "masque://masque.example.com:443?alpn=h3",
