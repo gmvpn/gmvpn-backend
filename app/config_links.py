@@ -23,6 +23,10 @@ def canonical_protocol(link: str) -> str:
     lower = value.lower()
     if lower.startswith("[interface]"):
         return "wireguard"
+    if re.match(r"(?is)^-\\s*type\\s*:", value):
+        return "sing-box"
+    if re.match(r"(?is)^-\\s*protocol\\s*:", value):
+        return "xray"
     if lower.startswith("{") or lower.startswith("["):
         try:
             parsed = json.loads(value)
