@@ -78,6 +78,26 @@ def _int(value, field):
         raise ValueError(f"Invalid integer: {field}") from exc
 
 
+def _normalize_port_ranges(raw):
+    values = raw if isinstance(raw, list) else str(raw).split(",")
+    normalized = []
+    for item in values:
+        value = str(item).strip()
+        if value.isdigit():
+            start = end = int(value)
+        else:
+            match = re.fullmatch(r"(\\d+)[-:](\\d+)", value)
+            if not match:
+                raise ValueError(f"Invalid port range: {value}")
+            start, end = int(match.group(1)), int(match.group(2))
+        if not (1 <= start <= end <= 65535):
+            raise ValueError(f"Invalid port range: {value}")
+        normalized.append(f"{start}-{end}")
+    if not normalized:
+        raise ValueError("Port hopping requires at least one port range")
+    return normalized
+
+
 def _endpoint(parsed, default_port):
     host = parsed.hostname
     port = parsed.port or default_port
@@ -398,7 +418,7 @@ def parse_extended_config(raw: str):
         ports = _pick(q, "serverports", "mport")
         if ports:
             outbound.pop("server_port", None)
-            outbound["server_ports"] = [x.strip() for x in ports.split(",") if x.strip()]
+            outbound["server_ports"] = _normalize_port_ranges(ports)
         if _pick(q, "hopinterval"):
             outbound["hop_interval"] = _pick(q, "hopinterval")
         return _native_config(outbound=outbound)
@@ -472,7 +492,7 @@ def parse_extended_config(raw: str):
         ports = _pick(q, "server_ports", "mport")
         if ports:
             outbound.pop("server_port", None)
-            outbound["server_ports"] = [x.strip() for x in ports.split(",")]
+            outbound["server_ports"] = _normalize_port_ranges(ports)
         if _pick(q, "hop_interval"):
             outbound["hop_interval"] = _pick(q, "hop_interval")
         outbound["tls"] = _tls(q, host)
@@ -791,7 +811,7 @@ def _clash_proxy(proxy, index):
         ports = proxy.get("ports") or proxy.get("server-ports")
         if ports:
             outbound.pop("server_port", None)
-            outbound["server_ports"] = [x.strip() for x in str(ports).split(",")]
+            outbound["server_ports"] = _normalize_port_ranges(ports)
         if proxy.get("hop-interval"):
             outbound["hop_interval"] = proxy["hop-interval"]
         if proxy.get("up"):
