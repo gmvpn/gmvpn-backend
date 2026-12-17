@@ -7,9 +7,8 @@ import requests
 
 from app.config import Settings
 from app.config_links import (
-    CONFIG_REGEX,
     canonical_protocol,
-    normalize_config_link,
+    extract_config_candidates,
 )
 from app.db import Database
 
@@ -85,16 +84,15 @@ class GitHubSubscriptionCollector:
                             except (binascii.Error, ValueError):
                                 pass
 
-                        matches = (
-                            match
+                        candidates = (
+                            link
                             for candidate_text in candidate_texts
-                            for match in CONFIG_REGEX.finditer(candidate_text)
+                            for link in extract_config_candidates(candidate_text)
                         )
-                        for match in matches:
+                        for link in candidates:
                             if subscription_count >= MAX_CONFIGS_PER_SUBSCRIPTION:
                                 break
 
-                            link = normalize_config_link(match.group())
 
                             if not link or "\x00" in link:
                                 continue
