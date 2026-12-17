@@ -33,9 +33,9 @@ is implemented.
 | MASQUE URI | Xray-native adapter | Xray |
 
 Unknown URI query parameters and conflicting repeated values are rejected;
-the adapter does not silently discard them. MASQUE WARP mode requires an Xray-
-compatible PKCS#8 or SEC1 private key; invalid WARP material is reported as
-INCONCLUSIVE by the native core validator.
+the adapter does not silently discard them. MASQUE WARP mode requires an ECDSA P-256 PKCS#8/SEC1 private key and a
+matching PKIX public key; invalid WARP material is reported as INCONCLUSIVE
+by the native core validator.
 
 ## Native config formats
 
