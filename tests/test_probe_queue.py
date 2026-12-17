@@ -219,6 +219,35 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             "vless://fixture@example.com:443?security=tls"
         ])
 
+    def test_subscription_requires_active_latest_backend_singbox_pass(self):
+        link_hash = self.add_pass_config()
+        self.add_mobile_result("job-mobile-pass", link_hash, 205, speed="PASS")
+
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE raw_configs SET is_active=0 WHERE link_hash=?",
+                (link_hash,),
+            )
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE raw_configs SET is_active=1 WHERE link_hash=?",
+                (link_hash,),
+            )
+        self.database.mark_config_result(
+            link_hash, "fail", details="latest sing-box backend test failed"
+        )
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+
+        self.database.mark_config_result(
+            link_hash, "pass", details="latest sing-box backend test passed"
+        )
+        self.assertEqual(
+            self.database.get_ranked_subscription_configs(),
+            ["vless://fixture@example.com:443?security=tls"],
+        )
+
     def test_subscription_is_sorted_by_probe_speed_descending(self):
         slower_hash = self.add_pass_config("vless://slower@example.com:443")
         faster_hash = self.add_pass_config("vless://faster@example.com:443")
