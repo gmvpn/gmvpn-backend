@@ -274,7 +274,7 @@ def parse_extended_config(raw: str):
         return _parse_yaml_config(text)
     q = _query(parsed)
     defaults = {"ssh": 22, "https": 443, "anytls": 443, "shadowtls": 443,
-                "tuic": 443, "hysteria": 443, "naive": 443, "naive+https": 443, "wg": 51820, "wireguard": 51820}
+                "tuic": 443, "hysteria": 443, "hysteria2": 443, "hy2": 443, "naive": 443, "naive+https": 443, "wg": 51820, "wireguard": 51820}
     host, port = _endpoint(parsed, defaults.get(scheme, 80))
     outbound = {"tag": "gm-backend-proxy", "server": host, "server_port": port}
 
@@ -291,6 +291,9 @@ def parse_extended_config(raw: str):
         unknown = set(q) - allowed
         if unknown:
             raise ValueError(f"Unsupported Hysteria2 query parameter: {sorted(unknown)[0]}")
+        requested_security = _pick(q, "security")
+        if requested_security and requested_security.lower() != "tls":
+            raise ValueError("Hysteria2 requires TLS")
         user_auth = _auth(parsed, q, required=False)
         if user_auth and ":" not in user_auth:
             try:
