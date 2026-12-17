@@ -92,7 +92,7 @@ def _normalize_port_ranges(raw):
             start, end = int(match.group(1)), int(match.group(2))
         if not (1 <= start <= end <= 65535):
             raise ValueError(f"Invalid port range: {value}")
-        normalized.append(f"{start}-{end}")
+        normalized.append(f"{start}:{end}")
     if not normalized:
         raise ValueError("Port hopping requires at least one port range")
     return normalized
