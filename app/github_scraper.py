@@ -5,11 +5,11 @@ from urllib.parse import quote
 import requests
 
 from app.config import Settings
-from app.config_links import CONFIG_REGEX, canonical_protocol, normalize_config_link
+from app.config_links import canonical_protocol, extract_config_candidates
 from app.db import Database
 from app.deduplicator import calculate_dedup_hash
 
-PROTOCOLS = ("vless", "vmess", "trojan", "hysteria2", "hy2", "ss", "ssr")
+PROTOCOLS = ("vless", "vmess", "trojan", "hysteria2", "hy2", "ss", "ssr", "tuic", "anytls", "shadowtls", "hysteria", "socks5", "ssh", "naive", "wireguard", "masque")
 MAX_FILE_BYTES = 2 * 1024 * 1024
 SEARCH_PAGE_SIZE = 100
 MAX_SEARCH_PAGES_PER_PROTOCOL = 10
@@ -159,8 +159,7 @@ class GitHubCollector:
                     file_candidates = []
                     file_hashes = set()
                     file_dedup_hashes = set()
-                    for match in CONFIG_REGEX.finditer(contents):
-                        link = normalize_config_link(match.group())
+                    for link in extract_config_candidates(contents):
                         if not link:
                             continue
                         link_hash = hashlib.md5(link.encode("utf-8", "ignore")).hexdigest()
