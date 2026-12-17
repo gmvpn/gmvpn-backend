@@ -1,0 +1,75 @@
+# Backend protocol support
+
+The backend now mirrors the Probe's multi-format ingestion and dual-core test
+path. This is an adapter-coverage statement, not a claim that every remote
+server is reachable or that every optional field in every subscription dialect
+is implemented.
+
+## Runtime selection
+
+1. Native sing-box JSON/YAML and supported URI / Clash conversions are sent to
+   the pinned sing-box runtime first.
+2. Native Xray JSON and the Xray-specific MASQUE URI are sent to the pinned
+   Xray runtime.
+3. A core's schema validator is authoritative. Parse success alone never
+   yields PASS.
+4. Unsupported protocol/feature or unavailable core is INCONCLUSIVE. It must
+   not be counted as a remote-server FAIL or used to increase the server's
+   fail streak.
+5. The existing shared SOCKS, health, download-speed and cleanup path is used
+   after native core startup. A native start or connection failure is not
+   retried through another core.
+
+## URI adapters
+
+| Family | Backend adapter | Runtime |
+|---|---|---|
+| VLESS, VMess, Trojan, Shadowsocks | Existing canonical GM Engine adapter | sing-box; Xray fallback only when the descriptor cannot be represented |
+| Hysteria2 | Existing canonical GM Engine adapter | sing-box |
+| TUIC, AnyTLS, ShadowTLS, Hysteria v1 | Extended native sing-box URI adapter | sing-box |
+| SOCKS4/5, HTTP/HTTPS, SSH, NaiveProxy | Extended native sing-box URI adapter | sing-box |
+| WireGuard wg:// / wireguard:// | Extended endpoint adapter | sing-box |
+| WireGuard wg-quick .conf | Interface/Peer INI adapter | sing-box endpoint + selector |
+| MASQUE URI | Xray-native adapter | Xray |
+
+Unknown URI query parameters and conflicting repeated values are rejected;
+the adapter does not silently discard them.
+
+## Native config formats
+
+- Full sing-box JSON/YAML, a single outbound object, and outbound arrays.
+- Full Xray JSON, a single outbound object, and outbound arrays.
+- Clash / Clash.Meta YAML common proxy subset: VLESS, VMess, Trojan,
+  Shadowsocks, Hysteria, Hysteria2, TUIC, WireGuard, SOCKS5, HTTP and SSH.
+- Clash proxy groups are represented as a sing-box selector when their
+  members are present in the converted config.
+
+For native sing-box configs, supplied DNS, route, rule-set and endpoint
+sections are preserved. The backend replaces inbounds with its local SOCKS
+test inlet and prepends an inbound-scoped route action. Endpoint-only configs
+receive the same direct + selector wrapper used by Probe. Native Xray configs
+retain their config sections and receive a local SOCKS inbound plus an
+inbound-specific routing rule.
+
+## Ingestion
+
+Telegram messages, GitHub code-search files and configured GitHub subscription
+feeds now recognize the additional URI schemes. Whole native JSON/YAML and
+WireGuard wg-quick documents are retained as one candidate rather than split
+into individual strings. Base64 and URL-safe Base64 subscription bodies are
+decoded before candidate extraction.
+
+## Explicit exclusions and caveats
+
+- SSR is not converted to Shadowsocks and remains unsupported by the pinned
+  sing-box/Xray adapters.
+- AmneziaWG is not supported by the stock runtime integration.
+- The Clash converter intentionally rejects unimplemented proxy types and
+  fields instead of silently dropping them.
+- Optional features remain conditional on the pinned sing-box 1.14.9 / Xray
+  26.10.31 binaries accepting the generated native schema.
+- CI schema validation is not a live-server connectivity test. Physical
+  Probe-device acceptance remains a separate step.
+
+See the Probe capability matrix in gmvpn/goatvpn for the corresponding
+client-side parser and runtime coverage.
