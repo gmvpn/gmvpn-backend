@@ -25,7 +25,7 @@ is implemented.
 | Family | Backend adapter | Runtime |
 |---|---|---|
 | VLESS, VMess, Trojan, Shadowsocks | Existing canonical GM Engine adapter | sing-box; Xray fallback only when the descriptor cannot be represented |
-| Hysteria2 | Existing canonical GM Engine adapter | sing-box |
+| Hysteria2, including Gecko obfuscation, TLS options, port hopping and bandwidth hints | Extended native sing-box URI adapter | sing-box |
 | TUIC, AnyTLS, ShadowTLS, Hysteria v1 | Extended native sing-box URI adapter | sing-box |
 | SOCKS4/5, HTTP/HTTPS, SSH, NaiveProxy | Extended native sing-box URI adapter | sing-box |
 | WireGuard wg:// / wireguard:// | Extended endpoint adapter | sing-box |
