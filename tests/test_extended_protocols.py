@@ -232,16 +232,28 @@ route:
         import subprocess
         import tempfile
         from pathlib import Path
+        from urllib.parse import quote
 
-        parsed = parse_extended_config("masque://masque.example.com:443?alpn=h3")
-        config = prepare_xray_config(parsed["config"], 23050)
+        pem = """-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgoKK+Y+4Br+o2mT5B
+jkKbYsjxlYew4Yzmj21ip4CLQimhRANCAATZvCqqvAMrdTWGxifnQ+Zi9dR77BKg
+wZtuKlOFBe/SBTJMqwoqWGQuyzB5xM9AnutpGy0WdA0lLZpYeNenAEuU
+-----END PRIVATE KEY-----"""
+        links = [
+            "masque://masque.example.com:443?alpn=h3",
+            "masque://masque.example.com:443?alpn=h3&privateKey=" + quote(pem, safe=""),
+        ]
         with tempfile.TemporaryDirectory(prefix="gmvpn-masque-xray-") as directory:
-            path = Path(directory) / "masque.json"
-            path.write_text(json.dumps(config))
-            checked = subprocess.run([os.environ["XRAY_BIN"], "run", "-test", "-config", str(path)],
-                                     capture_output=True, text=True, timeout=30)
-            if checked.returncode:
-                self.fail(f"Xray rejected MASQUE config: {checked.stdout} {checked.stderr}")
+            for index, link in enumerate(links):
+                with self.subTest(warp=index == 1):
+                    parsed = parse_extended_config(link)
+                    config = prepare_xray_config(parsed["config"], 23050 + index)
+                    path = Path(directory) / f"masque-{index}.json"
+                    path.write_text(json.dumps(config))
+                    checked = subprocess.run([os.environ["XRAY_BIN"], "run", "-test", "-config", str(path)],
+                                             capture_output=True, text=True, timeout=30)
+                    if checked.returncode:
+                        self.fail(f"Xray rejected MASQUE config: {checked.stdout} {checked.stderr}")
 
     def test_unknown_scheme_is_not_claimed(self):
         self.assertIsNone(parse_extended_config("unknown://user@example.com:443"))
