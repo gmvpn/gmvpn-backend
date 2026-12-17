@@ -1038,13 +1038,12 @@ class Database:
                     GROUP BY link_hash
                 ),
                 latest_backend AS (
-                    SELECT link_hash,status,checked_at,
+                    SELECT link_hash,status,checked_at,test_core,
                            ROW_NUMBER() OVER (
                                PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
                            ) AS rn
                     FROM config_checks
                     WHERE status IN ('pass','fail')
-                      AND test_core IN ('sing-box','xray')
                 )
                 SELECT r.link
                 FROM raw_configs r
@@ -1052,6 +1051,7 @@ class Database:
                 JOIN latest_backend b ON b.link_hash=r.link_hash AND b.rn=1
                 WHERE r.is_active=1 AND r.last_status='pass'
                   AND b.status='pass'
+                  AND b.test_core IN ('sing-box','xray')
                   AND b.checked_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.latest_submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.latest_health_status='PASS'
