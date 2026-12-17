@@ -60,7 +60,7 @@ PersistentKeepalive = 25
 
     def test_masque_uri_uses_xray_native_outbound(self):
         parsed = parse_extended_config(
-            "masque://private-key@masque.example.com:443?publicKey=peer-key&alpn=h3"
+            "masque://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D@masque.example.com:443?publicKey=AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D&alpn=h3"
         )
         self.assertEqual(parsed["engine"], "xray")
         self.assertEqual(parsed["config"]["outbounds"][0]["protocol"], "masque")
@@ -153,7 +153,7 @@ route:
             "https://user:pass@example.com:443",
             "ssh://user:pass@example.com:22",
             "naive://user:pass@example.com:443",
-            "wg://private-key@example.com:51820?publickey=peer-key&local_address=10.0.0.2%2F32",
+            "wg://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D@example.com:51820?publickey=AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D&local_address=10.0.0.2%2F32",
         ]
         binary = os.environ["SINGBOX_BIN"]
         with tempfile.TemporaryDirectory(prefix="gmvpn-extended-singbox-") as directory:
