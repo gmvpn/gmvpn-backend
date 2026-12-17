@@ -18,7 +18,11 @@ NATIVE_SEARCH_QUERIES = (
     '"type:" "server:" extension:yaml size:<2097152',
     '"[Interface]" "PrivateKey" size:<2097152',
 )
-SEARCH_QUERIES = tuple('"' + protocol + '://" size:<2097152' for protocol in PROTOCOLS) + NATIVE_SEARCH_QUERIES
+SEARCH_QUERIES = (
+    ('"vless://" size:<2097152',)
+    + NATIVE_SEARCH_QUERIES
+    + tuple('"' + protocol + '://" size:<2097152' for protocol in PROTOCOLS[1:])
+)
 MAX_FILE_BYTES = 2 * 1024 * 1024
 SEARCH_PAGE_SIZE = 100
 MAX_SEARCH_PAGES_PER_QUERY = 10
