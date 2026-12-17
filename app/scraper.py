@@ -13,7 +13,7 @@ except Exception:
     socks = None
 
 from app.config import Settings
-from app.config_links import CONFIG_REGEX, canonical_protocol, normalize_config_link
+from app.config_links import canonical_protocol, extract_config_candidates
 from app.db import Database
 
 
@@ -100,8 +100,7 @@ class TelegramScraper:
                                 pass
 
             for text in text_chunks:
-                for match in CONFIG_REGEX.finditer(text):
-                    link = normalize_config_link(match.group())
+                for link in extract_config_candidates(text):
                     if not link:
                         continue
                     protocol = canonical_protocol(link)
