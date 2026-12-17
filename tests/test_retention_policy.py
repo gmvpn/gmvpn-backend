@@ -167,6 +167,39 @@ class RetentionPolicyTests(unittest.TestCase):
         })
 
 
+    def test_age_based_cleanup_never_deletes_unknown_or_github_failed_configs(self):
+        unknown_hash = self.add_config(
+            "vless://unknown-old@example.com:443?security=tls"
+        )
+        failed_hash = self.add_config(
+            "vless://github-failed-old@example.com:443?security=tls"
+        )
+        self.database.mark_config_result(
+            failed_hash, "fail", details="backend test failed"
+        )
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE raw_configs SET first_seen=strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days') "
+                "WHERE link_hash IN (?,?)",
+                (unknown_hash, failed_hash),
+            )
+            conn.execute(
+                "UPDATE config_checks SET checked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days') "
+                "WHERE link_hash=?",
+                (failed_hash,),
+            )
+
+        self.assertEqual(self.database.delete_expired_configs(max_age_hours=24), 0)
+        with self.database.connect() as conn:
+            remaining = {
+                row["link_hash"]
+                for row in conn.execute(
+                    "SELECT link_hash FROM raw_configs WHERE link_hash IN (?,?)",
+                    (unknown_hash, failed_hash),
+                ).fetchall()
+            }
+        self.assertEqual(remaining, {unknown_hash, failed_hash})
+
     def test_active_probe_jobs_include_batch_siblings_and_orphan_release_is_age_gated(self):
         first_hash = self.add_config(
             "vless://active-one@example.com:443?security=tls"
