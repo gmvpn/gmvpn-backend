@@ -615,6 +615,7 @@ class Database:
                                PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
                            ) AS rn
                     FROM config_checks
+                    WHERE status IN ('pass','fail')
                 ),
                 latest_probe AS (
                     SELECT link_hash,submitted_at,
