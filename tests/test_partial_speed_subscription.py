@@ -8,7 +8,7 @@ from app.db import Database
 
 
 class PartialSpeedSubscriptionTests(unittest.TestCase):
-    def test_one_of_two_latest_probe_speed_results_must_reach_40_kbps(self):
+    def test_subscription_requires_fresh_backend_pass_probe_health_and_40_kbps(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             settings = Settings(
                 telegram_api_id=0,
@@ -22,13 +22,13 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
             now = datetime.now(timezone.utc)
             cases = [
                 # The older of the two latest results qualifies.
-                ("vless://older-pass@example.com:443", [12.0, 45.0], True),
+                ("vless://older-pass@example.com:443", [12.0, 45.0], True, "PASS", "PASS"),
                 # The latest result qualifies.
-                ("vless://latest-pass@example.com:443", [55.0, 8.0], True),
+                ("vless://latest-pass@example.com:443", [55.0, 8.0], True, "PASS", "PASS"),
                 # Exactly 40 KB/s qualifies.
-                ("vless://threshold@example.com:443", [40.0, 0.0], True),
+                ("vless://threshold@example.com:443", [40.0, 0.0], True, "PASS", "PASS"),
                 # Positive speed alone is no longer sufficient.
-                ("vless://below-threshold@example.com:443", [39.9, 20.0], False),
+                ("vless://below-threshold@example.com:443", [39.9, 20.0], False, "PASS", "PASS"),
                 # A PASS verdict without the required measured speed is not enough.
                 ("vless://pass-without-speed@example.com:443", [0.0, 0.0], False, "PASS", "PASS"),
                 ("vless://probe-health-fail@example.com:443", [80.0, 0.0], False, "PASS", "FAIL"),
