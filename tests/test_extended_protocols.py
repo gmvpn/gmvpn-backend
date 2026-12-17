@@ -31,11 +31,12 @@ class ExtendedProtocolAdapterTests(unittest.TestCase):
     def test_wireguard_uri_becomes_endpoint_config(self):
         link = (
             "wg://private-key@example.com:51820?"
-            "publickey=peer-key&local_address=10.0.0.2%2F32&allowed_ips=0.0.0.0%2F0"
+            "publickey=peer-key&local_address=10.0.0.2%2F32&allowed_ips=0.0.0.0%2F0&reserved=1,2,3"
         )
         parsed = parse_extended_config(link)
         self.assertEqual(parsed["engine"], "sing-box")
         self.assertEqual(parsed["config"]["endpoints"][0]["type"], "wireguard")
+        self.assertEqual(parsed["config"]["endpoints"][0]["peers"][0]["reserved"], [1, 2, 3])
         prepared = prepare_singbox_config(parsed["config"], 2080)
         self.assertEqual(prepared["inbounds"][0]["listen_port"], 2080)
         self.assertEqual(prepared["route"]["final"], "gm-backend-endpoint-selector")
@@ -58,6 +59,7 @@ PersistentKeepalive = 25
         parsed = parse_extended_config(raw)
         self.assertEqual(parsed["config"]["endpoints"][0]["peers"][0]["port"], 51820)
         self.assertEqual(parsed["config"]["endpoints"][0]["mtu"], 1280)
+        self.assertEqual(parsed["config"]["dns"]["servers"][0]["detour"], "gm-backend-endpoint-selector")
 
     def test_masque_uri_uses_xray_native_outbound(self):
         parsed = parse_extended_config(
