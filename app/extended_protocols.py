@@ -1,0 +1,406 @@
+"""Extended Probe-compatible protocol adapters for the GMVPN backend.
+
+The native core remains the final schema validator. This module only converts
+explicit URI / WireGuard formats into lossless-enough native core documents;
+it never treats successful parsing as a connectivity PASS.
+"""
+from __future__ import annotations
+
+import base64
+import ipaddress
+import json
+import re
+from urllib.parse import parse_qs, unquote, urlsplit
+
+
+SINGBOX_SCHEMES = {
+    "tuic", "anytls", "shadowtls", "hysteria", "socks", "socks4", "socks5",
+    "http", "https", "ssh", "naive", "naive+https", "wg", "wireguard",
+}
+XRAY_SCHEMES = {"masque"}
+
+
+def _decode(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return unquote(value.replace("+", "%2B"))
+
+
+def _query(parsed):
+    result = {}
+    for key, values in parse_qs(parsed.query, keep_blank_values=True).items():
+        normalized = key.lower().replace("-", "").replace("_", "")
+        decoded = [_decode(v) or "" for v in values]
+        unique = list(dict.fromkeys(decoded))
+        if len(unique) > 1:
+            raise ValueError(f"Conflicting query parameter: {normalized}")
+        result[normalized] = unique[0] if unique else ""
+    return result
+
+
+def _pick(q, *names):
+    for name in names:
+        value = q.get(name.lower().replace("-", "").replace("_", ""))
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _bool(value):
+    if value is None:
+        return None
+    value = str(value).strip().lower()
+    if value in {"1", "true", "yes", "on", "tls"}:
+        return True
+    if value in {"0", "false", "no", "off", "none"}:
+        return False
+    raise ValueError("Invalid boolean query parameter")
+
+
+def _int(value, field):
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid integer: {field}") from exc
+
+
+def _endpoint(parsed, default_port):
+    host = parsed.hostname
+    port = parsed.port or default_port
+    if not host or not 1 <= int(port) <= 65535:
+        raise ValueError("Invalid server endpoint")
+    return host, int(port)
+
+
+def _tls(q, host):
+    tls = {"enabled": True, "server_name": _pick(q, "sni", "peer", "servername", "server_name") or host}
+    insecure = _bool(_pick(q, "insecure", "allow_insecure", "allowinsecure"))
+    if insecure is not None:
+        tls["insecure"] = insecure
+    alpn = _pick(q, "alpn")
+    if alpn:
+        tls["alpn"] = [x.strip() for x in alpn.split(",") if x.strip()]
+    fp = _pick(q, "fp", "fingerprint")
+    if fp:
+        tls["utls"] = {"enabled": True, "fingerprint": fp}
+    ech = _pick(q, "ech")
+    if ech and ech.lower() not in {"0", "false", "off"}:
+        tls["ech"] = {"enabled": True} if ech.lower() in {"1", "true", "on"} else {
+            "enabled": True, "config": [ech]
+        }
+    return tls
+
+
+def _auth(parsed, q, required=True):
+    value = _decode(parsed.username) or _decode(parsed.password) or _pick(q, "auth", "password")
+    if required and not value:
+        raise ValueError("Missing URI credentials")
+    return value
+
+
+def _native_config(outbound=None, endpoint=None, xray=None):
+    if xray is not None:
+        return {"engine": "xray", "config": xray}
+    config = {
+        "log": {"disabled": False, "level": "warn", "timestamp": True},
+        "outbounds": [outbound] if outbound else [],
+        "route": {},
+    }
+    if endpoint:
+        config["endpoints"] = [endpoint]
+    if outbound:
+        config["route"]["final"] = outbound["tag"]
+    return {"engine": "sing-box", "config": config}
+
+
+def _parse_wireguard_quick(raw):
+    lines = raw.replace("\r\n", "\n").splitlines()
+    if not any(line.strip().lower() == "[interface]" for line in lines):
+        return None
+    sections = []
+    current = None
+    for line_no, raw_line in enumerate(lines, 1):
+        line = raw_line.split("#", 1)[0].split(";", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            name = line[1:-1].strip().lower()
+            if name not in {"interface", "peer"}:
+                raise ValueError(f"Unsupported WireGuard section at line {line_no}")
+            current = {}
+            sections.append((name, current))
+            continue
+        if current is None or "=" not in line:
+            raise ValueError(f"Invalid WireGuard key/value at line {line_no}")
+        key, value = line.split("=", 1)
+        key = key.strip().lower()
+        value = value.strip()
+        old = current.get(key)
+        if old is not None and old != value:
+            raise ValueError(f"Conflicting WireGuard key: {key}")
+        current[key] = value
+    interfaces = [v for n, v in sections if n == "interface"]
+    peers = [v for n, v in sections if n == "peer"]
+    if len(interfaces) != 1 or not peers:
+        raise ValueError("WireGuard config requires one Interface and at least one Peer")
+    iface = interfaces[0]
+    allowed_interface = {"privatekey", "address", "dns", "mtu", "listenport", "fwmark", "table", "saveconfig"}
+    allowed_peer = {"publickey", "presharedkey", "endpoint", "allowedips", "persistentkeepalive"}
+    unknown = set(iface) - allowed_interface
+    if unknown:
+        raise ValueError(f"Unsupported WireGuard Interface key: {sorted(unknown)[0]}")
+    endpoint_peers = []
+    for index, peer in enumerate(peers):
+        unknown = set(peer) - allowed_peer
+        if unknown:
+            raise ValueError(f"Unsupported WireGuard Peer[{index}] key: {sorted(unknown)[0]}")
+        public = peer.get("publickey")
+        ep = peer.get("endpoint")
+        allowed_ips = [x.strip() for x in peer.get("allowedips", "").split(",") if x.strip()]
+        if not public or not ep or not allowed_ips:
+            raise ValueError(f"WireGuard Peer[{index}] missing PublicKey, Endpoint or AllowedIPs")
+        parsed_ep = urlsplit("udp://" + ep)
+        host, port = _endpoint(parsed_ep, 0)
+        item = {"address": host, "port": port, "public_key": public, "allowed_ips": allowed_ips}
+        if peer.get("presharedkey"):
+            item["pre_shared_key"] = peer["presharedkey"]
+        if peer.get("persistentkeepalive"):
+            item["persistent_keepalive_interval"] = _int(peer["persistentkeepalive"], "PersistentKeepalive")
+        endpoint_peers.append(item)
+    addresses = [x.strip() for x in iface.get("address", "").split(",") if x.strip()]
+    if not iface.get("privatekey") or not addresses:
+        raise ValueError("WireGuard Interface requires PrivateKey and Address")
+    endpoint = {
+        "type": "wireguard", "tag": "gm-backend-wireguard",
+        "address": addresses, "private_key": iface["privatekey"], "peers": endpoint_peers,
+    }
+    if iface.get("mtu"):
+        endpoint["mtu"] = _int(iface["mtu"], "MTU")
+    return _native_config(endpoint=endpoint)
+
+
+def parse_extended_config(raw: str):
+    """Return {engine, config} for Probe's extended URI/native config formats."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+
+    wg = _parse_wireguard_quick(text)
+    if wg:
+        return wg
+
+    # Native JSON: full config, one outbound object, or outbound array.
+    try:
+        value = json.loads(text)
+    except (ValueError, TypeError):
+        value = None
+    if isinstance(value, (dict, list)):
+        if isinstance(value, list):
+            first = next((x for x in value if isinstance(x, dict)), None)
+            if first and first.get("type"):
+                return {"engine": "sing-box", "config": {"outbounds": value}}
+            if first and first.get("protocol"):
+                return {"engine": "xray", "config": {"outbounds": value}}
+        elif isinstance(value, dict):
+            outbounds = value.get("outbounds")
+            if isinstance(outbounds, list):
+                first = next((x for x in outbounds if isinstance(x, dict)), None)
+                if first and first.get("type"):
+                    return {"engine": "sing-box", "config": value}
+                if first and first.get("protocol"):
+                    return {"engine": "xray", "config": value}
+            if value.get("type"):
+                return {"engine": "sing-box", "config": {"outbounds": [value]}}
+            if value.get("protocol"):
+                return {"engine": "xray", "config": {"outbounds": [value]}}
+            endpoints = value.get("endpoints")
+            if isinstance(endpoints, list) and any(isinstance(x, dict) and x.get("type") for x in endpoints):
+                return {"engine": "sing-box", "config": value}
+
+    # Native MASQUE URI used by v2rayNG.
+    if "://" not in text:
+        return None
+    parsed = urlsplit(text)
+    scheme = (parsed.scheme or "").lower()
+    if scheme == "masque":
+        q = _query(parsed)
+        allowed = {"publickey", "address", "dns", "alpn", "host", "path", "headers",
+                   "sni", "privatekey", "private_key", "key", "transport", "insecure"}
+        unknown = set(q) - allowed
+        if unknown:
+            raise ValueError(f"Unsupported MASQUE parameter: {sorted(unknown)[0]}")
+        host, port = _endpoint(parsed, 443)
+        alpn = (_pick(q, "alpn", "transport") or "h3").lower()
+        if alpn not in {"h2", "h3"}:
+            raise ValueError("MASQUE supports only h2 or h3 ALPN")
+        settings = {"host": q["host"]} if q.get("host") else {}
+        if q.get("path"):
+            settings["path"] = q["path"]
+        private_key = _decode(parsed.username) or _pick(q, "privatekey", "private_key", "key")
+        public_key = _pick(q, "publickey")
+        if private_key or public_key:
+            warp = {"address": [x.strip() for x in (_pick(q, "address") or "172.16.0.2/32").split(",")]}
+            if private_key:
+                warp["privateKey"] = private_key
+            if public_key:
+                warp["publicKey"] = public_key
+            settings["warp"] = warp
+        if q.get("headers"):
+            headers = json.loads(q["headers"])
+            if not isinstance(headers, dict) or not all(isinstance(v, str) for v in headers.values()):
+                raise ValueError("MASQUE headers must be a JSON object of strings")
+            settings["headers"] = headers
+        insecure = _bool(q.get("insecure"))
+        outbound = {
+            "protocol": "masque", "tag": "gm-backend-masque",
+            "settings": {"address": host, "port": port,
+                         "remoteDNS": [x.strip() for x in (_pick(q, "dns") or "1.1.1.1,8.8.8.8").split(",")]},
+            "streamSettings": {"network": "masque", "security": "tls", "masqueSettings": settings,
+                               "tlsSettings": {"allowInsecure": bool(insecure), "serverName": _pick(q, "sni") or host,
+                                               "alpn": [alpn]}},
+        }
+        return _native_config(xray={"log": {"loglevel": "warning"}, "outbounds": [outbound]})
+
+    if scheme not in SINGBOX_SCHEMES:
+        return None
+    q = _query(parsed)
+    defaults = {"ssh": 22, "https": 443, "anytls": 443, "shadowtls": 443,
+                "tuic": 443, "hysteria": 443, "naive": 443, "naive+https": 443}
+    host, port = _endpoint(parsed, defaults.get(scheme, 80))
+    outbound = {"tag": "gm-backend-proxy", "server": host, "server_port": port}
+
+    if scheme == "tuic":
+        auth = _auth(parsed, q)
+        if ":" not in auth:
+            raise ValueError("TUIC credentials must be UUID:password")
+        outbound.update({"type": "tuic", "uuid": auth.split(":", 1)[0], "password": auth.split(":", 1)[1]})
+        cc = _pick(q, "congestion_control", "cc")
+        if cc:
+            if cc not in {"cubic", "new_reno", "bbr"}:
+                raise ValueError("Unsupported TUIC congestion control")
+            outbound["congestion_control"] = cc
+        relay = _pick(q, "udp_relay_mode")
+        if relay:
+            if relay not in {"native", "quic"}:
+                raise ValueError("Unsupported TUIC UDP relay mode")
+            outbound["udp_relay_mode"] = relay
+        for key, aliases in {"udp_over_stream": ("udp_over_stream",), "zero_rtt_handshake": ("zero_rtt_handshake", "zerortt")}.items():
+            value = _bool(_pick(q, *aliases))
+            if value is not None:
+                outbound[key] = value
+        if _pick(q, "heartbeat"):
+            outbound["heartbeat"] = _pick(q, "heartbeat")
+        outbound["tls"] = _tls(q, host)
+    elif scheme == "anytls":
+        outbound.update({"type": "anytls", "password": _auth(parsed, q), "tls": _tls(q, host)})
+        for key in ("idle_session_check_interval", "idle_session_timeout"):
+            if _pick(q, key):
+                outbound[key] = _pick(q, key)
+        if _pick(q, "min_idle_session"):
+            outbound["min_idle_session"] = _int(_pick(q, "min_idle_session"), key)
+    elif scheme == "shadowtls":
+        version = _int(_pick(q, "version") or "3", "version")
+        if version not in {1, 2, 3}:
+            raise ValueError("ShadowTLS version must be 1, 2 or 3")
+        password = _auth(parsed, q, required=version > 1)
+        outbound.update({"type": "shadowtls", "version": version, "tls": _tls(q, host)})
+        if password:
+            outbound["password"] = password
+        if _pick(q, "detour"):
+            outbound["detour"] = _pick(q, "detour")
+    elif scheme == "hysteria":
+        outbound["type"] = "hysteria"
+        auth = _auth(parsed, q, required=False)
+        if auth:
+            outbound["auth_str"] = auth
+        for key, aliases in {"up_mbps": ("upmbps", "up_mbps"), "down_mbps": ("downmbps", "down_mbps")}.items():
+            if _pick(q, *aliases):
+                outbound[key] = _int(_pick(q, *aliases), key)
+        obfs = _pick(q, "obfs", "obfsparam", "obfs_password")
+        if obfs:
+            outbound["obfs"] = obfs
+        ports = _pick(q, "server_ports", "mport")
+        if ports:
+            outbound.pop("server_port", None)
+            outbound["server_ports"] = [x.strip() for x in ports.split(",")]
+        if _pick(q, "hop_interval"):
+            outbound["hop_interval"] = _pick(q, "hop_interval")
+        outbound["tls"] = _tls(q, host)
+    elif scheme in {"socks", "socks4", "socks5"}:
+        outbound.update({"type": "socks", "version": "4" if scheme == "socks4" else "5"})
+        auth = _auth(parsed, q, required=False)
+        if auth:
+            if ":" in auth:
+                outbound["username"], outbound["password"] = auth.split(":", 1)
+            else:
+                outbound["username"] = auth
+    elif scheme in {"http", "https"}:
+        outbound["type"] = "http"
+        auth = _auth(parsed, q, required=False)
+        if auth:
+            if ":" in auth:
+                outbound["username"], outbound["password"] = auth.split(":", 1)
+            else:
+                outbound["username"] = auth
+        if _pick(q, "path"):
+            outbound["path"] = _pick(q, "path")
+        if _pick(q, "host"):
+            outbound["headers"] = {"Host": _pick(q, "host")}
+        if scheme == "https" or _bool(_pick(q, "tls", "security")):
+            outbound["tls"] = _tls(q, host)
+    elif scheme == "ssh":
+        outbound["type"] = "ssh"
+        auth = _auth(parsed, q)
+        if ":" in auth:
+            outbound["user"], outbound["password"] = auth.split(":", 1)
+        else:
+            outbound["user"] = auth
+        for target, aliases in {"private_key": ("private_key", "privatekey", "pk"),
+                                "private_key_passphrase": ("private_key_passphrase", "privatekeypassphrase", "pkpass"),
+                                "client_version": ("client_version",)}.items():
+            if _pick(q, *aliases):
+                outbound[target] = _pick(q, *aliases)
+        if _pick(q, "host_key", "hostkey", "hk"):
+            outbound["host_key"] = [_pick(q, "host_key", "hostkey", "hk")]
+        udp = _bool(_pick(q, "udp_over_tcp"))
+        if udp is not None:
+            outbound["udp_over_tcp"] = udp
+    elif scheme in {"naive", "naive+https"}:
+        outbound["type"] = "naive"
+        auth = _auth(parsed, q)
+        if ":" not in auth:
+            raise ValueError("NaiveProxy credentials must be username:password")
+        outbound["username"], outbound["password"] = auth.split(":", 1)
+        outbound["tls"] = _tls(q, host)
+        if _pick(q, "insecure_concurrency"):
+            outbound["insecure_concurrency"] = _int(_pick(q, "insecure_concurrency"), "insecure_concurrency")
+        quic = _bool(_pick(q, "quic"))
+        if quic is not None:
+            outbound["quic"] = quic
+    elif scheme in {"wg", "wireguard"}:
+        private = _decode(parsed.username) or _pick(q, "pk", "privatekey", "private_key")
+        public = _pick(q, "peer_public_key", "publickey", "pub", "peerpub")
+        local = _pick(q, "local_address", "localaddress", "ip", "address")
+        if not private or not public or not local:
+            raise ValueError("WireGuard URI requires private key, peer public key and local address")
+        allowed = _pick(q, "allowed_ips", "allowedips") or "0.0.0.0/0,::/0"
+        peer = {"address": host, "port": port, "public_key": public,
+                "allowed_ips": [x.strip() for x in allowed.split(",") if x.strip()]}
+        if _pick(q, "pre_shared_key", "presharedkey", "psk"):
+            peer["pre_shared_key"] = _pick(q, "pre_shared_key", "presharedkey", "psk")
+        keepalive = _pick(q, "persistent_keepalive", "persistent_keepalive_interval")
+        if keepalive:
+            peer["persistent_keepalive_interval"] = _int(keepalive, "persistent_keepalive")
+        endpoint = {"type": "wireguard", "tag": "gm-backend-wireguard",
+                    "address": [x.strip() for x in local.split(",") if x.strip()],
+                    "private_key": private, "peers": [peer]}
+        if _pick(q, "mtu"):
+            endpoint["mtu"] = _int(_pick(q, "mtu"), "mtu")
+        return _native_config(endpoint=endpoint)
+    else:
+        return None
+    return _native_config(outbound=outbound)
