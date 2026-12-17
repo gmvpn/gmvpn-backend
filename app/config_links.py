@@ -66,26 +66,32 @@ def extract_config_candidates(text: str):
     if not source:
         return []
 
-    # A whole native document is one test candidate, not a bag of URI substrings.
-    def is_native_document(value):
+    # Native documents are normalized to one compact JSON line before
+    # storage/publication. This keeps multi-line YAML/JSON from being split
+    # into unrelated entries in the shared subscription feed.
+    def native_candidate(value):
         stripped = value.strip()
         if not stripped:
-            return False
+            return None
         try:
             from app.extended_protocols import parse_extended_config
             parsed = parse_extended_config(stripped)
-            return parsed is not None
+            if parsed is None:
+                return None
+            return json.dumps(parsed["config"], ensure_ascii=False, separators=(",", ":"))
         except Exception:
-            return False
+            return None
 
     native_hint = (
         source.startswith("{") or source.startswith("[") or
-        re.search(r"(?im)^\s*(?:proxies|outbounds|endpoints)\s*:", source) is not None or
-        re.search(r"(?im)^\s*-\s*(?:type|protocol)\s*:", source) is not None or
-        re.search(r"(?im)^\s*\[Interface\]\s*$", source) is not None
+        re.search(r"(?im)^\\s*(?:proxies|outbounds|endpoints)\\s*:", source) is not None or
+        re.search(r"(?im)^\\s*-\\s*(?:type|protocol)\\s*:", source) is not None or
+        re.search(r"(?im)^\\s*\\[Interface\\]\\s*$", source) is not None
     )
-    if native_hint and is_native_document(source):
-        return [source]
+    if native_hint:
+        normalized = native_candidate(source)
+        if normalized:
+            return [normalized]
 
     matches = [normalize_config_link(m.group()) for m in CONFIG_REGEX.finditer(source)]
     matches = [item for item in matches if item]
@@ -101,8 +107,10 @@ def extract_config_candidates(text: str):
             decoded = base64.b64decode(padded, altchars=b"-_", validate=True).decode("utf-8")
         except (ValueError, UnicodeDecodeError):
             decoded = ""
-        if decoded and decoded.strip() != source and is_native_document(decoded):
-            return [decoded.strip()]
+        if decoded and decoded.strip() != source:
+            normalized = native_candidate(decoded)
+            if normalized:
+                return [normalized]
         if decoded:
             decoded_matches = [normalize_config_link(m.group()) for m in CONFIG_REGEX.finditer(decoded)]
             decoded_matches = [item for item in decoded_matches if item]
