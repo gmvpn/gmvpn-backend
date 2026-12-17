@@ -1218,7 +1218,7 @@ class ConfigTester:
                 )
             return validated_config
 
-        return self._run_singbox_probe(
+        result = self._run_singbox_probe(
             self.singbox_bin,
             "sing-box",
             config,
@@ -1227,6 +1227,8 @@ class ConfigTester:
             stage=stage,
             after_config_check=resolve_after_singbox_validation,
         )
+        result["test_core"] = "sing-box"
+        return result
 
     def _probe_through_xray(self, link, test_id, stage="all"):
         """Fallback only for descriptors rejected by the strict sing-box renderer."""
@@ -1264,10 +1266,12 @@ class ConfigTester:
                 )
             return validated_config
 
-        return self._run_singbox_probe(
+        result = self._run_singbox_probe(
             self.xray_bin, "xray", config, started, test_id,
             stage=stage, after_config_check=resolve_after_xray_validation,
         )
+        result["test_core"] = "xray"
+        return result
 
     # =========================================================
     # TEST DISPATCH
@@ -1416,6 +1420,7 @@ class ConfigTester:
             "download_speed_kbps",
             None
         )
+        result.setdefault("test_core", self.test_core)
 
         result["test_id"] = test_id
 
@@ -1701,7 +1706,7 @@ class ConfigTester:
                 probe_latency_ms=result.get("probe_latency_ms"),
                 download_speed_kbps=result.get("download_speed_kbps"),
                 test_duration_ms=result.get("test_duration_ms"),
-                test_core=self.test_core,
+                test_core=result.get("test_core", self.test_core),
             )
             tested += 1
 
