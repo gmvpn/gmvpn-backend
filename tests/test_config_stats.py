@@ -226,6 +226,22 @@ class ConfigStatsTests(unittest.TestCase):
             ["fixture://legacy-core"],
         )
 
+    def test_latest_unsupported_backend_engine_blocks_older_supported_pass(self):
+        link_hash = self.add_config("fixture://unsupported-latest-core")
+        self.database.mark_config_result(
+            link_hash, "pass", latency_ms=10, test_core="xray"
+        )
+        self.add_mobile_pass("job-supported-core", link_hash, 705)
+        self.assertEqual(
+            self.database.get_ranked_subscription_configs(limit=10),
+            ["fixture://unsupported-latest-core"],
+        )
+        self.database.mark_config_result(
+            link_hash, "pass", latency_ms=9, test_core="legacy-core"
+        )
+        self.assertEqual(self.database.get_probe_candidates(limit=10), [])
+        self.assertEqual(self.database.get_ranked_subscription_configs(limit=10), [])
+
     def test_scheduler_waits_one_hour_after_completed_operation(self):
         self.assertTrue(self.database.scheduler_is_due())
         self.database.mark_run_started()
