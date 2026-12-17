@@ -12,7 +12,7 @@ class ExtendedProtocolAdapterTests(unittest.TestCase):
         cases = {
             "tuic://00000000-0000-0000-0000-000000000001:secret@example.com:443?congestion_control=bbr": "tuic",
             "anytls://secret@example.com:443?sni=example.com": "anytls",
-            "hysteria2://user:pass@example.com?sni=example.com&obfs=gecko&obfsMinPacketSize=64&obfsMaxPacketSize=128&serverPorts=443,8443&hopInterval=30s": "hysteria2",
+            "hysteria2://user:pass@example.com?sni=example.com&obfs=gecko&obfs-password=secret&obfsMinPacketSize=64&obfsMaxPacketSize=128&serverPorts=443,8443&hopInterval=30s": "hysteria2",
             "shadowtls://secret@example.com:443?version=3": "shadowtls",
             "hysteria://secret@example.com:443?upmbps=20&downmbps=100": "hysteria",
             "socks5://user:pass@example.com:1080": "socks",
@@ -61,7 +61,7 @@ PersistentKeepalive = 25
 
     def test_masque_uri_uses_xray_native_outbound(self):
         parsed = parse_extended_config(
-            "masque://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D@masque.example.com:443?publicKey=AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D&alpn=h3"
+            "masque://masque.example.com:443?alpn=h3"
         )
         self.assertEqual(parsed["engine"], "xray")
         self.assertEqual(parsed["config"]["outbounds"][0]["protocol"], "masque")
