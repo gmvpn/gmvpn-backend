@@ -223,7 +223,7 @@ def parse_extended_config(raw: str):
 
     # Native MASQUE URI used by v2rayNG.
     if "://" not in text:
-        return None
+        return _parse_yaml_config(text)
     parsed = urlsplit(text)
     scheme = (parsed.scheme or "").lower()
     if scheme == "masque":
@@ -266,10 +266,10 @@ def parse_extended_config(raw: str):
         return _native_config(xray={"log": {"loglevel": "warning"}, "outbounds": [outbound]})
 
     if scheme not in SINGBOX_SCHEMES:
-        return None
+        return _parse_yaml_config(text)
     q = _query(parsed)
     defaults = {"ssh": 22, "https": 443, "anytls": 443, "shadowtls": 443,
-                "tuic": 443, "hysteria": 443, "naive": 443, "naive+https": 443}
+                "tuic": 443, "hysteria": 443, "naive": 443, "naive+https": 443, "wg": 51820, "wireguard": 51820}
     host, port = _endpoint(parsed, defaults.get(scheme, 80))
     outbound = {"tag": "gm-backend-proxy", "server": host, "server_port": port}
 
@@ -470,3 +470,149 @@ def prepare_xray_config(source: dict, local_port: int) -> dict:
         raise ValueError("Invalid Xray routing.rules")
     rules.insert(0, {"type": "field", "inboundTag": ["gm-backend-socks-in"], "outboundTag": selected})
     return config
+
+
+def _clash_tls(proxy):
+    if not proxy.get("tls") and not proxy.get("servername") and not proxy.get("sni"):
+        return None
+    tls = {"enabled": True}
+    name = proxy.get("servername") or proxy.get("sni")
+    if name:
+        tls["server_name"] = name
+    if proxy.get("skip-cert-verify") is True:
+        tls["insecure"] = True
+    alpn = proxy.get("alpn")
+    if isinstance(alpn, list) and alpn:
+        tls["alpn"] = alpn
+    if proxy.get("client-fingerprint"):
+        tls["utls"] = {"enabled": True, "fingerprint": proxy["client-fingerprint"]}
+    return tls
+
+
+def _clash_proxy(proxy, index):
+    if not isinstance(proxy, dict):
+        raise ValueError("Clash proxy entry must be an object")
+    kind = str(proxy.get("type") or "").lower()
+    name = str(proxy.get("name") or f"clash-{index}")
+    server, port = proxy.get("server"), proxy.get("port")
+    if not server or not port:
+        raise ValueError(f"Clash proxy {name} has no server/port")
+    outbound = {"tag": name, "server": server, "server_port": int(port)}
+    tls = _clash_tls(proxy)
+    if kind in {"vless", "vmess", "trojan"}:
+        outbound["type"] = kind
+        if kind in {"vless", "vmess"}:
+            outbound["uuid"] = proxy.get("uuid")
+        else:
+            outbound["password"] = proxy.get("password")
+        if kind == "vmess":
+            outbound["security"] = proxy.get("cipher") or "auto"
+            outbound["alter_id"] = int(proxy.get("alterId") or 0)
+        if kind == "vless" and proxy.get("flow"):
+            outbound["flow"] = proxy["flow"]
+        if tls:
+            outbound["tls"] = tls
+        network = str(proxy.get("network") or "tcp").lower()
+        opts = proxy.get("ws-opts") or {}
+        grpc = proxy.get("grpc-opts") or {}
+        if network in {"ws", "grpc", "http", "httpupgrade"}:
+            transport = {"type": network}
+            if network == "ws":
+                path = opts.get("path")
+                if path:
+                    transport["path"] = path
+                headers = opts.get("headers") or {}
+                if headers.get("Host"):
+                    transport["headers"] = {"Host": headers["Host"]}
+            elif network == "grpc":
+                service = grpc.get("grpc-service-name") or grpc.get("service-name")
+                if service:
+                    transport["service_name"] = service
+            outbound["transport"] = transport
+        return outbound
+    if kind in {"ss", "shadowsocks"}:
+        outbound.update({"type": "shadowsocks", "method": proxy.get("cipher") or proxy.get("method"),
+                         "password": proxy.get("password")})
+        plugin = proxy.get("plugin")
+        if plugin:
+            outbound["plugin"] = plugin
+            opts = proxy.get("plugin-opts") or {}
+            outbound["plugin_opts"] = ";".join(f"{k}={v}" for k, v in opts.items())
+        return outbound
+    if kind in {"hysteria2", "hy2"}:
+        outbound["type"] = "hysteria2"
+        if proxy.get("password"):
+            outbound["password"] = proxy["password"]
+        if proxy.get("obfs"):
+            obfs = proxy["obfs"]
+            if isinstance(obfs, dict):
+                outbound["obfs"] = {"type": obfs.get("type") or "salamander",
+                                    "password": obfs.get("password") or proxy.get("obfs-password", "")}
+        if tls:
+            outbound["tls"] = tls
+        return outbound
+    if kind == "tuic":
+        outbound.update({"type": "tuic", "uuid": proxy.get("uuid"),
+                         "password": proxy.get("password")})
+        if proxy.get("congestion-controller"):
+            outbound["congestion_control"] = proxy["congestion-controller"]
+        if proxy.get("udp-relay-mode"):
+            outbound["udp_relay_mode"] = proxy["udp-relay-mode"]
+        outbound["tls"] = tls or {"enabled": True, "server_name": proxy.get("servername") or server}
+        return outbound
+    if kind in {"socks5", "socks"}:
+        outbound["type"] = "socks"
+        outbound["version"] = "5"
+        if proxy.get("username"):
+            outbound["username"] = proxy["username"]
+        if proxy.get("password"):
+            outbound["password"] = proxy["password"]
+        return outbound
+    if kind == "http":
+        outbound["type"] = "http"
+        if proxy.get("username"):
+            outbound["username"] = proxy["username"]
+        if proxy.get("password"):
+            outbound["password"] = proxy["password"]
+        if tls:
+            outbound["tls"] = tls
+        return outbound
+    if kind == "ssh":
+        outbound.update({"type": "ssh", "user": proxy.get("username") or proxy.get("user")})
+        if proxy.get("password"):
+            outbound["password"] = proxy["password"]
+        if proxy.get("private-key"):
+            outbound["private_key"] = proxy["private-key"]
+        return outbound
+    raise ValueError(f"Unsupported Clash proxy type: {kind or 'missing'}")
+
+
+def _parse_yaml_config(text):
+    try:
+        import yaml
+        value = yaml.safe_load(text)
+    except Exception:
+        return None
+    if not isinstance(value, dict):
+        return None
+    if isinstance(value.get("outbounds"), list) or isinstance(value.get("endpoints"), list):
+        return {"engine": "sing-box", "config": value}
+    proxies = value.get("proxies")
+    if not isinstance(proxies, list) or not proxies:
+        return None
+    outbounds = [_clash_proxy(proxy, i) for i, proxy in enumerate(proxies)]
+    tags = [x["tag"] for x in outbounds]
+    groups = value.get("proxy-groups") or []
+    selected = None
+    for group in groups:
+        if not isinstance(group, dict) or str(group.get("type", "")).lower() not in {"select", "url-test", "fallback", "load-balance"}:
+            continue
+        members = [str(x) for x in group.get("proxies", []) if str(x) in tags]
+        if members:
+            selected = str(group.get("name") or "gm-clash-selector")
+            outbounds.insert(0, {"type": "selector", "tag": selected, "outbounds": members, "default": members[0]})
+            break
+    config = {"log": {"disabled": False, "level": "warn"},
+              "outbounds": outbounds,
+              "route": {"final": selected or tags[0]}}
+    return {"engine": "sing-box", "config": config}
