@@ -95,7 +95,9 @@ PersistentKeepalive = 25
 """
         parsed = parse_extended_config(raw)
         self.assertEqual(parsed["engine"], "sing-box")
-        outbound = parsed["config"]["outbounds"][0]
+        self.assertEqual(parsed["config"]["outbounds"][0]["type"], "selector")
+        self.assertEqual(parsed["config"]["route"]["final"], "gm-backend-clash-selector")
+        outbound = parsed["config"]["outbounds"][1]
         self.assertEqual(outbound["type"], "vless")
         self.assertEqual(outbound["transport"]["type"], "ws")
         self.assertEqual(outbound["tls"]["enabled"], True)
