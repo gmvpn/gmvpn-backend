@@ -404,7 +404,7 @@ def parse_extended_config(raw: str):
         return _native_config(outbound=outbound)
     if scheme == "tuic":
         _reject_unknown(q, {"congestioncontrol", "cc", "udprelaymode", "udpoverstream",
-                            "zerortthandshake", "heartbeat", "sni", "peer", "servername",
+                            "zerortthandshake", "heartbeat", "sni", "peer", "servername", "detour",
                             "insecure", "allowinsecure", "alpn", "fp", "fingerprint", "ech"},
                         "TUIC")
         auth = _auth(parsed, q)
@@ -427,6 +427,8 @@ def parse_extended_config(raw: str):
                 outbound[key] = value
         if _pick(q, "heartbeat"):
             outbound["heartbeat"] = _pick(q, "heartbeat")
+        if _pick(q, "detour"):
+            outbound["detour"] = _pick(q, "detour")
         outbound["tls"] = _tls(q, host)
     elif scheme == "anytls":
         _reject_unknown(q, {"sni", "peer", "servername", "insecure", "allowinsecure",
@@ -440,7 +442,7 @@ def parse_extended_config(raw: str):
             outbound["min_idle_session"] = _int(_pick(q, "min_idle_session"), "min_idle_session")
     elif scheme == "shadowtls":
         _reject_unknown(q, {"version", "sni", "peer", "servername", "insecure",
-                            "allowinsecure", "alpn", "fp", "fingerprint", "ech", "detour"},
+                            "allowinsecure", "alpn", "fp", "fingerprint", "ech", "detour", "password"},
                         "ShadowTLS")
         version = _int(_pick(q, "version") or "3", "version")
         if version not in {1, 2, 3}:
@@ -519,7 +521,7 @@ def parse_extended_config(raw: str):
     elif scheme == "ssh":
         _reject_unknown(q, {"privatekey", "private_key", "pk", "privatekeypassphrase",
                             "private_key_passphrase", "pkpass", "hostkey", "host_key", "hk",
-                            "udpovertcp", "clientversion", "user", "username", "password"},
+                            "udpovertcp", "clientversion"},
                         "SSH")
         outbound["type"] = "ssh"
         auth = _auth(parsed, q)
