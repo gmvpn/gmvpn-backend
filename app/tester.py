@@ -18,6 +18,11 @@ import requests
 
 from app.db import Database
 from app.config_parser import parse_config
+from app.extended_protocols import (
+    parse_extended_config,
+    prepare_singbox_config,
+    prepare_xray_config,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -1192,6 +1197,33 @@ class ConfigTester:
         )
 
         started = time.perf_counter()
+        extended = parse_extended_config(link)
+        if extended is not None:
+            if extended.get("engine") != "sing-box":
+                raise UnsupportedCoreProtocolError("Native Xray configuration requires the Xray auxiliary core")
+            local_port = self._unused_port()
+            config = prepare_singbox_config(extended["config"], local_port)
+
+            def resolve_native_targets(validated_config):
+                for outbound in validated_config.get("outbounds", []):
+                    server = outbound.get("server")
+                    port = outbound.get("server_port")
+                    if server and port and outbound.get("type") not in {"direct", "block", "dns"}:
+                        outbound["server"] = self._resolve_server(server)
+                for endpoint in validated_config.get("endpoints", []):
+                    for peer in endpoint.get("peers", []):
+                        server = peer.get("address")
+                        if server:
+                            peer["address"] = self._resolve_server(server)
+                return validated_config
+
+            result = self._run_singbox_probe(
+                self.singbox_bin, "sing-box", config, started, test_id,
+                stage=stage, after_config_check=resolve_native_targets,
+            )
+            result["test_core"] = "sing-box"
+            return result
+
         identity = parse_config(link)
         try:
             descriptor = normalize_legacy_identity(identity)
@@ -1239,6 +1271,34 @@ class ConfigTester:
             raise UnsupportedCoreProtocolError(
                 "Xray fallback is required but its pinned executable is unavailable"
             )
+        extended = parse_extended_config(link)
+        if extended is not None:
+            if extended.get("engine") != "xray":
+                raise UnsupportedCoreProtocolError("Configuration is not an Xray-native format")
+            local_port = self._unused_port()
+            config = prepare_xray_config(extended["config"], local_port)
+            started = time.perf_counter()
+
+            def resolve_native_xray_targets(validated_config):
+                for outbound in validated_config.get("outbounds", []):
+                    settings = outbound.get("settings") or {}
+                    targets = settings.get("vnext") or settings.get("servers") or []
+                    for target in targets:
+                        if target.get("address"):
+                            target["address"] = self._resolve_server(target["address"])
+                    if outbound.get("protocol") == "masque":
+                        masque_settings = settings
+                        if masque_settings.get("address"):
+                            masque_settings["address"] = self._resolve_server(masque_settings["address"])
+                return validated_config
+
+            result = self._run_singbox_probe(
+                self.xray_bin, "xray", config, started, test_id,
+                stage=stage, after_config_check=resolve_native_xray_targets,
+            )
+            result["test_core"] = "xray"
+            return result
+
         identity = parse_config(link)
         try:
             descriptor = normalize_legacy_identity(identity)
@@ -1311,7 +1371,11 @@ class ConfigTester:
 
         try:
             self._ensure_direct_online()
-            parsed_config = parse_config(link)
+            extended_config = parse_extended_config(link)
+            parsed_config = (
+                {"protocol": "native-" + extended_config.get("engine", "unknown")}
+                if extended_config is not None else parse_config(link)
+            )
             _tester_debug(
                 "CONFIG_TEST_START", test_id=test_id, protocol=scheme,
                 server=parsed_config.get("server"), port=parsed_config.get("port"),
