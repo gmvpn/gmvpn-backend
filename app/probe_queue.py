@@ -87,19 +87,19 @@ class ProbeGitHubQueue:
                 if exc.response is None or exc.response.status_code != 422:
                     raise
 
-    def _list_issues(self, labels, state="open"):
+    def _list_issues(self, labels, state="open", since=None):
         """Read every matching Issue; keep page order stable while the queue changes."""
         issues = []
         page = 1
         while True:
-            batch = self._request(
-                "GET", "/issues",
-                params={
-                    "state": state, "labels": ",".join(labels),
-                    "sort": "created", "direction": "asc",
-                    "per_page": 100, "page": page,
-                },
-            )
+            params = {
+                "state": state, "labels": ",".join(labels),
+                "sort": "created", "direction": "asc",
+                "per_page": 100, "page": page,
+            }
+            if since:
+                params["since"] = since
+            batch = self._request("GET", "/issues", params=params)
             if not batch:
                 break
             issues.extend(batch)
@@ -506,7 +506,14 @@ class ProbeGitHubQueue:
         # Batch siblings have no issue_number (the DB column is UNIQUE), so
         # identity is recovered from each Issue's immutable payload/job_id.
         known_issues = {}
-        for queue_issue in self._list_issues([JOB_LABEL], state="all"):
+        reconciliation_issues = self._list_issues([JOB_LABEL], state="open")
+        closed_since = (
+            datetime.now(timezone.utc) - timedelta(days=3)
+        ).isoformat().replace("+00:00", "Z")
+        reconciliation_issues.extend(
+            self._list_issues([JOB_LABEL], state="closed", since=closed_since)
+        )
+        for queue_issue in reconciliation_issues:
             raw_payload = self._issue_payload(queue_issue.get("body"))
             if not isinstance(raw_payload, dict):
                 continue
