@@ -9,7 +9,7 @@ from app.config_links import canonical_protocol, extract_config_candidates
 from app.db import Database
 from app.deduplicator import calculate_dedup_hash
 
-PROTOCOLS = ("vless", "vmess", "trojan", "hysteria2", "hy2", "ss", "ssr", "tuic", "anytls", "shadowtls", "hysteria", "socks5", "ssh", "naive", "wireguard", "masque")
+PROTOCOLS = ("vless", "vmess", "trojan", "hysteria2", "hy2", "ss", "ssr", "tuic", "anytls", "shadowtls", "hysteria", "socks", "socks4", "socks5", "ssh", "naive", "wireguard", "masque")
 MAX_FILE_BYTES = 2 * 1024 * 1024
 SEARCH_PAGE_SIZE = 100
 MAX_SEARCH_PAGES_PER_PROTOCOL = 10
