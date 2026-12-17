@@ -93,6 +93,18 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         }
         return self.database.save_probe_result(job_id, link_hash, result)
 
+    def test_xray_only_pass_is_eligible_for_probe_queue(self):
+        link_hash = self.database.insert_or_update_config(
+            "vless://xray-only@example.com:443", "vless", "fixture", 9, None
+        )
+        self.database.mark_config_result(
+            link_hash, "pass", latency_ms=18, details="Xray native runtime PASS",
+            test_core="xray",
+        )
+        candidates = self.database.get_probe_candidates(limit=10)
+        self.assertEqual([item["link_hash"] for item in candidates], [link_hash])
+        self.assertEqual(candidates[0]["backend_test_core"], "xray")
+
     def test_only_xray_pass_configs_without_active_or_completed_probe_jobs_are_selected(self):
         first = self.add_pass_config()
         second = self.add_pass_config("vmess://fixture-two")
