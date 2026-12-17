@@ -721,26 +721,48 @@ def _clash_proxy(proxy, index):
             outbound["alter_id"] = int(proxy.get("alterId") or proxy.get("alter-id") or 0)
         if kind == "vless" and proxy.get("flow"):
             outbound["flow"] = proxy["flow"]
+        if kind == "vless" and proxy.get("encryption") not in (None, "", "none"):
+            raise UnsupportedConfigFormatError("Unsupported VLESS encryption")
         if tls:
             outbound["tls"] = tls
         network = str(proxy.get("network") or "tcp").lower()
         opts = proxy.get("ws-opts") or {}
         grpc = proxy.get("grpc-opts") or {}
-        if network in {"ws", "grpc", "http", "httpupgrade"}:
-            transport = {"type": network}
-            if network == "ws":
+        if network in {"ws", "websocket", "grpc", "http", "h2", "httpupgrade"}:
+            transport_type = "ws" if network == "websocket" else ("http" if network == "h2" else network)
+            transport = {"type": transport_type}
+            if transport_type == "ws":
                 if opts.get("path"):
                     transport["path"] = opts["path"]
                 headers = opts.get("headers") or {}
                 if headers.get("Host") or headers.get("host"):
                     transport["headers"] = {"Host": headers.get("Host") or headers.get("host")}
-            elif network == "grpc":
+            elif transport_type == "grpc":
                 service = grpc.get("grpc-service-name") or grpc.get("service-name") or grpc.get("service_name")
                 if service:
                     transport["service_name"] = service
                 if grpc.get("authority"):
                     transport["authority"] = grpc["authority"]
+            elif transport_type == "http":
+                http_opts = proxy.get("h2-opts") or proxy.get("http-opts") or {}
+                if http_opts.get("path"):
+                    path = http_opts["path"]
+                    if isinstance(path, list):
+                        path = path[0] if path else None
+                    if path:
+                        transport["path"] = path
+                hosts = http_opts.get("host") or []
+                if hosts:
+                    transport["host"] = hosts if isinstance(hosts, list) else [hosts]
+            elif transport_type == "httpupgrade":
+                upgrade = proxy.get("http-upgrade-opts") or {}
+                if upgrade.get("path"):
+                    transport["path"] = upgrade["path"]
+                if upgrade.get("host"):
+                    transport["headers"] = {"Host": upgrade["host"]}
             outbound["transport"] = transport
+        elif network not in {"tcp", "raw", ""}:
+            raise UnsupportedConfigFormatError(f"Unsupported Clash transport: {network}")
         return {"endpoint": False, "value": outbound}
     if kind in {"ss", "shadowsocks"}:
         outbound.update({"type": "shadowsocks", "method": proxy.get("cipher") or proxy.get("method"),
@@ -758,10 +780,14 @@ def _clash_proxy(proxy, index):
         obfs = proxy.get("obfs")
         if obfs:
             if isinstance(obfs, dict):
-                outbound["obfs"] = {"type": obfs.get("type") or "salamander",
-                                    "password": obfs.get("password") or proxy.get("obfs-password", "")}
+                obfs_type = obfs.get("type") or "salamander"
+                obfs_password = obfs.get("password") or proxy.get("obfs-password")
             else:
-                outbound["obfs"] = {"type": str(obfs), "password": proxy.get("obfs-password") or proxy.get("obfs-password", "")}
+                obfs_type = str(obfs)
+                obfs_password = proxy.get("obfs-password") or proxy.get("obfsPassword")
+            if not obfs_password:
+                raise ValueError("Clash Hysteria2 obfs requires obfs-password")
+            outbound["obfs"] = {"type": obfs_type, "password": obfs_password}
         ports = proxy.get("ports") or proxy.get("server-ports")
         if ports:
             outbound.pop("server_port", None)
@@ -835,6 +861,15 @@ def _clash_proxy(proxy, index):
         psk = proxy.get("pre-shared-key") or proxy.get("pre_shared_key")
         if psk:
             peer["pre_shared_key"] = psk
+        reserved = proxy.get("reserved")
+        if reserved is not None:
+            try:
+                reserved_bytes = [int(x.strip()) for x in (reserved if isinstance(reserved, list) else str(reserved).split(","))]
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Invalid Clash WireGuard reserved byte") from exc
+            if len(reserved_bytes) != 3 or any(x < 0 or x > 255 for x in reserved_bytes):
+                raise ValueError("Clash WireGuard reserved must contain three bytes")
+            peer["reserved"] = reserved_bytes
         keepalive = proxy.get("persistent-keepalive") or proxy.get("persistent_keepalive")
         if keepalive is not None:
             peer["persistent_keepalive_interval"] = int(keepalive)
