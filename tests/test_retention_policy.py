@@ -167,5 +167,54 @@ class RetentionPolicyTests(unittest.TestCase):
         })
 
 
+    def test_active_probe_jobs_include_batch_siblings_and_orphan_release_is_age_gated(self):
+        first_hash = self.add_config(
+            "vless://active-one@example.com:443?security=tls"
+        )
+        second_hash = self.add_config(
+            "vless://active-two@example.com:443?security=tls"
+        )
+        self.database.save_probe_job("active-job-one", first_hash, 9001)
+        self.database.save_probe_job("active-job-two", second_hash, None)
+        self.database.update_probe_job("active-job-one", "queued")
+        self.database.update_probe_job("active-job-two", "claimed", "probe-device")
+
+        active = self.database.get_active_probe_jobs()
+        self.assertEqual(
+            {row["job_id"] for row in active},
+            {"active-job-one", "active-job-two"},
+        )
+        self.assertEqual(
+            self.database.release_orphaned_probe_jobs(
+                ["active-job-one"], older_than_minutes=120
+            ),
+            0,
+        )
+
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE probe_jobs SET updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-3 hours') "
+                "WHERE job_id='active-job-one'"
+            )
+
+        self.assertEqual(
+            self.database.release_orphaned_probe_jobs(
+                ["active-job-one"], older_than_minutes=120
+            ),
+            1,
+        )
+        with self.database.connect() as conn:
+            statuses = {
+                row["job_id"]: row["status"]
+                for row in conn.execute(
+                    "SELECT job_id,status FROM probe_jobs WHERE job_id LIKE 'active-job-%'"
+                ).fetchall()
+            }
+        self.assertEqual(
+            statuses,
+            {"active-job-one": "error", "active-job-two": "claimed"},
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
