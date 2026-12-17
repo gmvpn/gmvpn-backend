@@ -462,23 +462,39 @@ def parse_extended_config(raw: str):
     elif scheme in {"socks", "socks4", "socks5"}:
         _reject_unknown(q, {"version", "username", "user", "password", "udp"}, "SOCKS")
         outbound.update({"type": "socks", "version": "4" if scheme == "socks4" else "5"})
-        auth = _auth(parsed, q, required=False)
-        if auth:
-            if ":" in auth:
-                outbound["username"], outbound["password"] = auth.split(":", 1)
-            else:
-                outbound["username"] = auth
+        if parsed.username is not None or parsed.password is not None:
+            auth = _auth(parsed, q, required=False)
+            if auth:
+                if ":" in auth:
+                    outbound["username"], outbound["password"] = auth.split(":", 1)
+                else:
+                    outbound["username"] = auth
+        else:
+            username = _pick(q, "username", "user")
+            password = _pick(q, "password")
+            if username:
+                outbound["username"] = username
+            if password:
+                outbound["password"] = password
     elif scheme in {"http", "https"}:
         _reject_unknown(q, {"tls", "security", "sni", "peer", "servername", "insecure",
                             "allowinsecure", "alpn", "fp", "fingerprint", "ech", "host", "path"},
                         "HTTP proxy")
         outbound["type"] = "http"
-        auth = _auth(parsed, q, required=False)
-        if auth:
-            if ":" in auth:
-                outbound["username"], outbound["password"] = auth.split(":", 1)
-            else:
-                outbound["username"] = auth
+        if parsed.username is not None or parsed.password is not None:
+            auth = _auth(parsed, q, required=False)
+            if auth:
+                if ":" in auth:
+                    outbound["username"], outbound["password"] = auth.split(":", 1)
+                else:
+                    outbound["username"] = auth
+        else:
+            username = _pick(q, "username", "user")
+            password = _pick(q, "password")
+            if username:
+                outbound["username"] = username
+            if password:
+                outbound["password"] = password
         if _pick(q, "path"):
             outbound["path"] = _pick(q, "path")
         if _pick(q, "host"):
