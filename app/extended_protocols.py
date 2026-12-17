@@ -94,7 +94,12 @@ def _tls(q, host):
 
 
 def _auth(parsed, q, required=True):
-    value = _decode(parsed.username) or _decode(parsed.password) or _pick(q, "auth", "password")
+    username = _decode(parsed.username)
+    password = _decode(parsed.password)
+    if username is not None and password is not None:
+        value = f"{username}:{password}"
+    else:
+        value = username or password or _pick(q, "auth", "password")
     if required and not value:
         raise ValueError("Missing URI credentials")
     return value
