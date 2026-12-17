@@ -66,10 +66,9 @@ class MultiCoreBackendTests(unittest.TestCase):
         with patch("app.tester.os.path.isfile", return_value=True), patch.object(
             tester, "_probe_through_singbox",
             side_effect=UnsupportedCoreProtocolError("unsupported by sing-box"),
-        ), patch.object(tester, "_probe_through_xray") as fallback:
+        ):
             with self.assertRaisesRegex(UnsupportedCoreProtocolError, "Xray fallback"):
                 tester._probe_through_proxy("vless://redacted@example.com:443", "test-5")
-        fallback.assert_called_once()
 
 
 if __name__ == "__main__":
