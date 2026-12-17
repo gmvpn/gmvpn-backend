@@ -1,6 +1,7 @@
 import hashlib
 import math
 import sqlite3
+import shutil
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
@@ -707,6 +708,34 @@ class Database:
             """, (f"-{minutes} minutes",))
             return int(cur.rowcount)
 
+    def get_active_probe_jobs(self) -> List[dict]:
+        """Return active jobs for GitHub/SQLite reconciliation, including batch siblings."""
+        with self.connect() as conn:
+            rows = conn.execute("""
+                SELECT job_id,link_hash,issue_number,status,created_at,updated_at
+                FROM probe_jobs
+                WHERE status IN ('pending_publish','queued','claimed')
+                ORDER BY created_at ASC,job_id ASC
+            """).fetchall()
+            return [dict(row) for row in rows]
+
+    def release_orphaned_probe_jobs(self, job_ids, older_than_minutes: int = 120) -> int:
+        """Release only explicitly identified jobs whose owning Issue disappeared/closed."""
+        ids = sorted({str(value) for value in (job_ids or []) if str(value)})
+        if not ids:
+            return 0
+        minutes = max(1, int(older_than_minutes))
+        marks = ",".join("?" for _ in ids)
+        with self.connect() as conn:
+            cur = conn.execute(f"""
+                UPDATE probe_jobs SET status='error',
+                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                WHERE job_id IN ({marks})
+                  AND status IN ('pending_publish','queued','claimed')
+                  AND updated_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now',?)
+            """, (*ids, f"-{minutes} minutes"))
+            return int(cur.rowcount)
+
     def update_probe_job(self, job_id: str, status: str, probe_id=None, result_json=None):
         if status not in {"pending_publish", "queued", "claimed", "completed", "expired", "error"}:
             raise ValueError(f"Unsupported Probe job status: {status}")
@@ -1129,9 +1158,10 @@ class Database:
             """)
 
     def checkpoint(self):
-        """Fold the WAL into the main database before Git checkpoint/commit."""
+        """Checkpoint WAL and compact substantial free-page growth when safe."""
         if self.db_path == ":memory:":
             return
+        db_file = Path(self.db_path)
         conn = sqlite3.connect(self.db_path, timeout=60)
         try:
             conn.execute("PRAGMA busy_timeout=60000")
@@ -1139,6 +1169,45 @@ class Database:
             if checkpoint and int(checkpoint[0]) != 0:
                 raise RuntimeError(
                     "SQLite WAL checkpoint remained busy; refusing to persist an incomplete database snapshot"
+                )
+
+            page_size = int(conn.execute("PRAGMA page_size").fetchone()[0])
+            page_count = int(conn.execute("PRAGMA page_count").fetchone()[0])
+            free_pages = int(conn.execute("PRAGMA freelist_count").fetchone()[0])
+            free_bytes = free_pages * page_size
+            database_bytes = page_count * page_size
+
+            # Avoid rewriting small databases or running VACUUM for trivial
+            # fragmentation. Require >=16 MiB and >=20% reclaimable pages.
+            should_vacuum = (
+                free_bytes >= 16 * 1024 * 1024
+                and page_count > 0
+                and free_pages / page_count >= 0.20
+            )
+            if should_vacuum:
+                available_bytes = shutil.disk_usage(db_file.parent).free
+                required_bytes = max(64 * 1024 * 1024, database_bytes * 2)
+                if available_bytes >= required_bytes:
+                    conn.execute("VACUUM")
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    final_size = db_file.stat().st_size if db_file.exists() else 0
+                    print(
+                        "SQLite maintenance: VACUUM completed "
+                        f"before_bytes={database_bytes} free_bytes={free_bytes} "
+                        f"after_bytes={final_size}",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        "SQLite maintenance: VACUUM skipped; insufficient free space "
+                        f"available={available_bytes} required={required_bytes}",
+                        flush=True,
+                    )
+            else:
+                print(
+                    "SQLite maintenance: VACUUM not needed "
+                    f"database_bytes={database_bytes} free_bytes={free_bytes}",
+                    flush=True,
                 )
         finally:
             conn.close()
