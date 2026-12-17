@@ -196,6 +196,7 @@ jobs:
           PROXY_TEST_WORKERS: "1"
           PROXY_TEST_HARD_TIMEOUT: "120"
           LOG_LEVEL: DEBUG
+          TESTER_DEBUG: "1"
           PYTHONUNBUFFERED: "1"
         run: |
           if [ "${{ inputs.force || false }}" = "true" ]; then
