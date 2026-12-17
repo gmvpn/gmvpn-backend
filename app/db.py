@@ -1009,7 +1009,7 @@ class Database:
                 ),
                 recent_probe AS (
                     SELECT link_hash,
-                           MAX(CASE WHEN rn <= 2 AND speed_status='PASS'
+                           MAX(CASE WHEN rn <= 2
                                     THEN COALESCE(speed_kbps,0) ELSE 0 END) AS best_recent_speed,
                            MAX(CASE WHEN rn = 1 THEN submitted_at END) AS latest_submitted_at,
                            MAX(CASE WHEN rn = 1 THEN speed_kbps END) AS latest_speed,
