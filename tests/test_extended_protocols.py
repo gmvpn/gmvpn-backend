@@ -159,7 +159,7 @@ route:
         self.assertEqual(len(extract_config_candidates(links)), 2)
         clash = "proxies:\n  - name: p\n    type: socks5\n    server: example.com\n    port: 1080\n"
         self.assertEqual(extract_config_candidates(clash), [clash.strip()])
-        yaml_array = "- type: socks\\n  tag: proxy\\n  server: example.com\\n  server_port: 1080\\n"
+        yaml_array = "- type: socks\n  tag: proxy\n  server: example.com\n  server_port: 1080\n"
         self.assertEqual(extract_config_candidates(yaml_array), [yaml_array.strip()])
 
     @unittest.skipUnless(__import__("os").environ.get("SINGBOX_BIN"), "pinned sing-box binary is not configured")
