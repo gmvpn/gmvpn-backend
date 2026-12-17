@@ -37,7 +37,9 @@ class ExtendedProtocolAdapterTests(unittest.TestCase):
         self.assertEqual(parsed["config"]["endpoints"][0]["type"], "wireguard")
         prepared = prepare_singbox_config(parsed["config"], 2080)
         self.assertEqual(prepared["inbounds"][0]["listen_port"], 2080)
-        self.assertEqual(prepared["route"]["final"], "gm-backend-wireguard")
+        self.assertEqual(prepared["route"]["final"], "gm-backend-endpoint-selector")
+        self.assertEqual(prepared["route"]["rules"][0]["action"], "route")
+        self.assertEqual(prepared["outbounds"][-1]["type"], "selector")
 
     def test_wireguard_quick_config(self):
         raw = """[Interface]
