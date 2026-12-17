@@ -767,10 +767,29 @@ def _parse_yaml_config(text):
         value = yaml.safe_load(text)
     except Exception:
         return None
+    if isinstance(value, list):
+        if not value:
+            return None
+        first = next((x for x in value if isinstance(x, dict)), None)
+        if first and first.get("type"):
+            return {"engine": "sing-box", "config": {"outbounds": value}}
+        if first and first.get("protocol"):
+            return {"engine": "xray", "config": {"outbounds": value}}
+        return None
     if not isinstance(value, dict):
         return None
-    if isinstance(value.get("outbounds"), list) or isinstance(value.get("endpoints"), list):
+    if isinstance(value.get("outbounds"), list):
+        first = next((x for x in value["outbounds"] if isinstance(x, dict)), {})
+        if first.get("protocol"):
+            return {"engine": "xray", "config": value}
+        if first.get("type"):
+            return {"engine": "sing-box", "config": value}
+    if isinstance(value.get("endpoints"), list):
         return {"engine": "sing-box", "config": value}
+    if value.get("type"):
+        return {"engine": "sing-box", "config": {"outbounds": [value]}}
+    if value.get("protocol"):
+        return {"engine": "xray", "config": {"outbounds": [value]}}
     proxies = value.get("proxies")
     if not isinstance(proxies, list) or not proxies:
         return None
