@@ -1343,7 +1343,9 @@ class ConfigTester:
         if extended is not None and extended.get("engine") == "xray":
             return self._probe_through_xray(link, test_id, stage=stage)
         if not self.singbox_bin or not os.path.isfile(self.singbox_bin):
-            raise FileNotFoundError("Pinned sing-box executable is unavailable")
+            if extended is None:
+                return self._probe_through_xray(link, test_id, stage=stage)
+            raise UnsupportedCoreProtocolError("Pinned sing-box executable is unavailable for this native config")
         try:
             return self._probe_through_singbox(link, test_id, stage=stage)
         except UnsupportedCoreProtocolError as singbox_error:
