@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from app.github_scraper import GitHubCollector
+from app.github_scraper import GitHubCollector, NATIVE_SEARCH_QUERIES, SEARCH_QUERIES
 
 
 class FakeSearchResponse:
@@ -64,6 +64,14 @@ class FakeApiSession:
 
 
 class GitHubCollectorTests(unittest.TestCase):
+    def test_native_config_searches_are_prioritized_after_first_link_query(self):
+        self.assertEqual(SEARCH_QUERIES[0], '"vless://" size:<2097152')
+        self.assertTrue(NATIVE_SEARCH_QUERIES)
+        self.assertEqual(SEARCH_QUERIES[1:1 + len(NATIVE_SEARCH_QUERIES)], NATIVE_SEARCH_QUERIES)
+        self.assertTrue(any("extension:json" in query for query in NATIVE_SEARCH_QUERIES))
+        self.assertTrue(any("extension:yaml" in query for query in NATIVE_SEARCH_QUERIES))
+        self.assertTrue(any("[Interface]" in query for query in NATIVE_SEARCH_QUERIES))
+
     def test_paginates_and_stops_at_500_target_without_file_cap(self):
         target = 101
         protocol_query = '"vless://" size:<2097152'
