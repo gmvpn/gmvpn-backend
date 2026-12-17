@@ -122,6 +122,19 @@ def _diagnostic_core_summary(core_name, config):
                     key: value for key, value in transport.items() if key != "type"
                 },
             }
+        if core_name == "xray":
+            stream = outbound.get("streamSettings") or {}
+            settings = outbound.get("settings") or {}
+            target = (settings.get("vnext") or settings.get("servers") or [{}])[0]
+            tls = stream.get("tlsSettings") or stream.get("realitySettings") or {}
+            return {
+                "protocol": outbound.get("protocol"),
+                "server": target.get("address"),
+                "port": target.get("port"),
+                "network": stream.get("network", "raw"),
+                "security": stream.get("security", "none"),
+                "tls_server_name": tls.get("serverName"),
+            }
         raise ValueError(f"Unsupported diagnostic core: {core_name}")
     except Exception as exc:
         return {"summary_error": f"{type(exc).__name__}: {exc}"}
@@ -261,11 +274,15 @@ class ConfigTester:
         self.internet_monitor = DirectInternetMonitor()
         self.debug_enabled = os.getenv("TESTER_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
 
-        # sing-box is the sole Backend proxy-testing core.
+        # sing-box remains primary. Xray is selected only when the strict
+        # sing-box renderer cannot represent a valid canonical descriptor.
         self.test_core = "sing-box"
         self.singbox_bin = os.getenv("SINGBOX_BIN", "").strip().strip('"')
+        self.xray_bin = os.getenv("XRAY_BIN", "").strip().strip('"')
         if not self.singbox_bin:
-            logger.warning("SINGBOX_BIN is not configured; proxy tests will be INCONCLUSIVE")
+            logger.warning("SINGBOX_BIN is not configured; sing-box tests may be INCONCLUSIVE")
+        if not self.xray_bin:
+            logger.info("XRAY_BIN is not configured; Xray-only features will be INCONCLUSIVE")
 
         # PROXY_TEST_WORKERS overrides the shared TEST_WORKERS setting.
         try:
@@ -949,16 +966,14 @@ class ConfigTester:
                           config_file_bytes=os.path.getsize(config_path),
                           debug_log_level=(config.get("log") or {}).get("loglevel")
                               or (config.get("log") or {}).get("level"))
-            if core_name != "sing-box":
-                raise ValueError("Only sing-box is supported by the Backend tester")
-            check_command = [binary, "check", "-c", config_path]
-
-            run_command = [
-                binary,
-                "run",
-                "-c",
-                config_path,
-            ]
+            if core_name == "sing-box":
+                check_command = [binary, "check", "-c", config_path]
+                run_command = [binary, "run", "-c", config_path]
+            elif core_name == "xray":
+                check_command = [binary, "run", "-test", "-config", config_path]
+                run_command = [binary, "run", "-config", config_path]
+            else:
+                raise ValueError(f"Unsupported Backend core: {core_name}")
 
             _tester_debug("CORE_CONFIG_CHECK_START", test_id=test_id, core=core_name, binary=binary, timeout_s=self.check_timeout)
             check_started = time.perf_counter()
@@ -1213,19 +1228,70 @@ class ConfigTester:
             after_config_check=resolve_after_singbox_validation,
         )
 
+    def _probe_through_xray(self, link, test_id, stage="all"):
+        """Fallback only for descriptors rejected by the strict sing-box renderer."""
+        from gm_engine.singbox import normalize_legacy_identity
+        from gm_engine.xray import XrayConversionError, render_config
+
+        if not self.xray_bin or not os.path.isfile(self.xray_bin):
+            raise UnsupportedCoreProtocolError(
+                "Xray fallback is required but its pinned executable is unavailable"
+            )
+        identity = parse_config(link)
+        try:
+            descriptor = normalize_legacy_identity(identity)
+            local_port = self._unused_port()
+            config = render_config(descriptor, local_port)
+        except (XrayConversionError, ValueError) as exc:
+            code = getattr(exc, "code", "INVALID_CONFIG")
+            if code in {"UNSUPPORTED_FEATURE", "UNSUPPORTED_PROTOCOL"}:
+                raise UnsupportedCoreProtocolError(f"Xray cannot represent descriptor: {exc}") from exc
+            raise ValueError(str(exc)) from exc
+
+        started = time.perf_counter()
+
+        def resolve_after_xray_validation(validated_config):
+            outbound = validated_config["outbounds"][0]
+            settings = outbound.get("settings") or {}
+            target = (settings.get("vnext") or settings.get("servers") or [{}])[0]
+            original_server = target["address"]
+            target["address"] = self._resolve_server(original_server)
+            if self.debug_enabled:
+                _tester_debug(
+                    "PROXY_SERVER_TCP_DIAGNOSTIC", test_id=test_id, core="xray",
+                    server=target["address"], port=target["port"],
+                    **_diagnose_tcp_reachability(target["address"], target["port"]),
+                )
+            return validated_config
+
+        return self._run_singbox_probe(
+            self.xray_bin, "xray", config, started, test_id,
+            stage=stage, after_config_check=resolve_after_xray_validation,
+        )
+
     # =========================================================
     # TEST DISPATCH
     # =========================================================
 
     def _probe_through_proxy(self, link, test_id, stage="all"):
-        scheme = link.partition("://")[0].strip().lower()
-        if scheme == "ssr":
-            raise UnsupportedCoreProtocolError(
-                "ShadowsocksR is not supported by sing-box"
-            )
         if not self.singbox_bin or not os.path.isfile(self.singbox_bin):
             raise FileNotFoundError("Pinned sing-box executable is unavailable")
-        return self._probe_through_singbox(link, test_id, stage=stage)
+        try:
+            return self._probe_through_singbox(link, test_id, stage=stage)
+        except UnsupportedCoreProtocolError as singbox_error:
+            _tester_debug(
+                "CORE_FALLBACK_SELECTED", test_id=test_id, primary_core="sing-box",
+                fallback_core="xray", reason=str(singbox_error),
+            )
+            try:
+                result = self._probe_through_xray(link, test_id, stage=stage)
+                _tester_debug("CORE_FALLBACK_RESULT", test_id=test_id, core="xray",
+                              status=result.get("status"), details=result.get("details"))
+                return result
+            except UnsupportedCoreProtocolError as xray_error:
+                raise UnsupportedCoreProtocolError(
+                    f"sing-box: {singbox_error}; xray: {xray_error}"
+                ) from xray_error
 
     # =========================================================
     # SINGLE CONFIG TEST
