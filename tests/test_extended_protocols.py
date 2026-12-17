@@ -234,12 +234,18 @@ route:
         from pathlib import Path
         from urllib.parse import quote
 
-        pem = """-----BEGIN PRIVATE KEY-----
-MC4CAQAwBQYDK2VuBCIEICgOFsXPEVcU19njI/0zrcsO5T42lQx4NZqgDqz/JgFK
+        private_pem = """-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgsfpvoJxMXpOEMxdL
+firtoe/hMJVytSSb37Jpw54rJj6hRANCAARRYU5R8XWszSuYSRkkGtjPHuiz6f/U
+RFydHPPMszBWghEc1atxE8JZULutfqkh3T454a1qhINT0ekD5YyVhi4o
 -----END PRIVATE KEY-----"""
+        public_pem = """-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
+1ERcnRzzzLMwVoIRHNWrcRPCWVC7rX6pId0+OeGtaoSDU9HpA+WMlYYuKA==
+-----END PUBLIC KEY-----"""
         links = [
             "masque://masque.example.com:443?alpn=h3",
-            "masque://masque.example.com:443?alpn=h3&privateKey=" + quote(pem, safe="") + "&publicKey=hyiRM6AsyZqy5m1NvlV%2BS7Ft9v7N9%2BZ4IA5x7XdfWWs=",
+            "masque://masque.example.com:443?alpn=h3&privateKey=" + quote(private_pem, safe="") + "&publicKey=" + quote(public_pem, safe=""),
         ]
         with tempfile.TemporaryDirectory(prefix="gmvpn-masque-xray-") as directory:
             for index, link in enumerate(links):
