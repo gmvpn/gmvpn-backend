@@ -221,9 +221,6 @@ jobs:
         with:
           name: backend-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            state/backend.sqlite3
-            state/backend.sqlite3-wal
-            state/backend.sqlite3-shm
             src/*.log
             src/*diagnostic*.jsonl
           if-no-files-found: warn
