@@ -96,7 +96,7 @@ def extract_config_candidates(text: str):
 
     # Posts and README files often wrap native JSON/YAML/WireGuard documents
     # in prose or fenced code blocks. Parse each block independently.
-    for block in re.findall(r"```[^\\r\\n]*\\r?\\n(.*?)```", source, re.DOTALL):
+    for block in re.findall(r"```[^\r\n]*\r?\n(.*?)```", source, re.DOTALL):
         normalized = native_candidate(block)
         if normalized:
             candidates.append(normalized)
