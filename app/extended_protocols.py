@@ -301,7 +301,7 @@ def parse_extended_config(raw: str):
             if _pick(q, key):
                 outbound[key] = _pick(q, key)
         if _pick(q, "min_idle_session"):
-            outbound["min_idle_session"] = _int(_pick(q, "min_idle_session"), key)
+            outbound["min_idle_session"] = _int(_pick(q, "min_idle_session"), "min_idle_session")
     elif scheme == "shadowtls":
         version = _int(_pick(q, "version") or "3", "version")
         if version not in {1, 2, 3}:
@@ -404,3 +404,69 @@ def parse_extended_config(raw: str):
     else:
         return None
     return _native_config(outbound=outbound)
+
+
+
+def prepare_singbox_config(source: dict, local_port: int) -> dict:
+    """Attach the backend SOCKS test inlet while preserving native config sections."""
+    config = json.loads(json.dumps(source))
+    outbounds = config.setdefault("outbounds", [])
+    endpoints = config.get("endpoints") or []
+    if not isinstance(outbounds, list) or not isinstance(endpoints, list):
+        raise ValueError("Invalid sing-box outbounds/endpoints")
+    if not outbounds and not endpoints:
+        raise ValueError("Native sing-box config has no usable outbound or endpoint")
+    for index, outbound in enumerate(outbounds):
+        if not isinstance(outbound, dict) or not outbound.get("type"):
+            raise ValueError(f"Invalid sing-box outbound at index {index}")
+        outbound.setdefault("tag", f"gm-native-out-{index}")
+    for index, endpoint in enumerate(endpoints):
+        if not isinstance(endpoint, dict) or not endpoint.get("type"):
+            raise ValueError(f"Invalid sing-box endpoint at index {index}")
+        endpoint.setdefault("tag", f"gm-native-endpoint-{index}")
+    selected = None
+    if outbounds:
+        route = config.get("route") or {}
+        final = route.get("final")
+        selected = final if isinstance(final, str) and any(x.get("tag") == final for x in outbounds) else None
+        if not selected:
+            selected = next((x["tag"] for x in outbounds
+                             if x.get("type") not in {"direct", "block", "dns"}), outbounds[0]["tag"])
+    elif endpoints:
+        selected = endpoints[0]["tag"]
+    config["inbounds"] = [{
+        "type": "socks", "tag": "gm-backend-socks-in",
+        "listen": "127.0.0.1", "listen_port": int(local_port),
+    }]
+    route = config.setdefault("route", {})
+    rules = route.setdefault("rules", [])
+    if not isinstance(rules, list):
+        raise ValueError("Invalid sing-box route.rules")
+    rules.insert(0, {"inbound": ["gm-backend-socks-in"], "outbound": selected})
+    route["final"] = selected
+    config.setdefault("log", {"disabled": False, "level": "warn"})
+    return config
+
+
+def prepare_xray_config(source: dict, local_port: int) -> dict:
+    """Attach the backend SOCKS inbound and an inbound-scoped route to native Xray JSON."""
+    config = json.loads(json.dumps(source))
+    outbounds = config.setdefault("outbounds", [])
+    if not isinstance(outbounds, list) or not outbounds:
+        raise ValueError("Native Xray config has no outbounds")
+    for index, outbound in enumerate(outbounds):
+        if not isinstance(outbound, dict) or not outbound.get("protocol"):
+            raise ValueError(f"Invalid Xray outbound at index {index}")
+        outbound.setdefault("tag", f"gm-native-out-{index}")
+    selected = next((x["tag"] for x in outbounds
+                     if x.get("protocol") not in {"freedom", "blackhole", "dns"}), outbounds[0]["tag"])
+    config["inbounds"] = [{
+        "tag": "gm-backend-socks-in", "listen": "127.0.0.1", "port": int(local_port),
+        "protocol": "socks", "settings": {"auth": "noauth", "udp": True},
+    }]
+    routing = config.setdefault("routing", {})
+    rules = routing.setdefault("rules", [])
+    if not isinstance(rules, list):
+        raise ValueError("Invalid Xray routing.rules")
+    rules.insert(0, {"type": "field", "inboundTag": ["gm-backend-socks-in"], "outboundTag": selected})
+    return config
