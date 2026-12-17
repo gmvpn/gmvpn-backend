@@ -707,7 +707,7 @@ def _clash_proxy(proxy, index):
     port = int(port)
     if not 1 <= port <= 65535:
         raise ValueError(f"Clash proxy {name} has invalid port")
-    outbound = {"tag": name, "server": server, "server_port": port}
+    outbound = {"tag": f"clash-{index}", "server": server, "server_port": port}
     tls = _clash_tls(proxy, required=kind in {"trojan", "hysteria", "hysteria2", "hy2", "tuic"},
                      allow_reality=(kind == "vless"))
     if kind in {"vless", "vmess", "trojan"}:
@@ -873,7 +873,7 @@ def _clash_proxy(proxy, index):
         keepalive = proxy.get("persistent-keepalive") or proxy.get("persistent_keepalive")
         if keepalive is not None:
             peer["persistent_keepalive_interval"] = int(keepalive)
-        endpoint = {"type": "wireguard", "tag": name, "address": addresses,
+        endpoint = {"type": "wireguard", "tag": f"clash-{index}", "address": addresses,
                     "private_key": private_key, "peers": [peer]}
         if proxy.get("mtu"):
             endpoint["mtu"] = int(proxy["mtu"])
@@ -926,18 +926,25 @@ def _parse_yaml_config(text):
         (endpoints if built["endpoint"] else outbounds).append(item)
     tags = list(name_to_tag.values())
     groups = value.get("proxy-groups") or []
-    selected = None
-    for group in groups:
-        if not isinstance(group, dict) or not group.get("proxies"):
-            continue
-        members = [name_to_tag[str(x)] for x in group.get("proxies", []) if str(x) in name_to_tag]
-        if members:
-            selected = str(group.get("name") or "gm-clash-selector")
-            outbounds.insert(0, {"type": "selector", "tag": selected, "outbounds": members, "default": members[0]})
-            break
+    group = next((item for item in groups
+                  if isinstance(item, dict) and item.get("proxies")), None)
+    group_members = []
+    if group:
+        group_members = list(dict.fromkeys(
+            name_to_tag[str(name)] for name in group.get("proxies", [])
+            if str(name) in name_to_tag
+        ))
+    members = group_members or tags
+    if not members:
+        raise UnsupportedConfigFormatError("Clash config has no supported proxy entries")
+    selected = "gm-backend-clash-selector"
+    outbounds.insert(0, {
+        "type": "selector", "tag": selected,
+        "outbounds": members, "default": members[0],
+    })
     config = {"log": {"disabled": False, "level": "warn"},
               "outbounds": outbounds,
-              "route": {"final": selected or tags[0]}}
+              "route": {"final": selected}}
     if endpoints:
         config["endpoints"] = endpoints
     return {"engine": "sing-box", "config": config}
