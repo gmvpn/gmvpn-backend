@@ -50,6 +50,14 @@ def _pick(q, *names):
     return None
 
 
+def _reject_unknown(q, allowed, label):
+    unknown = set(q) - set(allowed)
+    if unknown:
+        raise UnsupportedConfigFormatError(
+            f"Unsupported {label} option: {sorted(unknown)[0]}"
+        )
+
+
 def _bool(value):
     if value is None:
         return None
@@ -241,7 +249,7 @@ def parse_extended_config(raw: str):
                    "sni", "privatekey", "private_key", "key", "transport", "insecure"}
         unknown = set(q) - allowed
         if unknown:
-            raise ValueError(f"Unsupported MASQUE parameter: {sorted(unknown)[0]}")
+            raise UnsupportedConfigFormatError(f"Unsupported MASQUE parameter: {sorted(unknown)[0]}")
         host, port = _endpoint(parsed, 443)
         alpn = (_pick(q, "alpn", "transport") or "h3").lower()
         if alpn not in {"h2", "h3"}:
@@ -294,7 +302,7 @@ def parse_extended_config(raw: str):
         }
         unknown = set(q) - allowed
         if unknown:
-            raise ValueError(f"Unsupported Hysteria2 query parameter: {sorted(unknown)[0]}")
+            raise UnsupportedConfigFormatError(f"Unsupported Hysteria2 query parameter: {sorted(unknown)[0]}")
         requested_security = _pick(q, "security")
         if requested_security and requested_security.lower() != "tls":
             raise ValueError("Hysteria2 requires TLS")
@@ -380,6 +388,10 @@ def parse_extended_config(raw: str):
             outbound["hop_interval"] = _pick(q, "hopinterval")
         return _native_config(outbound=outbound)
     if scheme == "tuic":
+        _reject_unknown(q, {"congestioncontrol", "cc", "udprelaymode", "udpoverstream",
+                            "zerortthandshake", "heartbeat", "sni", "peer", "servername",
+                            "insecure", "allowinsecure", "alpn", "fp", "fingerprint", "ech"},
+                        "TUIC")
         auth = _auth(parsed, q)
         if ":" not in auth:
             raise ValueError("TUIC credentials must be UUID:password")
@@ -402,6 +414,9 @@ def parse_extended_config(raw: str):
             outbound["heartbeat"] = _pick(q, "heartbeat")
         outbound["tls"] = _tls(q, host)
     elif scheme == "anytls":
+        _reject_unknown(q, {"sni", "peer", "servername", "insecure", "allowinsecure",
+                            "alpn", "fp", "fingerprint", "ech", "idlesessioncheckinterval",
+                            "idlesessiontimeout", "minidlesession"}, "AnyTLS")
         outbound.update({"type": "anytls", "password": _auth(parsed, q), "tls": _tls(q, host)})
         for key in ("idle_session_check_interval", "idle_session_timeout"):
             if _pick(q, key):
@@ -409,6 +424,9 @@ def parse_extended_config(raw: str):
         if _pick(q, "min_idle_session"):
             outbound["min_idle_session"] = _int(_pick(q, "min_idle_session"), "min_idle_session")
     elif scheme == "shadowtls":
+        _reject_unknown(q, {"version", "sni", "peer", "servername", "insecure",
+                            "allowinsecure", "alpn", "fp", "fingerprint", "ech", "detour"},
+                        "ShadowTLS")
         version = _int(_pick(q, "version") or "3", "version")
         if version not in {1, 2, 3}:
             raise ValueError("ShadowTLS version must be 1, 2 or 3")
@@ -419,6 +437,11 @@ def parse_extended_config(raw: str):
         if _pick(q, "detour"):
             outbound["detour"] = _pick(q, "detour")
     elif scheme == "hysteria":
+        _reject_unknown(q, {"auth", "password", "upmbps", "up", "downmbps", "down",
+                            "obfs", "obfsparam", "obfspassword", "serverports", "mport",
+                            "hopinterval", "sni", "peer", "servername", "insecure",
+                            "allowinsecure", "alpn", "fp", "fingerprint", "ech"},
+                        "Hysteria")
         outbound["type"] = "hysteria"
         auth = _auth(parsed, q, required=False)
         if auth:
@@ -437,6 +460,7 @@ def parse_extended_config(raw: str):
             outbound["hop_interval"] = _pick(q, "hop_interval")
         outbound["tls"] = _tls(q, host)
     elif scheme in {"socks", "socks4", "socks5"}:
+        _reject_unknown(q, {"version", "username", "user", "password", "udp"}, "SOCKS")
         outbound.update({"type": "socks", "version": "4" if scheme == "socks4" else "5"})
         auth = _auth(parsed, q, required=False)
         if auth:
@@ -445,6 +469,9 @@ def parse_extended_config(raw: str):
             else:
                 outbound["username"] = auth
     elif scheme in {"http", "https"}:
+        _reject_unknown(q, {"tls", "security", "sni", "peer", "servername", "insecure",
+                            "allowinsecure", "alpn", "fp", "fingerprint", "ech", "host", "path"},
+                        "HTTP proxy")
         outbound["type"] = "http"
         auth = _auth(parsed, q, required=False)
         if auth:
@@ -459,6 +486,10 @@ def parse_extended_config(raw: str):
         if scheme == "https" or _bool(_pick(q, "tls", "security")):
             outbound["tls"] = _tls(q, host)
     elif scheme == "ssh":
+        _reject_unknown(q, {"privatekey", "private_key", "pk", "privatekeypassphrase",
+                            "private_key_passphrase", "pkpass", "hostkey", "host_key", "hk",
+                            "udpovertcp", "clientversion", "user", "username", "password"},
+                        "SSH")
         outbound["type"] = "ssh"
         auth = _auth(parsed, q)
         if ":" in auth:
@@ -476,6 +507,9 @@ def parse_extended_config(raw: str):
         if udp is not None:
             outbound["udp_over_tcp"] = udp
     elif scheme in {"naive", "naive+https"}:
+        _reject_unknown(q, {"sni", "peer", "servername", "insecure", "allowinsecure",
+                            "alpn", "fp", "fingerprint", "ech", "insecureconcurrency", "quic"},
+                        "NaiveProxy")
         outbound["type"] = "naive"
         auth = _auth(parsed, q)
         if ":" not in auth:
@@ -488,6 +522,11 @@ def parse_extended_config(raw: str):
         if quic is not None:
             outbound["quic"] = quic
     elif scheme in {"wg", "wireguard"}:
+        _reject_unknown(q, {"pk", "privatekey", "private_key", "peerpublickey", "publickey",
+                            "pub", "peerpub", "localaddress", "local_address", "ip", "address",
+                            "allowedips", "allowed_ips", "presharedkey", "pre_shared_key", "psk",
+                            "persistentkeepalive", "persistent_keepalive_interval", "mtu"},
+                        "WireGuard")
         private = _decode(parsed.username) or _pick(q, "pk", "privatekey", "private_key")
         public = _pick(q, "peer_public_key", "publickey", "pub", "peerpub")
         local = _pick(q, "local_address", "localaddress", "ip", "address")
