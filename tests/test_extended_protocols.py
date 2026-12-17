@@ -27,6 +27,8 @@ class ExtendedProtocolAdapterTests(unittest.TestCase):
                 parsed = parse_extended_config(link)
                 self.assertEqual(parsed["engine"], "sing-box")
                 self.assertEqual(parsed["config"]["outbounds"][0]["type"], expected)
+                if expected == "hysteria2":
+                    self.assertEqual(parsed["config"]["outbounds"][0]["server_ports"], ["443-443", "8443-8443"])
 
     def test_wireguard_uri_becomes_endpoint_config(self):
         link = (
