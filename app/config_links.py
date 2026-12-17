@@ -88,15 +88,24 @@ def extract_config_candidates(text: str):
         re.search(r"(?im)^\s*-\s*(?:type|protocol)\s*:", source) is not None or
         re.search(r"(?im)^\s*\[Interface\]\s*$", source) is not None
     )
+    candidates = []
     if native_hint:
         normalized = native_candidate(source)
         if normalized:
             return [normalized]
 
+    # Posts and README files often wrap native JSON/YAML/WireGuard documents
+    # in prose or fenced code blocks. Parse each block independently.
+    for block in re.findall(r"(?s)```[^\\n]*\\n(.*?)\\n```", source):
+        normalized = native_candidate(block)
+        if normalized:
+            candidates.append(normalized)
+
     matches = [normalize_config_link(m.group()) for m in CONFIG_REGEX.finditer(source)]
     matches = [item for item in matches if item]
-    if matches:
-        return list(dict.fromkeys(matches))
+    candidates.extend(matches)
+    if candidates:
+        return list(dict.fromkeys(candidates))
 
     # Subscription providers commonly publish base64 bodies with whitespace
     # and optional padding. Decode only when the result is a recognized config.
