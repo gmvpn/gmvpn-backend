@@ -129,9 +129,9 @@ route:
 
     def test_subscription_candidate_extraction_preserves_native_documents(self):
         from app.config_links import extract_config_candidates
-        links = "tuic://00000000-0000-0000-0000-000000000001:secret@example.com:443\\nanytls://secret@example.com:443"
+        links = "tuic://00000000-0000-0000-0000-000000000001:secret@example.com:443\nanytls://secret@example.com:443"
         self.assertEqual(len(extract_config_candidates(links)), 2)
-        clash = "proxies:\\n  - name: p\\n    type: socks5\\n    server: example.com\\n    port: 1080\\n"
+        clash = "proxies:\n  - name: p\n    type: socks5\n    server: example.com\n    port: 1080\n"
         self.assertEqual(extract_config_candidates(clash), [clash])
 
     @unittest.skipUnless(__import__("os").environ.get("SINGBOX_BIN"), "pinned sing-box binary is not configured")
@@ -163,8 +163,10 @@ route:
                     config = prepare_singbox_config(parsed["config"], 23000 + index)
                     path = Path(directory) / f"{index}.json"
                     path.write_text(json.dumps(config))
-                    subprocess.run([binary, "check", "-c", str(path)], check=True,
-                                   capture_output=True, text=True, timeout=25)
+                    checked = subprocess.run([binary, "check", "-c", str(path)],
+                                             capture_output=True, text=True, timeout=25)
+                    if checked.returncode:
+                        self.fail(f"sing-box rejected {link.split(':', 1)[0]}: {checked.stdout} {checked.stderr}")
 
     @unittest.skipUnless(__import__("os").environ.get("XRAY_BIN"), "pinned Xray binary is not configured")
     def test_masque_config_passes_native_xray_validation(self):
@@ -179,8 +181,10 @@ route:
         with tempfile.TemporaryDirectory(prefix="gmvpn-masque-xray-") as directory:
             path = Path(directory) / "masque.json"
             path.write_text(json.dumps(config))
-            subprocess.run([os.environ["XRAY_BIN"], "run", "-test", "-config", str(path)],
-                           check=True, capture_output=True, text=True, timeout=30)
+            checked = subprocess.run([os.environ["XRAY_BIN"], "run", "-test", "-config", str(path)],
+                                     capture_output=True, text=True, timeout=30)
+            if checked.returncode:
+                self.fail(f"Xray rejected MASQUE config: {checked.stdout} {checked.stderr}")
 
     def test_unknown_scheme_is_not_claimed(self):
         self.assertIsNone(parse_extended_config("unknown://user@example.com:443"))
