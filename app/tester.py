@@ -1338,6 +1338,9 @@ class ConfigTester:
     # =========================================================
 
     def _probe_through_proxy(self, link, test_id, stage="all"):
+        extended = parse_extended_config(link)
+        if extended is not None and extended.get("engine") == "xray":
+            return self._probe_through_xray(link, test_id, stage=stage)
         if not self.singbox_bin or not os.path.isfile(self.singbox_bin):
             raise FileNotFoundError("Pinned sing-box executable is unavailable")
         try:
