@@ -167,12 +167,17 @@ def _parse_wireguard_quick(raw):
     allowed_peer = {"publickey", "presharedkey", "endpoint", "allowedips", "persistentkeepalive"}
     unknown = set(iface) - allowed_interface
     if unknown:
-        raise ValueError(f"Unsupported WireGuard Interface key: {sorted(unknown)[0]}")
+        raise UnsupportedConfigFormatError(f"Unsupported WireGuard Interface key: {sorted(unknown)[0]}")
+    ignored_interface = set(iface) & {"listenport", "fwmark", "table", "saveconfig"}
+    if ignored_interface:
+        raise UnsupportedConfigFormatError(
+            f"WireGuard Interface option is not mapped by sing-box endpoint: {sorted(ignored_interface)[0]}"
+        )
     endpoint_peers = []
     for index, peer in enumerate(peers):
         unknown = set(peer) - allowed_peer
         if unknown:
-            raise ValueError(f"Unsupported WireGuard Peer[{index}] key: {sorted(unknown)[0]}")
+            raise UnsupportedConfigFormatError(f"Unsupported WireGuard Peer[{index}] key: {sorted(unknown)[0]}")
         public = peer.get("publickey")
         ep = peer.get("endpoint")
         allowed_ips = [x.strip() for x in peer.get("allowedips", "").split(",") if x.strip()]
@@ -195,7 +200,19 @@ def _parse_wireguard_quick(raw):
     }
     if iface.get("mtu"):
         endpoint["mtu"] = _int(iface["mtu"], "MTU")
-    return _native_config(endpoint=endpoint)
+    result = _native_config(endpoint=endpoint)
+    dns_values = [x.strip() for x in iface.get("dns", "").split(",") if x.strip()]
+    if dns_values:
+        servers = []
+        for index, server in enumerate(dns_values):
+            address = server if "://" in server else "udp://" + server
+            servers.append({
+                "tag": f"wg-dns-{index}",
+                "address": address,
+                "detour": "gm-backend-endpoint-selector",
+            })
+        result["config"]["dns"] = {"servers": servers, "final": "wg-dns-0"}
+    return result
 
 
 def parse_extended_config(raw: str):
@@ -539,7 +556,7 @@ def parse_extended_config(raw: str):
         _reject_unknown(q, {"pk", "privatekey", "private_key", "peerpublickey", "publickey",
                             "pub", "peerpub", "localaddress", "local_address", "ip", "address",
                             "allowedips", "allowed_ips", "presharedkey", "pre_shared_key", "psk",
-                            "persistentkeepalive", "persistent_keepalive_interval", "mtu"},
+                            "persistentkeepalive", "persistent_keepalive_interval", "mtu", "reserved"},
                         "WireGuard")
         private = _decode(parsed.username) or _pick(q, "pk", "privatekey", "private_key")
         public = _pick(q, "peer_public_key", "publickey", "pub", "peerpub")
@@ -549,6 +566,15 @@ def parse_extended_config(raw: str):
         allowed = _pick(q, "allowed_ips", "allowedips") or "0.0.0.0/0,::/0"
         peer = {"address": host, "port": port, "public_key": public,
                 "allowed_ips": [x.strip() for x in allowed.split(",") if x.strip()]}
+        reserved = _pick(q, "reserved")
+        if reserved:
+            try:
+                reserved_bytes = [int(x.strip()) for x in reserved.split(",")]
+            except ValueError as exc:
+                raise ValueError("Invalid WireGuard reserved byte") from exc
+            if len(reserved_bytes) != 3 or any(x < 0 or x > 255 for x in reserved_bytes):
+                raise ValueError("WireGuard reserved must contain three bytes")
+            peer["reserved"] = reserved_bytes
         if _pick(q, "pre_shared_key", "presharedkey", "psk"):
             peer["pre_shared_key"] = _pick(q, "pre_shared_key", "presharedkey", "psk")
         keepalive = _pick(q, "persistent_keepalive", "persistent_keepalive_interval")
