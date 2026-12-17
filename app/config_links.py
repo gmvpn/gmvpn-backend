@@ -1,4 +1,5 @@
 import base64
+import json
 import re
 
 
@@ -18,7 +19,37 @@ def normalize_config_link(link: str) -> str:
 
 
 def canonical_protocol(link: str) -> str:
-    protocol = link.split("://", 1)[0].lower()
+    value = (link or "").strip()
+    lower = value.lower()
+    if lower.startswith("[interface]"):
+        return "wireguard"
+    if lower.startswith("{") or lower.startswith("["):
+        try:
+            parsed = json.loads(value)
+        except Exception:
+            parsed = None
+        if isinstance(parsed, dict):
+            if parsed.get("proxies") is not None:
+                return "clash"
+            if parsed.get("outbounds") is not None or parsed.get("endpoints") is not None:
+                outbounds = parsed.get("outbounds") or []
+                first = next((x for x in outbounds if isinstance(x, dict)), {})
+                return "xray" if first.get("protocol") else "sing-box"
+            if parsed.get("protocol"):
+                return "xray"
+            if parsed.get("type"):
+                return "sing-box"
+        elif isinstance(parsed, list) and parsed:
+            first = next((x for x in parsed if isinstance(x, dict)), {})
+            if first.get("protocol"):
+                return "xray"
+            if first.get("type"):
+                return "sing-box"
+    if re.search(r"(?im)^\\s*proxies\\s*:", value):
+        return "clash"
+    if re.search(r"(?im)^\\s*(?:outbounds|endpoints)\\s*:", value):
+        return "sing-box"
+    protocol = value.split("://", 1)[0].lower()
     return "hysteria2" if protocol == "hy2" else protocol
 
 
