@@ -170,6 +170,24 @@ class Database:
                     ("test_core", "TEXT NOT NULL DEFAULT 'sing-box'"),
                 ]:
                     self._add_column(cur, "config_checks", name, declaration)
+                # Backfill the latest legacy check with the engine identity
+                # already persisted on raw_configs before test_core existed.
+                cur.execute("""
+                    WITH latest AS (
+                        SELECT link_hash,MAX(id) AS latest_id
+                        FROM config_checks GROUP BY link_hash
+                    )
+                    UPDATE config_checks
+                    SET test_core=COALESCE((
+                        SELECT CASE
+                            WHEN r.last_test_core IN ('sing-box','xray') THEN r.last_test_core
+                            ELSE config_checks.test_core
+                        END
+                        FROM raw_configs r
+                        WHERE r.link_hash=config_checks.link_hash
+                    ),test_core)
+                    WHERE id IN (SELECT latest_id FROM latest)
+                """)
                 # Normalize legacy infrastructure errors into the tri-state model.
                 cur.execute("UPDATE config_checks SET status='inconclusive' WHERE status='error'")
                 cur.execute("""
