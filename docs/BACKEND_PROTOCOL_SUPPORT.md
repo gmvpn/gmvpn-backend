@@ -75,7 +75,7 @@ decoded before candidate extraction.
   Probe-device acceptance remains a separate step.
 
 The canonical cross-component matrix for GoatVPN, Probe and Backend is maintained at:
-https://github.com/gmvpn/goatvpn/blob/spike/unified-gomobile-binding/gm-engine/CAPABILITY_MATRIX.md
+https://github.com/gmvpn/goatvpn/blob/main/gm-engine/CAPABILITY_MATRIX.md
 
 That matrix is the source of truth for component-specific evidence levels and
 known gaps. Do not infer full runtime support from this adapter table.
