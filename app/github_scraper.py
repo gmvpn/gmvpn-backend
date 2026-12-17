@@ -9,7 +9,7 @@ from app.config_links import canonical_protocol, extract_config_candidates
 from app.db import Database
 from app.deduplicator import calculate_dedup_hash
 
-PROTOCOLS = ("vless", "vmess", "trojan", "hysteria2", "hy2", "ss", "tuic", "anytls", "shadowtls", "hysteria", "socks", "socks4", "socks5", "ssh", "naive", "naive+https", "wg", "wireguard", "masque")
+PROTOCOLS = ("vless", "vmess", "trojan", "hysteria2", "hy2", "ss", "tuic", "anytls", "shadowtls", "hysteria", "socks", "socks4", "socks5", "http", "https", "ssh", "naive", "naive+https", "wg", "wireguard", "masque")
 NATIVE_SEARCH_QUERIES = (
     '"outbounds" extension:json size:<2097152',
     '"outbounds:" extension:yaml size:<2097152',
