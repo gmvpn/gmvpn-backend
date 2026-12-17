@@ -120,6 +120,38 @@ jobs:
           print(f"Validated {checked} shared sing-box protocol configs")
           PY
 
+      - name: Validate Xray fallback golden vectors with pinned Xray
+        env:
+          PYTHONPATH: engine/reference/python
+        run: |
+          set -euo pipefail
+          python - "$XRAY_BIN" <<'PY'
+          import json
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+          from gm_engine.xray import render_config
+
+          binary = sys.argv[1]
+          descriptors = json.loads(Path("engine/fixtures/proxy-descriptors.json").read_text())
+          checked = 0
+          with tempfile.TemporaryDirectory(prefix="gmvpn-xray-vectors-") as directory:
+              for index, descriptor in enumerate(descriptors):
+                  if descriptor["protocol"] not in {"vless", "vmess", "trojan", "shadowsocks"}:
+                      continue
+                  if descriptor.get("plugin") or descriptor.get("pluginOptions"):
+                      continue
+                  path = Path(directory) / f'{index}-{descriptor["protocol"]}.json'
+                  path.write_text(json.dumps(render_config(descriptor, 2080 + index)))
+                  subprocess.run([binary, "run", "-test", "-config", str(path)],
+                                 check=True, capture_output=True, text=True, timeout=30)
+                  checked += 1
+          if checked < 3:
+              raise SystemExit(f"Expected at least three Xray vectors, validated {checked}")
+          print(f"Validated {checked} shared Xray protocol configs")
+          PY
+
       - name: Compile Python modules
         run: python -m compileall -q .
 
