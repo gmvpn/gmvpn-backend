@@ -109,7 +109,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: gmvpn/gmvpn-engine
-          ref: 92dc1afa5673cd15090bb1accd7c5890b99ed191
+          ref: 1c4332dd26f9024529db9534bf5f201d38b12b94
           path: engine
           fetch-depth: 1
 
@@ -133,6 +133,24 @@ jobs:
           "$SINGBOX_BIN" version
           "$SINGBOX_BIN" version | grep -F "${SING_BOX_TAG#v}"
           echo "SINGBOX_BIN=$SINGBOX_BIN" >> "$GITHUB_ENV"
+
+      - name: Install pinned Xray fallback core
+        if: steps.due.outputs.due == 'true'
+        run: |
+          set -euo pipefail
+          source engine/toolchain/artifacts.env
+          tag_commit="$(git ls-remote "https://github.com/${XRAY_REPOSITORY}.git" "refs/tags/${XRAY_TAG}" | awk '{print $1}')"
+          test "$tag_commit" = "$XRAY_COMMIT"
+          mkdir -p "$RUNNER_TEMP/gmvpn-tools/xray"
+          curl -fsSL -o "$RUNNER_TEMP/xray.zip" "$XRAY_LINUX_AMD64_URL"
+          echo "$XRAY_LINUX_AMD64_SHA256  $RUNNER_TEMP/xray.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/gmvpn-tools/xray"
+          XRAY_BIN="$(find "$RUNNER_TEMP/gmvpn-tools/xray" -type f -name xray -print -quit)"
+          test -n "$XRAY_BIN"
+          chmod +x "$XRAY_BIN"
+          "$XRAY_BIN" version
+          "$XRAY_BIN" version | grep -F "${XRAY_TAG#v}"
+          echo "XRAY_BIN=$XRAY_BIN" >> "$GITHUB_ENV"
       - name: Publish scheduler state for Probe
         working-directory: src
         env:
