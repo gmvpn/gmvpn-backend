@@ -1026,7 +1026,10 @@ class Database:
                 SELECT r.link
                 FROM raw_configs r
                 JOIN recent_probe p ON p.link_hash=r.link_hash
-                WHERE p.latest_submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
+                WHERE r.is_active=1
+                  AND r.last_status='pass'
+                  AND r.last_test_core='sing-box'
+                  AND p.latest_submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.best_recent_speed >= 40
                 ORDER BY COALESCE(p.latest_speed,0) DESC,
                          p.best_recent_speed DESC,
