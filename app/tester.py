@@ -441,6 +441,73 @@ class ConfigTester:
     # DNS RESOLUTION
     # =========================================================
 
+    @staticmethod
+    def _is_unusable_dns_answer(address):
+        if (
+            address.is_unspecified or address.is_loopback
+            or address.is_link_local or address.is_multicast
+        ):
+            return True
+        if address.version == 4:
+            return address in ipaddress.ip_network("10.10.34.0/24")
+        return address in ipaddress.ip_network("2001:4188:2:600:10:10:34:0/120")
+
+    @staticmethod
+    def _extract_endpoint_host(value):
+        value = str(value or "").strip()
+        if value.startswith("["):
+            close = value.find("]")
+            return value[1:close] if close > 1 else value
+        if value.count(":") == 1 and value.rsplit(":", 1)[1].isdigit():
+            return value.rsplit(":", 1)[0]
+        return value
+
+    @staticmethod
+    def _pin_xray_hostname(config, hostname, resolved_ip):
+        dns = config.setdefault("dns", {})
+        if not isinstance(dns, dict):
+            raise ValueError("Invalid Xray dns object while pinning proxy hostname")
+        hosts = dns.setdefault("hosts", {})
+        if not isinstance(hosts, dict):
+            raise ValueError("Invalid Xray dns.hosts object while pinning proxy hostname")
+        # Keep the original hostname in outbound.address so TLS SNI and
+        # certificate verification continue to use the provider's domain.
+        hosts.setdefault(hostname, resolved_ip)
+
+    @staticmethod
+    def _pin_singbox_hostname(config, hostname, resolved_ip, resolver_target):
+        dns = config.setdefault("dns", {})
+        if not isinstance(dns, dict):
+            raise ValueError("Invalid sing-box dns object while pinning proxy hostname")
+        servers = dns.setdefault("servers", [])
+        if not isinstance(servers, list):
+            raise ValueError("Invalid sing-box dns.servers while pinning proxy hostname")
+
+        hosts_server = next((
+            server for server in servers
+            if isinstance(server, dict) and server.get("type") == "hosts"
+            and isinstance(server.get("predefined"), dict)
+            and isinstance(server.get("tag"), str) and server.get("tag")
+        ), None)
+        if hosts_server is None:
+            used_tags = {
+                server.get("tag") for server in servers
+                if isinstance(server, dict) and isinstance(server.get("tag"), str)
+            }
+            tag = "gm-backend-bootstrap-hosts"
+            suffix = 2
+            while tag in used_tags:
+                tag = f"gm-backend-bootstrap-hosts-{suffix}"
+                suffix += 1
+            hosts_server = {"type": "hosts", "tag": tag, "predefined": {}}
+            servers.insert(0, hosts_server)
+        hosts_server["predefined"].setdefault(hostname, [resolved_ip])
+        if isinstance(resolver_target, dict) and not resolver_target.get("domain_resolver"):
+            resolver_target["domain_resolver"] = {
+                "server": hosts_server["tag"],
+                "strategy": "prefer_ipv4",
+            }
+
     def _resolve_server(self, server):
         try:
             ipaddress.ip_address(server)
@@ -498,8 +565,17 @@ class ConfigTester:
                     address = ipaddress.ip_address(answer.get("data", ""))
                 except ValueError:
                     continue
-                if address.version == version:
-                    addresses.append(str(address))
+                if address.version != version:
+                    continue
+                if self._is_unusable_dns_answer(address):
+                    _tester_debug(
+                        "DNS_UNUSABLE_ANSWER_REJECTED",
+                        hostname=server,
+                        record_type=record_type,
+                        address=str(address),
+                    )
+                    continue
+                addresses.append(str(address))
             _tester_debug("DNS_QUERY_RESULT", hostname=server, record_type=record_type,
                           dns_status=status, addresses=addresses,
                           answer_count=len(payload.get("Answer", [])),
