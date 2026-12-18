@@ -102,7 +102,7 @@ PersistentKeepalive = 25
         self.assertEqual(remote["server"], "cloudflare-dns.com")
         self.assertEqual(remote["path"], "/dns-query")
         self.assertNotIn("address", remote)
-        self.assertNotIn("detour", remote)
+        self.assertEqual(remote["detour"], "direct")
         self.assertEqual(remote["domain_resolver"]["server"], "gm-backend-bootstrap-dns")
         self.assertEqual(prepared["dns"]["final"], "legacy-remote")
         self.assertEqual(prepared["route"]["default_domain_resolver"], "gm-backend-bootstrap-dns")
