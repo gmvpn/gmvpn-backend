@@ -770,6 +770,7 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
         if detour:
             remote["detour"] = detour
         servers.append(remote)
+        tags.add(remote["tag"])
         dns.setdefault("final", remote["tag"])
 
     outbounds = config.get("outbounds") or []
