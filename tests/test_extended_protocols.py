@@ -159,6 +159,23 @@ PersistentKeepalive = 25
         with self.assertRaisesRegex(ValueError, "no proxy-capable members"):
             prepare_singbox_config(source, 2085)
 
+    def test_prepare_singbox_config_preserves_dns_detour_to_plain_direct_outbound(self):
+        source = {
+            "outbounds": [
+                {"type": "vless", "tag": "proxy", "server": "node.example.com"},
+                {"type": "direct", "tag": "direct"},
+            ],
+            "dns": {"servers": [{
+                "type": "https", "tag": "remote",
+                "server": "dns.example.com", "detour": "direct",
+            }]},
+            "route": {"final": "proxy"},
+        }
+
+        prepared = prepare_singbox_config(source, 2085)
+        remote = next(item for item in prepared["dns"]["servers"] if item["tag"] == "remote")
+        self.assertEqual(remote["detour"], "direct")
+
     def test_prepare_singbox_config_rejects_duplicate_dns_server_tags(self):
         source = {
             "outbounds": [{"type": "vless", "tag": "proxy", "server": "node.example.com"}],
