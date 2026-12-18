@@ -335,6 +335,32 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
             for rule in prepared["routing"]["rules"]
         ))
 
+    def test_prepare_xray_config_remaps_stale_dns_alias_to_custom_tag(self):
+        source = {
+            "outbounds": [
+                {"protocol": "vless", "tag": "proxy"},
+                {"protocol": "freedom", "tag": "direct"},
+            ],
+            "dns": {"tag": "custom-dns"},
+            "routing": {"rules": [
+                {"type": "field", "inboundTag": ["dns-module"], "outboundTag": "direct"}
+            ]},
+        }
+        prepared = prepare_xray_config(source, 23456)
+        self.assertTrue(any(
+            rule.get("inboundTag") == ["custom-dns"] and rule.get("outboundTag") == "direct"
+            for rule in prepared["routing"]["rules"]
+        ))
+
+    def test_prepare_xray_config_rejects_dns_tag_collision_with_imported_inbound(self):
+        source = {
+            "inbounds": [{"tag": "custom-dns", "protocol": "socks"}],
+            "outbounds": [{"protocol": "vless", "tag": "proxy"}],
+            "dns": {"tag": "custom-dns"},
+        }
+        with self.assertRaisesRegex(ValueError, "conflicts with imported inbound"):
+            prepare_xray_config(source, 23456)
+
     def test_prepare_xray_config_renames_dns_tag_that_collides_with_socks_inbound(self):
         source = {
             "outbounds": [{"protocol": "vless", "tag": "proxy"}],
