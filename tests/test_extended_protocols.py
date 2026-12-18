@@ -136,7 +136,7 @@ PersistentKeepalive = 25
         self.assertEqual(server["type"], "https")
         self.assertEqual(server["server"], "dns.google")
         self.assertEqual(server["path"], "/dns-query")
-        self.assertEqual(server["domain_resolver"]["server"], "legacy-bootstrap")
+        self.assertEqual(server["domain_resolver"]["server"], "gm-backend-bootstrap-dns")
         self.assertEqual(server["domain_resolver"]["strategy"], "prefer_ipv6")
         self.assertNotIn("address", server)
         self.assertEqual(prepared["dns"]["final"], "legacy-https")
