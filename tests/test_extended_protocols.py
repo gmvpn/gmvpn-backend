@@ -262,7 +262,7 @@ PersistentKeepalive = 25
     def test_prepare_singbox_config_adds_remote_dns_when_dns_object_has_only_rules(self):
         source = {
             "outbounds": [{"type": "vless", "tag": "proxy", "server": "node.example.com"}],
-            "dns": {"rules": [{"domain_suffix": ["example.org"], "server": "remote"}]},
+            "dns": {"rules": [{"domain_suffix": ["example.org"], "server": "gm-backend-remote-dns"}]},
             "route": {"final": "proxy"},
         }
 
