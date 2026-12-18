@@ -722,14 +722,14 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
     if selected is None and endpoint_tags:
         direct_tag = "gm-backend-direct"
         suffix = 2
-        while direct_tag in outbound_tags:
+        while direct_tag in outbound_tags or direct_tag in endpoint_tag_set:
             direct_tag = f"gm-backend-direct-{suffix}"
             suffix += 1
         outbounds.append({"type": "direct", "tag": direct_tag})
         outbound_tags.add(direct_tag)
         selector_tag = "gm-backend-endpoint-selector"
         suffix = 2
-        while selector_tag in outbound_tags:
+        while selector_tag in outbound_tags or selector_tag in endpoint_tag_set:
             selector_tag = f"gm-backend-endpoint-selector-{suffix}"
             suffix += 1
         outbounds.append({
