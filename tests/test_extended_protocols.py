@@ -269,6 +269,62 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
                     if checked.returncode:
                         self.fail(f"Xray rejected MASQUE config: {checked.stdout} {checked.stderr}")
 
+    def test_prepare_xray_config_rejects_direct_only_outbounds(self):
+        source = {
+            "outbounds": [
+                {"protocol": "freedom", "tag": "direct"},
+                {"protocol": "blackhole", "tag": "block"},
+                {"protocol": "dns", "tag": "dns-out"},
+            ]
+        }
+        with self.assertRaisesRegex(ValueError, "no proxy-capable outbound"):
+            prepare_xray_config(source, 23456)
+
+    def test_prepare_xray_config_rejects_duplicate_outbound_tags(self):
+        source = {
+            "outbounds": [
+                {"protocol": "freedom", "tag": "duplicate"},
+                {"protocol": "vless", "tag": "duplicate"},
+            ]
+        }
+        with self.assertRaisesRegex(ValueError, "Duplicate Xray outbound tag"):
+            prepare_xray_config(source, 23456)
+
+    def test_prepare_xray_config_remaps_old_inbounds_but_preserves_dns_inbound(self):
+        source = {
+            "outbounds": [
+                {"protocol": "freedom", "tag": "direct"},
+                {"protocol": "vless", "tag": "proxy"},
+            ],
+            "dns": {"tag": "dns-module"},
+            "routing": {"rules": [
+                {"type": "field", "inboundTag": ["tun", "dns-module"], "outboundTag": "direct"},
+            ]},
+            "inbounds": [{"tag": "tun", "protocol": "tun"}],
+        }
+        prepared = prepare_xray_config(source, 23456)
+        rules = prepared["routing"]["rules"]
+        self.assertEqual(["gm-backend-socks-in"], rules[0]["inboundTag"])
+        self.assertEqual(["gm-backend-socks-in", "dns-module"], rules[1]["inboundTag"])
+        self.assertEqual("proxy", rules[0]["outboundTag"])
+        self.assertEqual("dns-module", prepared["dns"]["tag"])
+
+    def test_prepare_singbox_config_rejects_duplicate_outbound_tags(self):
+        source = {"outbounds": [
+            {"type": "direct", "tag": "same"},
+            {"type": "vless", "tag": "same"},
+        ]}
+        with self.assertRaisesRegex(ValueError, "Duplicate sing-box outbound tag"):
+            prepare_singbox_config(source, 23456)
+
+    def test_prepare_singbox_config_rejects_endpoint_tag_collision(self):
+        source = {
+            "outbounds": [{"type": "direct", "tag": "same"}],
+            "endpoints": [{"type": "wireguard", "tag": "same", "peers": []}],
+        }
+        with self.assertRaisesRegex(ValueError, "Duplicate/colliding sing-box endpoint tag"):
+            prepare_singbox_config(source, 23456)
+
     def test_unknown_scheme_is_not_claimed(self):
         self.assertIsNone(parse_extended_config("unknown://user@example.com:443"))
 
