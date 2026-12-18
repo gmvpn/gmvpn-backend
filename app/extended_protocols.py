@@ -903,6 +903,7 @@ def _ensure_probe_singbox_dns(dns: dict, selected_outbound: str, inbound_tag: st
         secure_default = next((
             server.get("tag") for server in servers
             if isinstance(server, dict) and server.get("type") in secure_types
+            and not str(server.get("tag") or "").startswith("gm-backend-dns-injection-fallback")
         ), None)
         dns["final"] = secure_default or remote_tag or (servers[0].get("tag") if servers else None)
     final_tag = dns.get("final")
@@ -958,7 +959,14 @@ def _ensure_probe_singbox_dns(dns: dict, selected_outbound: str, inbound_tag: st
         if not isinstance(rule, dict):
             raise ValueError("Invalid sing-box DNS rule")
         raw_inbound = rule.get("inbound")
-        inbound_tags = [raw_inbound] if isinstance(raw_inbound, str) else raw_inbound or []
+        if isinstance(raw_inbound, str):
+            inbound_tags = [raw_inbound]
+        elif isinstance(raw_inbound, list):
+            inbound_tags = raw_inbound
+        elif raw_inbound is None:
+            inbound_tags = []
+        else:
+            raise ValueError("Invalid sing-box DNS rule inbound matcher")
         matches_inbound = not raw_inbound or inbound_tag in inbound_tags
         if matches_inbound and set(rule).issubset(match_keys):
             rule.setdefault("strategy", "ipv4_only")
