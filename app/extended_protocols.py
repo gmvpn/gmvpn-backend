@@ -1056,16 +1056,28 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         raise ValueError("Invalid sing-box outbounds/endpoints")
     if not outbounds and not endpoints:
         raise ValueError("Native sing-box config has no usable outbound or endpoint")
+    outbound_tags = set()
     for index, outbound in enumerate(outbounds):
         if not isinstance(outbound, dict) or not outbound.get("type"):
             raise ValueError(f"Invalid sing-box outbound at index {index}")
-        outbound.setdefault("tag", f"gm-native-out-{index}")
+        tag = outbound.get("tag")
+        if not isinstance(tag, str) or not tag:
+            tag = f"gm-native-out-{index}"
+            outbound["tag"] = tag
+        if tag in outbound_tags:
+            raise ValueError(f"Duplicate sing-box outbound tag: {tag}")
+        outbound_tags.add(tag)
     endpoint_tags = []
     for index, endpoint in enumerate(endpoints):
         if not isinstance(endpoint, dict) or not endpoint.get("type"):
             raise ValueError(f"Invalid sing-box endpoint at index {index}")
-        endpoint.setdefault("tag", f"gm-native-endpoint-{index}")
-        endpoint_tags.append(endpoint["tag"])
+        tag = endpoint.get("tag")
+        if not isinstance(tag, str) or not tag:
+            tag = f"gm-native-endpoint-{index}"
+            endpoint["tag"] = tag
+        if tag in outbound_tags or tag in endpoint_tags:
+            raise ValueError(f"Duplicate sing-box endpoint tag: {tag}")
+        endpoint_tags.append(tag)
     endpoint_tag_set = set(endpoint_tags)
     selected = _select_singbox_proxy_outbound(outbounds, endpoint_tag_set)
     if selected is None and endpoint_tags:
