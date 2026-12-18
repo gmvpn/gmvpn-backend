@@ -682,6 +682,83 @@ def _is_probe_singbox_proxy_tag(tag: str, outbounds: list[dict], endpoint_tags: 
     return visit(tag)
 
 
+def _unique_probe_tag(base: str, used: set[str]) -> str:
+    tag = base
+    suffix = 2
+    while tag in used:
+        tag = f"{base}-{suffix}"
+        suffix += 1
+    return tag
+
+
+def _normalize_probe_xray_dns(config: dict, selected_outbound: str) -> None:
+    dns = config.get("dns")
+    if dns is None:
+        dns = {}
+    if not isinstance(dns, dict):
+        raise ValueError("Invalid Xray dns object")
+    dns_tag = dns.get("tag")
+    if not isinstance(dns_tag, str) or not dns_tag.strip():
+        dns_tag = "dns-module"
+    dns["tag"] = dns_tag
+
+    servers = dns.setdefault("servers", [])
+    if not isinstance(servers, list):
+        raise ValueError("Invalid Xray dns.servers")
+    existing_addresses = set()
+    for index, server in enumerate(servers):
+        if isinstance(server, str):
+            existing_addresses.add(server)
+        elif isinstance(server, dict):
+            address = server.get("address")
+            if not isinstance(address, str) or not address.strip():
+                raise ValueError(f"Invalid Xray DNS server at index {index}")
+            existing_addresses.add(address)
+        else:
+            raise ValueError(f"Invalid Xray DNS server at index {index}")
+
+    for address in ("https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"):
+        if address not in existing_addresses:
+            servers.append({"address": address, "queryStrategy": "UseIPv4"})
+    dns_hosts = dns.setdefault("hosts", {})
+    if not isinstance(dns_hosts, dict):
+        raise ValueError("Invalid Xray dns.hosts")
+    dns_hosts.setdefault("cloudflare-dns.com", "1.1.1.1")
+    dns_hosts.setdefault("dns.google", "8.8.8.8")
+    dns["queryStrategy"] = "UseIP"
+    dns.setdefault("enableParallelQuery", True)
+    config["dns"] = dns
+
+    outbounds = config["outbounds"]
+    used_tags = {
+        item.get("tag") for item in outbounds
+        if isinstance(item, dict) and isinstance(item.get("tag"), str)
+    }
+    dns_outbound_tag = _unique_probe_tag("gm-backend-dns-out", used_tags)
+    outbounds.append({"protocol": "dns", "tag": dns_outbound_tag})
+
+    routing = config.setdefault("routing", {})
+    if not isinstance(routing, dict):
+        raise ValueError("Invalid Xray routing object")
+    rules = routing.setdefault("rules", [])
+    if not isinstance(rules, list):
+        raise ValueError("Invalid Xray routing.rules")
+    has_dns_route = any(
+        isinstance(rule, dict)
+        and (
+            rule.get("inboundTag") == dns_tag
+            or (isinstance(rule.get("inboundTag"), list) and dns_tag in rule["inboundTag"])
+        )
+        for rule in rules
+    )
+    if not has_dns_route:
+        rules.insert(0, {
+            "type": "field",
+            "inboundTag": [dns_tag],
+            "outboundTag": selected_outbound,
+        })
+
+
 def prepare_singbox_config(source: dict, local_port: int) -> dict:
     """Attach Probe's SOCKS inlet and endpoint selector without discarding config sections."""
     config = json.loads(json.dumps(source))
@@ -754,6 +831,28 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         "action": "route",
         "outbound": selected,
     })
+    dns = config.get("dns")
+    if dns is None:
+        dns = {}
+    if not isinstance(dns, dict):
+        raise ValueError("Invalid sing-box dns object")
+    dns_servers = dns.setdefault("servers", [])
+    if not isinstance(dns_servers, list):
+        raise ValueError("Invalid sing-box dns.servers")
+    if not dns_servers:
+        remote_tag = _unique_probe_tag("gm-backend-remote-dns", set())
+        dns_servers.append({
+            "type": "https",
+            "tag": remote_tag,
+            "server": "1.1.1.1",
+            "server_port": 443,
+            "path": "/dns-query",
+            "tls": {"enabled": True, "server_name": "cloudflare-dns.com"},
+            "detour": selected,
+        })
+        dns["final"] = remote_tag
+    dns.setdefault("strategy", "prefer_ipv4")
+    config["dns"] = dns
     current_final = route.get("final")
     if not isinstance(current_final, str) or not _is_probe_singbox_proxy_tag(
         current_final, outbounds, endpoint_tag_set
@@ -817,6 +916,7 @@ def prepare_xray_config(source: dict, local_port: int) -> dict:
             rule["inboundTag"] = mapped
         elif raw_tags is not None:
             raise ValueError("Invalid Xray inboundTag routing rule")
+    _normalize_probe_xray_dns(config, selected)
     rules.insert(0, {"type": "field", "inboundTag": ["gm-backend-socks-in"], "outboundTag": selected})
     return config
 
