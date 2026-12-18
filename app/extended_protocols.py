@@ -739,7 +739,14 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
         if host and not _is_ip_literal(host) and not server.get("domain_resolver"):
             server["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
 
+    for dns_rule in dns.get("rules") or []:
+        if isinstance(dns_rule, dict) and not dns_rule.get("action") and dns_rule.get("server"):
+            dns_rule["action"] = "route"
+
     route = config.setdefault("route", {})
+    for route_rule in route.get("rules") or []:
+        if isinstance(route_rule, dict) and not route_rule.get("action") and route_rule.get("outbound"):
+            route_rule["action"] = "route"
     current_resolver = route.get("default_domain_resolver")
     if not current_resolver or current_resolver not in tags:
         route["default_domain_resolver"] = bootstrap_tag
