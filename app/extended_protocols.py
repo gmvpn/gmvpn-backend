@@ -1240,17 +1240,22 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         raise ValueError("sing-box config has no usable proxy outbound or endpoint")
     config["outbounds"] = outbounds
     config["endpoints"] = endpoints
+    socks_inbound_tag = "gm-backend-socks-in"
+    inbound_suffix = 2
+    while socks_inbound_tag in outbound_tags or socks_inbound_tag in endpoint_tag_set:
+        socks_inbound_tag = f"gm-backend-socks-in-{inbound_suffix}"
+        inbound_suffix += 1
     config["inbounds"] = [{
-        "type": "socks", "tag": "gm-backend-socks-in",
+        "type": "socks", "tag": socks_inbound_tag,
         "listen": "127.0.0.1", "listen_port": int(local_port),
     }]
     _ensure_probe_domain_resolver(config, route)
     rules = route.setdefault("rules", [])
     if not isinstance(rules, list):
         raise ValueError("Invalid sing-box route.rules")
-    _remap_singbox_inbound_matchers(rules, original_inbound_tags, "gm-backend-socks-in")
+    _remap_singbox_inbound_matchers(rules, original_inbound_tags, socks_inbound_tag)
     rules.insert(0, {
-        "inbound": ["gm-backend-socks-in"],
+        "inbound": [socks_inbound_tag],
         "action": "route",
         "outbound": selected,
     })
@@ -1259,8 +1264,8 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         dns = {}
     if not isinstance(dns, dict):
         raise ValueError("Invalid sing-box dns object")
-    _remap_singbox_inbound_matchers(dns.get("rules"), original_inbound_tags, "gm-backend-socks-in")
-    _ensure_probe_singbox_dns(dns, selected, "gm-backend-socks-in")
+    _remap_singbox_inbound_matchers(dns.get("rules"), original_inbound_tags, socks_inbound_tag)
+    _ensure_probe_singbox_dns(dns, selected, socks_inbound_tag)
     config["dns"] = dns
     current_final = route.get("final")
     if not isinstance(current_final, str) or not _is_probe_singbox_proxy_tag(
