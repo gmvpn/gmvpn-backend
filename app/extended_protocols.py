@@ -775,11 +775,17 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
         if isinstance(dns_rule, dict) and not dns_rule.get("action") and dns_rule.get("server"):
             dns_rule["action"] = "route"
 
-    route = config.setdefault("route", {})
+    route = config.get("route")
+    if not isinstance(route, dict):
+        route = {}
+        config["route"] = route
     for route_rule in route.get("rules") or []:
         if isinstance(route_rule, dict) and not route_rule.get("action") and route_rule.get("outbound"):
             route_rule["action"] = "route"
     current_resolver = route.get("default_domain_resolver")
+    if isinstance(current_resolver, dict):
+        current_resolver = current_resolver.get("server")
+        route["default_domain_resolver"] = current_resolver
     if not current_resolver or current_resolver not in tags:
         route["default_domain_resolver"] = bootstrap_tag
     current_final = dns.get("final")
