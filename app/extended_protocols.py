@@ -986,6 +986,36 @@ def _normalize_singbox_proxy_groups(outbounds: list[dict], endpoint_tags: set[st
         is_proxy(tag, set())
 
 
+def _is_singbox_proxy_tag(outbounds: list[dict], tag: object, endpoint_tags: set[str]) -> bool:
+    if not isinstance(tag, str) or not tag:
+        return False
+    by_tag = {
+        item.get("tag"): item for item in outbounds
+        if isinstance(item, dict) and item.get("tag")
+    }
+
+    def walk(current: str, visiting: set[str]) -> bool:
+        if current in endpoint_tags:
+            return True
+        outbound = by_tag.get(current)
+        if not isinstance(outbound, dict):
+            return False
+        kind = str(outbound.get("type") or "").lower()
+        if kind in {"direct", "block", "dns"}:
+            return False
+        if kind not in {"selector", "urltest"}:
+            return True
+        if current in visiting:
+            return False
+        visiting.add(current)
+        members = outbound.get("outbounds") or []
+        result = any(isinstance(member, str) and walk(member, visiting) for member in members)
+        visiting.remove(current)
+        return result
+
+    return tag in by_tag and walk(tag, set())
+
+
 def _select_singbox_proxy_outbound(outbounds: list[dict], endpoint_tags: set[str]) -> str | None:
     _normalize_singbox_proxy_groups(outbounds, endpoint_tags)
 
@@ -1068,13 +1098,7 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         "action": "route",
         "outbound": selected,
     })
-    valid_proxy_tags = {
-        outbound.get("tag") for outbound in outbounds
-        if isinstance(outbound, dict)
-        and outbound.get("tag")
-        and outbound.get("type") not in {"direct", "block", "dns"}
-    }
-    if route.get("final") not in valid_proxy_tags:
+    if not _is_singbox_proxy_tag(outbounds, route.get("final"), endpoint_tag_set):
         route["final"] = selected
     dns_config = config.get("dns")
     has_user_dns_servers = isinstance(dns_config, dict) and bool(dns_config.get("servers"))
