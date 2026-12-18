@@ -290,6 +290,59 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
         with self.assertRaisesRegex(ValueError, "Duplicate Xray outbound tag"):
             prepare_xray_config(source, 23456)
 
+    def test_prepare_singbox_config_adds_proxy_routed_doh_when_dns_is_missing(self):
+        source = {
+            "outbounds": [{"type": "vless", "tag": "proxy", "server": "example.com", "server_port": 443}]
+        }
+        prepared = prepare_singbox_config(source, 23456)
+        dns = prepared["dns"]
+        self.assertEqual("gm-backend-remote-dns", dns["final"])
+        remote = dns["servers"][0]
+        self.assertEqual("https", remote["type"])
+        self.assertEqual("1.1.1.1", remote["server"])
+        self.assertEqual("proxy", remote["detour"])
+        self.assertEqual("cloudflare-dns.com", remote["tls"]["server_name"])
+
+    def test_prepare_xray_config_adds_proxy_routed_doh_fallback(self):
+        source = {"outbounds": [{"protocol": "vless", "tag": "proxy"}]}
+        prepared = prepare_xray_config(source, 23456)
+        dns = prepared["dns"]
+        self.assertEqual("dns-module", dns["tag"])
+        self.assertEqual("UseIP", dns["queryStrategy"])
+        self.assertEqual("1.1.1.1", dns["hosts"]["cloudflare-dns.com"])
+        self.assertEqual("8.8.8.8", dns["hosts"]["dns.google"])
+        self.assertEqual(2, len(dns["servers"]))
+        self.assertTrue(any(
+            rule.get("inboundTag") == ["dns-module"] and rule.get("outboundTag") == "proxy"
+            for rule in prepared["routing"]["rules"]
+        ))
+        self.assertTrue(any(item.get("protocol") == "dns" for item in prepared["outbounds"]))
+
+    def test_prepare_xray_config_preserves_explicit_direct_dns_route(self):
+        source = {
+            "outbounds": [
+                {"protocol": "vless", "tag": "proxy"},
+                {"protocol": "freedom", "tag": "direct"},
+            ],
+            "dns": {"tag": "dns-module"},
+            "routing": {"rules": [
+                {"type": "field", "inboundTag": ["dns-module"], "outboundTag": "direct"}
+            ]},
+        }
+        prepared = prepare_xray_config(source, 23456)
+        self.assertTrue(any(
+            rule.get("inboundTag") == ["dns-module"] and rule.get("outboundTag") == "direct"
+            for rule in prepared["routing"]["rules"]
+        ))
+
+    def test_prepare_xray_config_renames_dns_tag_that_collides_with_socks_inbound(self):
+        source = {
+            "outbounds": [{"protocol": "vless", "tag": "proxy"}],
+            "dns": {"tag": "gm-backend-socks-in"},
+        }
+        prepared = prepare_xray_config(source, 23456)
+        self.assertEqual("gm-backend-dns-module", prepared["dns"]["tag"])
+
     def test_prepare_xray_config_remaps_old_inbounds_but_preserves_dns_inbound(self):
         source = {
             "outbounds": [
