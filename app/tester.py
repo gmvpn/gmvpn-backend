@@ -464,6 +464,11 @@ class ConfigTester:
 
     @staticmethod
     def _pin_xray_hostname(config, hostname, resolved_ip):
+        try:
+            ipaddress.ip_address(hostname)
+            return
+        except ValueError:
+            pass
         dns = config.setdefault("dns", {})
         if not isinstance(dns, dict):
             raise ValueError("Invalid Xray dns object while pinning proxy hostname")
@@ -476,6 +481,11 @@ class ConfigTester:
 
     @staticmethod
     def _pin_singbox_hostname(config, hostname, resolved_ip, resolver_target):
+        try:
+            ipaddress.ip_address(hostname)
+            return
+        except ValueError:
+            pass
         dns = config.setdefault("dns", {})
         if not isinstance(dns, dict):
             raise ValueError("Invalid sing-box dns object while pinning proxy hostname")
