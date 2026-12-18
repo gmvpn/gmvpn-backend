@@ -1140,6 +1140,22 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
     })
     if not _is_singbox_proxy_tag(outbounds, route.get("final"), endpoint_tag_set):
         route["final"] = selected
+
+    outbound_tags = {
+        item.get("tag") for item in outbounds
+        if isinstance(item, dict) and isinstance(item.get("tag"), str) and item.get("tag")
+    }
+    for index, outbound in enumerate(outbounds):
+        detour = outbound.get("detour")
+        if detour and detour not in outbound_tags:
+            raise ValueError(f"Sing-box outbound at index {index} references missing detour: {detour}")
+    for index, rule in enumerate(route.get("rules") or []):
+        if not isinstance(rule, dict) or rule.get("action") != "route":
+            continue
+        target = rule.get("outbound")
+        if target and target not in outbound_tags and target not in endpoint_tag_set:
+            raise ValueError(f"Sing-box route rule at index {index} references missing outbound: {target}")
+
     dns_config = config.get("dns")
     has_user_dns_servers = isinstance(dns_config, dict) and bool(dns_config.get("servers"))
     _normalize_singbox_dns(
