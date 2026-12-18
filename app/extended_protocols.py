@@ -1157,7 +1157,10 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         detour = outbound.get("detour")
         if detour and (not isinstance(detour, str) or detour not in outbound_tags):
             raise ValueError(f"Sing-box outbound at index {index} references missing detour: {detour}")
-    for index, rule in enumerate(route.get("rules") or []):
+    route_rules = route.get("rules") or []
+    if not isinstance(route_rules, list):
+        raise ValueError("Invalid sing-box route.rules")
+    for index, rule in enumerate(route_rules):
         if not isinstance(rule, dict) or rule.get("action") != "route":
             continue
         target = rule.get("outbound")
