@@ -1098,6 +1098,35 @@ class ConfigTester:
                     core=core_name,
                     config_file_bytes=os.path.getsize(config_path),
                 )
+                # DNS bootstrap pinning and static-host injection happen after
+                # the first validation. Validate the exact final document too;
+                # otherwise a resolver callback can introduce a malformed
+                # domain_resolver/hosts section that is never checked.
+                _tester_debug("CORE_CONFIG_FINAL_CHECK_START", test_id=test_id, core=core_name)
+                final_check = subprocess.run(
+                    check_command,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.check_timeout,
+                )
+                _tester_debug(
+                    "CORE_CONFIG_FINAL_CHECK_RESULT",
+                    test_id=test_id,
+                    core=core_name,
+                    return_code=final_check.returncode,
+                    stdout=(final_check.stdout or "")[-3000:],
+                    stderr=(final_check.stderr or "")[-3000:],
+                )
+                if final_check.returncode:
+                    detail = (final_check.stderr or final_check.stdout).strip()[-3000:]
+                    return {
+                        "status": "inconclusive",
+                        "latency_ms": None,
+                        "details": (
+                            f"{core_name} rejected the final prepared config. "
+                            f"TEST_ID={test_id}: {detail}"
+                        ),
+                    }
 
             with tempfile.TemporaryFile(
                 mode="w+t",
