@@ -951,6 +951,7 @@ def _ensure_probe_singbox_dns(dns: dict, selected_outbound: str, inbound_tag: st
     rules = dns.setdefault("rules", [])
     if not isinstance(rules, list):
         raise ValueError("Invalid sing-box dns.rules")
+    dns["strategy"] = "ipv4_only"
     match_keys = {
         "inbound", "action", "server", "strategy", "tag",
         "disable_cache", "rewrite_ttl", "client_subnet",
@@ -969,7 +970,6 @@ def _ensure_probe_singbox_dns(dns: dict, selected_outbound: str, inbound_tag: st
             raise ValueError("Invalid sing-box DNS rule inbound matcher")
         matches_inbound = not raw_inbound or inbound_tag in inbound_tags
         if matches_inbound and set(rule).issubset(match_keys):
-            rule.setdefault("strategy", "ipv4_only")
             return
 
     used_rule_tags = {
@@ -987,7 +987,6 @@ def _ensure_probe_singbox_dns(dns: dict, selected_outbound: str, inbound_tag: st
             "action": "evaluate",
             "server": final_tag,
             "tag": primary_response_tag,
-            "strategy": "ipv4_only",
         },
         {
             "match_response": primary_response_tag,
@@ -995,7 +994,6 @@ def _ensure_probe_singbox_dns(dns: dict, selected_outbound: str, inbound_tag: st
             "action": "evaluate",
             "server": fallback_tag,
             "tag": fallback_response_tag,
-            "strategy": "ipv4_only",
         },
         {
             "match_response": fallback_response_tag,
@@ -1012,7 +1010,7 @@ def _ensure_probe_singbox_dns(dns: dict, selected_outbound: str, inbound_tag: st
         },
         {"match_response": primary_response_tag, "action": "respond"},
     ])
-    dns.setdefault("strategy", "prefer_ipv4")
+    dns["strategy"] = "ipv4_only"
 
 
 def _singbox_server_hostname(value: object) -> str | None:
