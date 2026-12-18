@@ -77,6 +77,8 @@ PersistentKeepalive = 25
         source = {
             "outbounds": [
                 {"type": "vless", "tag": "proxy", "server": "node.example.com", "server_port": 443},
+                {"type": "trojan", "tag": "legacy-resolver", "server": "alt.example.com",
+                 "domain_resolver": "legacy-dns"},
                 {"type": "direct", "tag": "direct"},
             ],
             "dns": {
@@ -103,6 +105,10 @@ PersistentKeepalive = 25
             "gm-backend-bootstrap-dns",
         )
         self.assertEqual(prepared["outbounds"][0]["server"], "node.example.com")
+        self.assertEqual(
+            prepared["outbounds"][1]["domain_resolver"]["server"],
+            "legacy-dns",
+        )
 
     def test_prepare_singbox_config_injects_new_format_doh_only_when_dns_missing(self):
         source = {
