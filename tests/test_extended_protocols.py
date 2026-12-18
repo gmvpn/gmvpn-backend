@@ -318,6 +318,33 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
         ))
         self.assertTrue(any(item.get("protocol") == "dns" for item in prepared["outbounds"]))
 
+    def test_prepare_xray_config_adds_proxy_fallback_after_domain_specific_direct_dns_rule(self):
+        source = {
+            "outbounds": [
+                {"protocol": "vless", "tag": "proxy"},
+                {"protocol": "freedom", "tag": "direct"},
+            ],
+            "dns": {"tag": "custom-dns"},
+            "routing": {"rules": [
+                {
+                    "type": "field",
+                    "inboundTag": ["custom-dns"],
+                    "domain": ["domain:internal.example"],
+                    "outboundTag": "direct",
+                }
+            ]},
+        }
+        prepared = prepare_xray_config(source, 23456)
+        rules = prepared["routing"]["rules"]
+        direct_index = next(i for i, rule in enumerate(rules)
+                            if rule.get("inboundTag") == ["custom-dns"]
+                            and rule.get("outboundTag") == "direct")
+        fallback_index = next(i for i, rule in enumerate(rules)
+                              if rule.get("inboundTag") == ["custom-dns"]
+                              and rule.get("outboundTag") == "proxy"
+                              and set(rule).issubset({"type", "inboundTag", "outboundTag", "balancerTag"}))
+        self.assertGreater(fallback_index, direct_index)
+
     def test_prepare_xray_config_preserves_explicit_direct_dns_route(self):
         source = {
             "outbounds": [
