@@ -1206,16 +1206,36 @@ class ConfigTester:
             config = prepare_singbox_config(extended["config"], local_port)
 
             def resolve_native_targets(validated_config):
+                # Resolve only for diagnostics. Replacing the hostname with one
+                # A/AAAA result destroys TLS SNI/hostname verification and
+                # disables the core's own dual-stack address selection.
                 for outbound in validated_config.get("outbounds", []):
                     server = outbound.get("server")
                     port = outbound.get("server_port")
                     if server and outbound.get("type") not in {"direct", "block", "dns"}:
-                        outbound["server"] = self._resolve_server(server)
+                        resolved = self._resolve_server(server)
+                        _tester_debug(
+                            "NATIVE_PROXY_HOST_RESOLVED",
+                            test_id=test_id, core="sing-box", host=server,
+                            resolved_ip=resolved, port=port,
+                        )
                 for endpoint in validated_config.get("endpoints", []):
                     for peer in endpoint.get("peers", []):
-                        server = peer.get("address")
-                        if server:
-                            peer["address"] = self._resolve_server(server)
+                        address = str(peer.get("address") or "")
+                        if not address:
+                            continue
+                        if address.startswith("[") and "]" in address:
+                            host = address[1:address.index("]")]
+                        elif address.count(":") == 1 and address.rsplit(":", 1)[1].isdigit():
+                            host = address.rsplit(":", 1)[0]
+                        else:
+                            host = address
+                        resolved = self._resolve_server(host)
+                        _tester_debug(
+                            "NATIVE_ENDPOINT_HOST_RESOLVED",
+                            test_id=test_id, core="sing-box", host=host,
+                            resolved_ip=resolved, address=address,
+                        )
                 return validated_config
 
             result = self._run_singbox_probe(
@@ -1239,16 +1259,23 @@ class ConfigTester:
         def resolve_after_singbox_validation(validated_config):
             outbound = validated_config["outbounds"][0]
             original_server = outbound["server"]
-            outbound["server"] = self._resolve_server(original_server)
+            resolved_server = self._resolve_server(original_server)
+            _tester_debug(
+                "PROXY_SERVER_DNS_RESOLUTION",
+                test_id=test_id, core="sing-box", hostname=original_server,
+                resolved_ip=resolved_server, port=outbound["server_port"],
+            )
             if self.debug_enabled:
                 _tester_debug(
                     "PROXY_SERVER_TCP_DIAGNOSTIC",
                     test_id=test_id,
                     core="sing-box",
-                    server=outbound["server"],
+                    server=resolved_server,
                     port=outbound["server_port"],
-                    **_diagnose_tcp_reachability(outbound["server"], outbound["server_port"]),
+                    **_diagnose_tcp_reachability(resolved_server, outbound["server_port"]),
                 )
+            # Keep the original hostname in the runtime config for SNI,
+            # certificate verification, and the core's address strategy.
             return validated_config
 
         result = self._run_singbox_probe(
@@ -1285,12 +1312,23 @@ class ConfigTester:
                     settings = outbound.get("settings") or {}
                     targets = settings.get("vnext") or settings.get("servers") or []
                     for target in targets:
-                        if target.get("address"):
-                            target["address"] = self._resolve_server(target["address"])
+                        hostname = target.get("address")
+                        if hostname:
+                            resolved = self._resolve_server(hostname)
+                            _tester_debug(
+                                "NATIVE_PROXY_HOST_RESOLVED",
+                                test_id=test_id, core="xray", host=hostname,
+                                resolved_ip=resolved, port=target.get("port"),
+                            )
                     if outbound.get("protocol") == "masque":
-                        masque_settings = settings
-                        if masque_settings.get("address"):
-                            masque_settings["address"] = self._resolve_server(masque_settings["address"])
+                        hostname = settings.get("address")
+                        if hostname:
+                            resolved = self._resolve_server(hostname)
+                            _tester_debug(
+                                "NATIVE_MASQUE_HOST_RESOLVED",
+                                test_id=test_id, core="xray", host=hostname,
+                                resolved_ip=resolved, port=settings.get("port"),
+                            )
                 return validated_config
 
             result = self._run_singbox_probe(
@@ -1318,13 +1356,20 @@ class ConfigTester:
             settings = outbound.get("settings") or {}
             target = (settings.get("vnext") or settings.get("servers") or [{}])[0]
             original_server = target["address"]
-            target["address"] = self._resolve_server(original_server)
+            resolved_server = self._resolve_server(original_server)
+            _tester_debug(
+                "PROXY_SERVER_DNS_RESOLUTION",
+                test_id=test_id, core="xray", hostname=original_server,
+                resolved_ip=resolved_server, port=target["port"],
+            )
             if self.debug_enabled:
                 _tester_debug(
                     "PROXY_SERVER_TCP_DIAGNOSTIC", test_id=test_id, core="xray",
-                    server=target["address"], port=target["port"],
-                    **_diagnose_tcp_reachability(target["address"], target["port"]),
+                    server=resolved_server, port=target["port"],
+                    **_diagnose_tcp_reachability(resolved_server, target["port"]),
                 )
+            # Keep the original address: Xray needs the hostname for TLS SNI
+            # and certificate verification, and may choose among A/AAAA answers.
             return validated_config
 
         result = self._run_singbox_probe(
