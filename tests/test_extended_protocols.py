@@ -156,6 +156,105 @@ PersistentKeepalive = 25
         self.assertNotIn("address", server)
         self.assertEqual(prepared["dns"]["final"], "legacy-https")
 
+    def test_prepare_singbox_config_migrates_legacy_dhcp_fakeip_and_rcode(self):
+        source = {
+            "outbounds": [{"type": "vless", "tag": "proxy", "server": "node.example.com"}],
+            "dns": {
+                "fakeip": {
+                    "enabled": True,
+                    "inet4_range": "198.18.0.0/15",
+                    "inet6_range": "2001:2::/48",
+                },
+                "final": "blocked",
+                "servers": [
+                    {"tag": "dhcp", "address": "dhcp://en0"},
+                    {"tag": "fake", "address": "fakeip"},
+                    {"tag": "blocked", "address": "rcode://refused"},
+                ],
+                "rules": [
+                    {"domain_suffix": ["blocked.example"], "server": "blocked"},
+                    {"domain_suffix": ["fake.example"], "server": "fake"},
+                ],
+            },
+            "route": {"final": "proxy"},
+        }
+
+        prepared = prepare_singbox_config(source, 2087)
+        dns = prepared["dns"]
+        servers = dns["servers"]
+        dhcp = next(item for item in servers if item.get("tag") == "dhcp")
+        fake = next(item for item in servers if item.get("tag") == "fake")
+        self.assertEqual(dhcp["type"], "dhcp")
+        self.assertEqual(dhcp["interface"], "en0")
+        self.assertEqual(fake["type"], "fakeip")
+        self.assertEqual(fake["inet4_range"], "198.18.0.0/15")
+        self.assertEqual(fake["inet6_range"], "2001:2::/48")
+        self.assertNotIn("fakeip", dns)
+        self.assertTrue(all("_gm_legacy_rcode" not in item for item in servers))
+        self.assertEqual(dns["rules"][0]["action"], "predefined")
+        self.assertEqual(dns["rules"][0]["rcode"], "REFUSED")
+        self.assertEqual(dns["rules"][-1], {"action": "predefined", "rcode": "REFUSED"})
+        self.assertEqual(dns["final"], "dhcp")
+
+    def test_prepare_singbox_config_preserves_object_default_domain_resolver(self):
+        source = {
+            "outbounds": [{"type": "vless", "tag": "proxy", "server": "node.example.com"}],
+            "dns": {"servers": [{"type": "udp", "tag": "custom", "server": "1.1.1.1"}]},
+            "route": {
+                "final": "proxy",
+                "default_domain_resolver": {
+                    "server": "custom",
+                    "rewrite_ttl": 60,
+                    "client_subnet": "1.1.1.1",
+                },
+            },
+        }
+
+        prepared = prepare_singbox_config(source, 2088)
+        resolver = prepared["route"]["default_domain_resolver"]
+        self.assertEqual(resolver["server"], "custom")
+        self.assertEqual(resolver["rewrite_ttl"], 60)
+        self.assertEqual(resolver["client_subnet"], "1.1.1.1")
+
+    def test_prepare_singbox_config_adds_remote_dns_when_dns_object_has_only_rules(self):
+        source = {
+            "outbounds": [{"type": "vless", "tag": "proxy", "server": "node.example.com"}],
+            "dns": {"rules": [{"domain_suffix": ["example.org"], "server": "remote"}]},
+            "route": {"final": "proxy"},
+        }
+
+        prepared = prepare_singbox_config(source, 2089)
+        remote = next(item for item in prepared["dns"]["servers"]
+                      if item["tag"] == "gm-backend-remote-dns")
+        self.assertEqual(remote["detour"], "proxy")
+        self.assertEqual(prepared["dns"]["final"], "gm-backend-remote-dns")
+
+    def test_prepare_singbox_config_parses_bare_ipv6_dns_address(self):
+        source = {
+            "outbounds": [{"type": "vless", "tag": "proxy", "server": "node.example.com"}],
+            "dns": {"servers": [{"tag": "ipv6", "address": "abcd::1"}]},
+            "route": {"final": "proxy"},
+        }
+
+        prepared = prepare_singbox_config(source, 2090)
+        ipv6 = next(item for item in prepared["dns"]["servers"] if item.get("tag") == "ipv6")
+        self.assertEqual(ipv6["type"], "udp")
+        self.assertEqual(ipv6["server"], "abcd::1")
+
+    def test_prepare_singbox_config_preserves_doh_query_string(self):
+        source = {
+            "outbounds": [{"type": "vless", "tag": "proxy", "server": "node.example.com"}],
+            "dns": {"servers": [{
+                "tag": "remote",
+                "address": "https://dns.example/dns-query?name=example.org",
+            }]},
+            "route": {"final": "proxy"},
+        }
+
+        prepared = prepare_singbox_config(source, 2091)
+        remote = next(item for item in prepared["dns"]["servers"] if item.get("tag") == "remote")
+        self.assertEqual(remote["path"], "/dns-query?name=example.org")
+
     def test_prepare_singbox_config_injects_new_format_doh_only_when_dns_missing(self):
         source = {
             "outbounds": [{
