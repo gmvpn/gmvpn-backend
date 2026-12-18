@@ -952,6 +952,9 @@ def _ensure_probe_singbox_dns(dns: dict, selected_outbound: str, inbound_tag: st
     if not isinstance(rules, list):
         raise ValueError("Invalid sing-box dns.rules")
     dns["strategy"] = "ipv4_only"
+
+    # sing-box 1.14 rejects the old per-rule strategy field; retain all other
+    # rule matchers and actions, including rules that already declare action.
     match_keys = {
         "inbound", "action", "server", "strategy", "tag",
         "disable_cache", "rewrite_ttl", "client_subnet",
@@ -959,6 +962,24 @@ def _ensure_probe_singbox_dns(dns: dict, selected_outbound: str, inbound_tag: st
     for rule in rules:
         if not isinstance(rule, dict):
             raise ValueError("Invalid sing-box DNS rule")
+        rule.pop("strategy", None)
+
+    has_primary_response_check = any(
+        isinstance(rule, dict)
+        and str(rule.get("match_response") or "").startswith("gm-backend-primary-dns")
+        for rule in rules
+    )
+    has_fallback_response_check = any(
+        isinstance(rule, dict)
+        and str(rule.get("match_response") or "").startswith("gm-backend-fallback-dns")
+        for rule in rules
+    )
+    if has_primary_response_check and has_fallback_response_check:
+        return
+
+    catch_all = None
+    catch_all_index = None
+    for index, rule in enumerate(rules):
         raw_inbound = rule.get("inbound")
         if isinstance(raw_inbound, str):
             inbound_tags = [raw_inbound]
@@ -970,7 +991,9 @@ def _ensure_probe_singbox_dns(dns: dict, selected_outbound: str, inbound_tag: st
             raise ValueError("Invalid sing-box DNS rule inbound matcher")
         matches_inbound = not raw_inbound or inbound_tag in inbound_tags
         if matches_inbound and set(rule).issubset(match_keys):
-            return
+            catch_all = rule
+            catch_all_index = index
+            break
 
     used_rule_tags = {
         rule.get("tag") for rule in rules
@@ -981,13 +1004,27 @@ def _ensure_probe_singbox_dns(dns: dict, selected_outbound: str, inbound_tag: st
         "gm-backend-fallback-dns", used_rule_tags | {primary_response_tag}
     )
     injection_cidrs = ["10.10.34.0/24", "2001:4188:2:600:10:10:34:0/120"]
-    rules.extend([
-        {
+
+    if catch_all is not None and catch_all.get("action") in {"route", "evaluate"}:
+        # Keep the user's selected primary resolver and match scope, but make
+        # carrier-injected responses eligible for the fallback chain. Move the
+        # catch-all after split-DNS rules so it cannot shadow them.
+        selected_primary = catch_all.get("server") or final_tag
+        catch_all["action"] = "evaluate"
+        catch_all["server"] = selected_primary
+        catch_all["tag"] = primary_response_tag
+        if catch_all_index is not None:
+            rules.pop(catch_all_index)
+            rules.append(catch_all)
+    else:
+        rules.append({
             "inbound": [inbound_tag],
             "action": "evaluate",
             "server": final_tag,
             "tag": primary_response_tag,
-        },
+        })
+
+    rules.extend([
         {
             "match_response": primary_response_tag,
             "ip_cidr": injection_cidrs,
@@ -1010,7 +1047,6 @@ def _ensure_probe_singbox_dns(dns: dict, selected_outbound: str, inbound_tag: st
         },
         {"match_response": primary_response_tag, "action": "respond"},
     ])
-    dns["strategy"] = "ipv4_only"
 
 
 def _singbox_server_hostname(value: object) -> str | None:
