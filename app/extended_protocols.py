@@ -899,6 +899,18 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
             "gm-backend-remote-dns" if "gm-backend-remote-dns" in tags else bootstrap_tag
         )
 
+    dns_rules = dns.get("rules") or []
+    if not isinstance(dns_rules, list):
+        raise ValueError("Invalid sing-box dns.rules")
+    for index, dns_rule in enumerate(dns_rules):
+        if not isinstance(dns_rule, dict) or dns_rule.get("action") != "route":
+            continue
+        server_tag = dns_rule.get("server")
+        if server_tag and server_tag not in tags:
+            raise ValueError(
+                f"Sing-box DNS rule at index {index} references missing server tag: {server_tag}"
+            )
+
     for outbound in outbounds:
         if not isinstance(outbound, dict):
             continue
