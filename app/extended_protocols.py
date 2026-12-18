@@ -730,9 +730,10 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
         raise ValueError("Invalid sing-box dns.servers")
     had_user_servers = bool(raw_servers)
     servers = [_legacy_dns_server(value, index) for index, value in enumerate(raw_servers)]
-    tags = {item.get("tag") for item in servers if item.get("tag")}
+    tags = set()
     for index, item in enumerate(servers):
-        if not item.get("tag"):
+        tag = item.get("tag")
+        if not tag:
             base = f"gm-backend-dns-{index + 1}"
             tag = base
             suffix = 2
@@ -740,7 +741,9 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
                 tag = f"{base}-{suffix}"
                 suffix += 1
             item["tag"] = tag
-            tags.add(tag)
+        elif tag in tags:
+            raise ValueError(f"Duplicate sing-box DNS server tag: {tag}")
+        tags.add(tag)
     first_user_server_tag = servers[0]["tag"] if servers else None
 
     local = next((item for item in servers if item.get("type") == "local" and item.get("tag")), None)
