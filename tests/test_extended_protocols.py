@@ -409,6 +409,36 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
         self.assertEqual(server_count, len(dns["servers"]))
         self.assertEqual(rule_count, len(dns["rules"]))
 
+    def test_prepare_xray_config_removes_direct_outbounds_from_balancer_selectors(self):
+        source = {
+            "inbounds": [{"tag": "tun-in", "protocol": "tun"}],
+            "outbounds": [
+                {"protocol": "vless", "tag": "nodeA"},
+                {"protocol": "vmess", "tag": "nodeB"},
+                {"protocol": "freedom", "tag": "direct"},
+            ],
+            "routing": {
+                "balancers": [{
+                    "tag": "main-policy",
+                    "selector": [".*"],
+                    "fallbackTag": "direct",
+                }],
+                "rules": [{
+                    "type": "field",
+                    "inboundTag": ["tun-in"],
+                    "balancerTag": "main-policy",
+                }],
+            },
+        }
+
+        prepared = prepare_xray_config(source, 23456)
+
+        balancer = prepared["routing"]["balancers"][0]
+        self.assertEqual(2, len(balancer["selector"]))
+        self.assertTrue(all("direct" not in pattern for pattern in balancer["selector"]))
+        self.assertEqual("nodeA", balancer["fallbackTag"])
+        self.assertEqual("main-policy", prepared["routing"]["rules"][0]["balancerTag"])
+
     def test_prepare_xray_config_preserves_main_inbound_balancer_for_probe_and_dns(self):
         source = {
             "inbounds": [{"tag": "tun-in", "protocol": "tun"}],
