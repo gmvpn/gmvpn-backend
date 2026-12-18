@@ -941,6 +941,78 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
     config["dns"] = dns
 
 
+def _normalize_singbox_proxy_groups(outbounds: list[dict], endpoint_tags: set[str]) -> None:
+    by_tag = {
+        item.get("tag"): item for item in outbounds
+        if isinstance(item, dict) and item.get("tag")
+    }
+
+    def is_proxy(tag: str, visiting: set[str]) -> bool:
+        if tag in endpoint_tags:
+            return True
+        outbound = by_tag.get(tag)
+        if not isinstance(outbound, dict):
+            return False
+        kind = str(outbound.get("type") or "").lower()
+        if kind in {"direct", "block", "dns"}:
+            return False
+        if kind not in {"selector", "urltest"}:
+            return True
+        if tag in visiting:
+            return False
+        visiting.add(tag)
+        members = outbound.get("outbounds") or []
+        if not isinstance(members, list):
+            raise ValueError(f"Invalid sing-box {kind} group members: {tag}")
+        proxy_members = [
+            member for member in members
+            if isinstance(member, str) and is_proxy(member, visiting)
+        ]
+        if kind == "selector":
+            if proxy_members and outbound.get("default") not in proxy_members:
+                outbound["default"] = proxy_members[0]
+        else:
+            if not proxy_members:
+                raise ValueError(f"sing-box urltest group {tag} has no proxy-capable members")
+            outbound["outbounds"] = proxy_members
+        visiting.remove(tag)
+        return bool(proxy_members)
+
+    for tag in list(by_tag):
+        is_proxy(tag, set())
+
+
+def _select_singbox_proxy_outbound(outbounds: list[dict], endpoint_tags: set[str]) -> str | None:
+    _normalize_singbox_proxy_groups(outbounds, endpoint_tags)
+
+    def is_proxy(tag: str, visiting: set[str]) -> bool:
+        if tag in endpoint_tags:
+            return True
+        outbound = next((item for item in outbounds
+                         if isinstance(item, dict) and item.get("tag") == tag), None)
+        if not isinstance(outbound, dict):
+            return False
+        kind = str(outbound.get("type") or "").lower()
+        if kind in {"direct", "block", "dns"}:
+            return False
+        if kind not in {"selector", "urltest"}:
+            return True
+        if tag in visiting:
+            return False
+        visiting.add(tag)
+        members = outbound.get("outbounds") or []
+        result = any(isinstance(member, str) and is_proxy(member, visiting) for member in members)
+        visiting.remove(tag)
+        return result
+
+    for outbound in outbounds:
+        if isinstance(outbound, dict):
+            tag = outbound.get("tag")
+            if isinstance(tag, str) and tag and is_proxy(tag, set()):
+                return tag
+    return None
+
+
 def prepare_singbox_config(source: dict, local_port: int) -> dict:
     """Attach Probe's SOCKS inlet and endpoint selector without discarding config sections."""
     config = json.loads(json.dumps(source))
@@ -950,28 +1022,31 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         raise ValueError("Invalid sing-box outbounds/endpoints")
     if not outbounds and not endpoints:
         raise ValueError("Native sing-box config has no usable outbound or endpoint")
-    selected = None
     for index, outbound in enumerate(outbounds):
         if not isinstance(outbound, dict) or not outbound.get("type"):
             raise ValueError(f"Invalid sing-box outbound at index {index}")
         outbound.setdefault("tag", f"gm-native-out-{index}")
-        if selected is None and outbound.get("type") not in {"direct", "block", "dns"}:
-            selected = outbound["tag"]
     endpoint_tags = []
     for index, endpoint in enumerate(endpoints):
         if not isinstance(endpoint, dict) or not endpoint.get("type"):
             raise ValueError(f"Invalid sing-box endpoint at index {index}")
         endpoint.setdefault("tag", f"gm-native-endpoint-{index}")
         endpoint_tags.append(endpoint["tag"])
+    endpoint_tag_set = set(endpoint_tags)
+    selected = _select_singbox_proxy_outbound(outbounds, endpoint_tag_set)
     if selected is None and endpoint_tags:
         if not any(x.get("type") == "direct" for x in outbounds):
             outbounds.append({"type": "direct", "tag": "gm-backend-direct"})
         selector_tag = "gm-backend-endpoint-selector"
+        suffix = 2
+        while any(x.get("tag") == selector_tag for x in outbounds):
+            selector_tag = f"gm-backend-endpoint-selector-{suffix}"
+            suffix += 1
         outbounds.append({
             "type": "selector", "tag": selector_tag,
             "outbounds": endpoint_tags, "default": endpoint_tags[0],
         })
-        selected = selector_tag
+        selected = _select_singbox_proxy_outbound(outbounds, endpoint_tag_set)
     if selected is None:
         raise ValueError("sing-box config has no usable proxy outbound or endpoint")
     config["outbounds"] = outbounds
