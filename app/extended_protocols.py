@@ -997,10 +997,12 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
     }
     if route.get("final") not in valid_proxy_tags:
         route["final"] = selected
+    dns_config = config.get("dns")
+    has_user_dns_servers = isinstance(dns_config, dict) and bool(dns_config.get("servers"))
     _normalize_singbox_dns(
         config,
         remote_dns_detour=selected,
-        add_remote_dns=not bool((config.get("dns") or {}).get("servers")),
+        add_remote_dns=not has_user_dns_servers,
     )
     config.setdefault("log", {"disabled": False, "level": "warn"})
     return config
