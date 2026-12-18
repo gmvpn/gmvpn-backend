@@ -44,6 +44,10 @@ class ExtendedProtocolAdapterTests(unittest.TestCase):
         self.assertEqual(prepared["route"]["final"], "gm-backend-endpoint-selector")
         self.assertEqual(prepared["route"]["rules"][0]["action"], "route")
         self.assertEqual(prepared["outbounds"][-1]["type"], "selector")
+        self.assertEqual(
+            prepared["endpoints"][0]["domain_resolver"]["server"],
+            "gm-backend-bootstrap-dns",
+        )
 
     def test_wireguard_quick_config(self):
         raw = """[Interface]
