@@ -312,7 +312,7 @@ PersistentKeepalive = 25
         servers = prepared["dns"]["servers"]
         remote = next(item for item in servers if item["tag"] == "gm-backend-remote-dns")
         self.assertEqual(remote["type"], "https")
-        self.assertEqual(remote["server"], "1.1.1.1")
+        self.assertEqual(remote["server"], "cloudflare-dns.com")
         self.assertEqual(remote["path"], "/dns-query")
         self.assertEqual(remote["detour"], "proxy")
         self.assertEqual(prepared["dns"]["final"], "gm-backend-remote-dns")
