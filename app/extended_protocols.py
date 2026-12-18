@@ -702,6 +702,16 @@ def _normalize_probe_xray_dns(config: dict, selected_outbound: str) -> None:
         dns_tag = "dns-module"
     dns["tag"] = dns_tag
 
+    inbounds = config.get("inbounds") or []
+    if not isinstance(inbounds, list):
+        raise ValueError("Invalid Xray inbounds")
+    inbound_tags = {
+        item.get("tag") for item in inbounds
+        if isinstance(item, dict) and isinstance(item.get("tag"), str) and item.get("tag")
+    }
+    if dns_tag in inbound_tags:
+        raise ValueError(f"Xray DNS inbound tag conflicts with configured inbound: {dns_tag}")
+
     servers = dns.setdefault("servers", [])
     if not isinstance(servers, list):
         raise ValueError("Invalid Xray dns.servers")
@@ -743,20 +753,88 @@ def _normalize_probe_xray_dns(config: dict, selected_outbound: str) -> None:
     rules = routing.setdefault("rules", [])
     if not isinstance(rules, list):
         raise ValueError("Invalid Xray routing.rules")
-    has_dns_route = any(
-        isinstance(rule, dict)
-        and (
-            rule.get("inboundTag") == dns_tag
-            or (isinstance(rule.get("inboundTag"), list) and dns_tag in rule["inboundTag"])
-        )
-        for rule in rules
-    )
-    if not has_dns_route:
-        rules.insert(0, {
+    outbound_protocols = {
+        item.get("tag"): str(item.get("protocol") or "").lower()
+        for item in outbounds if isinstance(item, dict) and item.get("tag")
+    }
+    balancers = routing.get("balancers") or []
+    if not isinstance(balancers, list):
+        raise ValueError("Invalid Xray routing.balancers")
+    valid_balancers = set()
+    for balancer in balancers:
+        if not isinstance(balancer, dict) or not balancer.get("tag"):
+            continue
+        selectors = balancer.get("selector") or []
+        if not isinstance(selectors, list):
+            continue
+        matched = []
+        for tag, protocol in outbound_protocols.items():
+            if any(
+                isinstance(pattern, str) and pattern
+                and re.search(pattern, tag)
+                for pattern in selectors
+            ):
+                matched.append((tag, protocol))
+        fallback = balancer.get("fallbackTag")
+        if matched and all(protocol not in {"freedom", "blackhole", "dns", "loopback"} for _, protocol in matched):
+            valid_balancers.add(balancer["tag"])
+        elif not matched and fallback in outbound_protocols and outbound_protocols[fallback] not in {
+            "freedom", "blackhole", "dns", "loopback"
+        }:
+            valid_balancers.add(balancer["tag"])
+
+    dns_rules = []
+    other_rules = []
+    has_catch_all = False
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise ValueError("Invalid Xray routing rule")
+        raw_tags = rule.get("inboundTag")
+        tags = [raw_tags] if isinstance(raw_tags, str) else raw_tags if isinstance(raw_tags, list) else []
+        if raw_tags is not None and not isinstance(raw_tags, (str, list)):
+            raise ValueError("Invalid Xray inboundTag routing rule")
+        mapped = []
+        for tag in tags:
+            replacement = (
+                dns_tag if tag in {"dns", "dns-module"} and tag not in inbound_tags
+                else tag
+            )
+            if replacement not in mapped:
+                mapped.append(replacement)
+        if isinstance(raw_tags, str):
+            rule["inboundTag"] = mapped[0] if mapped else raw_tags
+        elif isinstance(raw_tags, list):
+            rule["inboundTag"] = mapped
+
+        if dns_tag not in mapped:
+            other_rules.append(rule)
+            continue
+
+        outbound_tag = rule.get("outboundTag")
+        balancer_tag = rule.get("balancerTag")
+        valid_outbound = outbound_tag in outbound_protocols and outbound_protocols[outbound_tag] not in {
+            "dns", "blackhole", "loopback"
+        }
+        valid_balancer = balancer_tag in valid_balancers
+        if not valid_outbound and not valid_balancer:
+            rule.pop("outboundTag", None)
+            rule.pop("balancerTag", None)
+            rule["outboundTag"] = selected_outbound
+        elif valid_outbound and not valid_balancer:
+            rule.pop("balancerTag", None)
+        elif valid_balancer and not valid_outbound:
+            rule.pop("outboundTag", None)
+        dns_rules.append(rule)
+        if set(rule).issubset({"type", "inboundTag", "outboundTag", "balancerTag"}):
+            has_catch_all = True
+
+    if not has_catch_all:
+        dns_rules.append({
             "type": "field",
             "inboundTag": [dns_tag],
             "outboundTag": selected_outbound,
         })
+    routing["rules"] = dns_rules + other_rules
 
 
 def prepare_singbox_config(source: dict, local_port: int) -> dict:
