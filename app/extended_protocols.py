@@ -855,7 +855,15 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
                 server["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
 
     for dns_rule in dns.get("rules") or []:
-        if isinstance(dns_rule, dict) and not dns_rule.get("action") and dns_rule.get("server"):
+        if not isinstance(dns_rule, dict) or dns_rule.get("action"):
+            continue
+        if dns_rule.get("rcode"):
+            dns_rule["action"] = "predefined"
+        elif dns_rule.get("server"):
+            dns_rule["action"] = "route"
+        elif any(key in dns_rule for key in ("disable_cache", "rewrite_ttl", "client_subnet")):
+            dns_rule["action"] = "route-options"
+        else:
             dns_rule["action"] = "route"
 
     route = config.get("route")
