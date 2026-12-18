@@ -988,8 +988,8 @@ def _normalize_singbox_proxy_groups(outbounds: list[dict], endpoint_tags: set[st
             return False
         visiting.add(tag)
         members = outbound.get("outbounds") or []
-        if not isinstance(members, list):
-            raise ValueError(f"Invalid sing-box {kind} group members: {tag}")
+        if not isinstance(members, list) or not members:
+            raise ValueError(f"Invalid or empty sing-box {kind} group members: {tag}")
         for member in members:
             if not isinstance(member, str) or (member not in by_tag and member not in endpoint_tags):
                 raise ValueError(f"sing-box {kind} group {tag} references missing outbound: {member}")
