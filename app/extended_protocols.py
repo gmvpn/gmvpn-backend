@@ -633,12 +633,26 @@ def _legacy_dns_server(value, index: int) -> dict:
         address_resolver = item.pop("address_resolver", None)
         address_strategy = item.pop("address_strategy", None)
         if item.get("type"):
+            if address and not item.get("server"):
+                legacy_item = dict(item)
+                legacy_item.pop("type", None)
+                legacy_item["address"] = address
+                migrated = _legacy_dns_server(legacy_item, index)
+                migrated["type"] = item["type"]
+                if address_resolver and not migrated.get("domain_resolver"):
+                    migrated["domain_resolver"] = {"server": address_resolver}
+                    if address_strategy:
+                        migrated["domain_resolver"]["strategy"] = address_strategy
+                return migrated
             if isinstance(item.get("domain_resolver"), str):
                 item["domain_resolver"] = {"server": item["domain_resolver"]}
             if address_resolver and not item.get("domain_resolver"):
                 item["domain_resolver"] = {"server": address_resolver}
                 if address_strategy:
                     item["domain_resolver"]["strategy"] = address_strategy
+            elif address_strategy and isinstance(item.get("domain_resolver"), dict):
+                item["domain_resolver"].setdefault("strategy", address_strategy)
+            item.pop("address", None)
             return item
         if not address:
             raise ValueError(f"Legacy DNS server at index {index} has no address/type")
@@ -696,6 +710,17 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
     had_user_servers = bool(raw_servers)
     servers = [_legacy_dns_server(value, index) for index, value in enumerate(raw_servers)]
     tags = {item.get("tag") for item in servers if item.get("tag")}
+    for index, item in enumerate(servers):
+        if not item.get("tag"):
+            base = f"gm-backend-dns-{index + 1}"
+            tag = base
+            suffix = 2
+            while tag in tags:
+                tag = f"{base}-{suffix}"
+                suffix += 1
+            item["tag"] = tag
+            tags.add(tag)
+    first_user_server_tag = servers[0]["tag"] if servers else None
 
     local = next((item for item in servers if item.get("type") == "local" and item.get("tag")), None)
     if local is None:
@@ -736,8 +761,15 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
         if server.get("detour") in empty_direct_tags:
             server.pop("detour", None)
         host = server.get("server")
-        if host and not _is_ip_literal(host) and not server.get("domain_resolver"):
-            server["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
+        if host and not _is_ip_literal(host):
+            resolver = server.get("domain_resolver")
+            if isinstance(resolver, str):
+                server["domain_resolver"] = {"server": resolver, "strategy": "prefer_ipv4"}
+            elif isinstance(resolver, dict):
+                resolver.setdefault("server", bootstrap_tag)
+                resolver.setdefault("strategy", "prefer_ipv4")
+            else:
+                server["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
 
     for dns_rule in dns.get("rules") or []:
         if isinstance(dns_rule, dict) and not dns_rule.get("action") and dns_rule.get("server"):
@@ -750,6 +782,11 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
     current_resolver = route.get("default_domain_resolver")
     if not current_resolver or current_resolver not in tags:
         route["default_domain_resolver"] = bootstrap_tag
+    current_final = dns.get("final")
+    if not current_final or current_final not in tags:
+        dns["final"] = first_user_server_tag or (
+            "gm-backend-remote-dns" if "gm-backend-remote-dns" in tags else bootstrap_tag
+        )
 
     for outbound in outbounds:
         if not isinstance(outbound, dict):
