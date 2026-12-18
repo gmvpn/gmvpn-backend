@@ -644,7 +644,11 @@ def _legacy_dns_server(value, index: int) -> dict:
                     if address_strategy:
                         migrated["domain_resolver"]["strategy"] = address_strategy
                 return migrated
-            if item.get("type") not in {"local", "fakeip", "hosts"} and not item.get("server"):
+            addressless_types = {
+                "local", "fakeip", "hosts", "dhcp", "mdns", "tailscale",
+                "openconnect", "openvpn", "ikev2", "sstp", "resolved",
+            }
+            if item.get("type") not in addressless_types and not item.get("server"):
                 raise ValueError(f"Typed DNS server at index {index} has no server address")
             if isinstance(item.get("domain_resolver"), str):
                 item["domain_resolver"] = {"server": item["domain_resolver"]}
@@ -676,9 +680,41 @@ def _legacy_dns_server(value, index: int) -> dict:
     if address.lower() == "local":
         item.update({"type": "local", "tag": tag, "prefer_go": True})
         return item
+    if address.lower() == "fakeip":
+        item.update({"type": "fakeip", "tag": tag})
+        return item
+
+    # urlsplit interprets an unbracketed IPv6 literal beginning with a
+    # hexadecimal label (for example abcd::1) as a URI scheme. Detect IPs first.
+    try:
+        literal = ipaddress.ip_address(address.strip("[]").split("%", 1)[0])
+    except ValueError:
+        literal = None
+    if literal is not None:
+        item.update({"type": "udp", "tag": tag, "server": str(literal)})
+        return item
 
     parsed = urlsplit(address)
     scheme = (parsed.scheme or "").lower()
+    if scheme == "dhcp":
+        interface = parsed.hostname
+        item.update({"type": "dhcp", "tag": tag})
+        if interface and interface.lower() != "auto":
+            item["interface"] = interface
+        return item
+    if scheme == "rcode":
+        code = {
+            "success": "NOERROR",
+            "format_error": "FORMERR",
+            "server_failure": "SERVFAIL",
+            "name_error": "NXDOMAIN",
+            "not_implemented": "NOTIMP",
+            "refused": "REFUSED",
+        }.get((parsed.netloc or parsed.path).strip("/").lower())
+        if not code:
+            raise UnsupportedConfigFormatError(f"Unsupported legacy DNS rcode: {address}")
+        return {"tag": tag, "_gm_legacy_rcode": code}
+
     allowed = {"", "udp", "tcp", "tls", "https", "quic", "h3"}
     if scheme not in allowed:
         raise UnsupportedConfigFormatError(f"Unsupported legacy DNS scheme: {scheme}")
@@ -686,7 +722,7 @@ def _legacy_dns_server(value, index: int) -> dict:
     host = parsed.hostname if scheme else address
     if not host:
         raise ValueError(f"Legacy DNS server address has no host: {address}")
-    port = parsed.port or (853 if kind == "tls" else 443 if kind in {"https", "h3"} else 53)
+    port = parsed.port or (853 if kind in {"tls", "quic"} else 443 if kind in {"https", "h3"} else 53)
     if not 1 <= port <= 65535:
         raise ValueError(f"Invalid legacy DNS port: {port}")
     item.update({"type": kind, "tag": tag, "server": host})
@@ -694,6 +730,8 @@ def _legacy_dns_server(value, index: int) -> dict:
         item["server_port"] = port
     if kind in {"https", "h3"}:
         item["path"] = parsed.path or "/dns-query"
+        if parsed.query:
+            item["path"] += "?" + parsed.query
     if kind in {"tls", "https", "h3"} and not item.get("tls"):
         tls = {"enabled": True}
         if not _is_ip_literal(host):
@@ -730,6 +768,37 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
         raise ValueError("Invalid sing-box dns.servers")
     had_user_servers = bool(raw_servers)
     servers = [_legacy_dns_server(value, index) for index, value in enumerate(raw_servers)]
+
+    legacy_fakeip = dns.pop("fakeip", None)
+    if isinstance(legacy_fakeip, dict):
+        fake_server = next((item for item in servers if item.get("type") == "fakeip"), None)
+        if fake_server is not None:
+            for key in ("inet4_range", "inet6_range"):
+                if key in legacy_fakeip:
+                    fake_server.setdefault(key, legacy_fakeip[key])
+
+    rcode_by_tag = {
+        item.get("tag"): item["_gm_legacy_rcode"]
+        for item in servers if item.get("_gm_legacy_rcode") and item.get("tag")
+    }
+    original_final = dns.get("final")
+    first_rcode = servers[0].get("_gm_legacy_rcode") if servers else None
+    default_rcode = rcode_by_tag.get(original_final) or (first_rcode if not original_final else None)
+    if rcode_by_tag:
+        servers = [item for item in servers if not item.get("_gm_legacy_rcode")]
+        dns_rules = dns.setdefault("rules", [])
+        if not isinstance(dns_rules, list):
+            raise ValueError("Invalid sing-box dns.rules")
+        for rule in dns_rules:
+            if isinstance(rule, dict) and rule.get("server") in rcode_by_tag:
+                code = rcode_by_tag[rule.pop("server")]
+                rule["action"] = "predefined"
+                rule["rcode"] = code
+        if default_rcode:
+            dns_rules.append({"action": "predefined", "rcode": default_rcode})
+        if original_final in rcode_by_tag:
+            dns.pop("final", None)
+
     tags = set()
     for index, item in enumerate(servers):
         tag = item.get("tag")
@@ -811,9 +880,11 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
             route_rule["action"] = "route"
     current_resolver = route.get("default_domain_resolver")
     if isinstance(current_resolver, dict):
-        current_resolver = current_resolver.get("server")
-        route["default_domain_resolver"] = current_resolver
-    if not current_resolver or current_resolver not in tags:
+        resolver_tag = current_resolver.get("server")
+        if not resolver_tag or resolver_tag not in tags:
+            current_resolver["server"] = bootstrap_tag
+        current_resolver.setdefault("strategy", "prefer_ipv4")
+    elif not current_resolver or current_resolver not in tags:
         route["default_domain_resolver"] = bootstrap_tag
     current_final = dns.get("final")
     if isinstance(current_final, dict):
@@ -918,9 +989,19 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         "action": "route",
         "outbound": selected,
     })
-    if not route.get("final"):
+    valid_proxy_tags = {
+        outbound.get("tag") for outbound in outbounds
+        if isinstance(outbound, dict)
+        and outbound.get("tag")
+        and outbound.get("type") not in {"direct", "block", "dns"}
+    }
+    if route.get("final") not in valid_proxy_tags:
         route["final"] = selected
-    _normalize_singbox_dns(config, remote_dns_detour=selected, add_remote_dns=not bool(config.get("dns")))
+    _normalize_singbox_dns(
+        config,
+        remote_dns_detour=selected,
+        add_remote_dns=not bool((config.get("dns") or {}).get("servers")),
+    )
     config.setdefault("log", {"disabled": False, "level": "warn"})
     return config
 
