@@ -382,6 +382,61 @@ class ProbeGitHubQueueTests(unittest.TestCase):
         self.assertIn("Resource not accessible by integration", message)
         self.assertIn("Resource not accessible by integration", captured.output[0])
 
+    def test_get_retries_transient_503_then_succeeds(self):
+        class FakeResponse:
+            url = "https://api.github.com/repos/gmvpn/gmvpn-backend/issues"
+            headers = {}
+            content = b"[]"
+            text = "[]"
+            def __init__(self, status):
+                self.status_code = status
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise requests.HTTPError(f"HTTP {self.status_code}", response=self)
+            def json(self):
+                return []
+
+        class FakeSession:
+            def __init__(self):
+                self.calls = 0
+            def request(self, *args, **kwargs):
+                self.calls += 1
+                return FakeResponse(503 if self.calls == 1 else 200)
+
+        session = FakeSession()
+        queue = ProbeGitHubQueue(
+            database=object(), repository="gmvpn/gmvpn-backend",
+            token="test-token", session=session,
+        )
+        with patch("app.probe_queue.time.sleep"):
+            self.assertEqual(queue._request("GET", "/issues"), [])
+        self.assertEqual(session.calls, 2)
+
+    def test_post_is_not_replayed_after_transient_server_error(self):
+        class FakeResponse:
+            status_code = 503
+            url = "https://api.github.com/repos/gmvpn/gmvpn-backend/issues"
+            headers = {}
+            content = b'{"message":"service unavailable"}'
+            text = content.decode()
+            def raise_for_status(self):
+                raise requests.HTTPError("HTTP 503", response=self)
+
+        class FakeSession:
+            calls = 0
+            def request(self, *args, **kwargs):
+                self.calls += 1
+                return FakeResponse()
+
+        session = FakeSession()
+        queue = ProbeGitHubQueue(
+            database=object(), repository="gmvpn/gmvpn-backend",
+            token="test-token", session=session,
+        )
+        with self.assertRaises(requests.HTTPError):
+            queue._request("POST", "/issues", json={"title": "batch"})
+        self.assertEqual(session.calls, 1)
+
     def test_only_earliest_live_claim_can_submit_a_result(self):
         from datetime import datetime, timedelta, timezone
 
