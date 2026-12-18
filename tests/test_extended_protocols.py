@@ -83,7 +83,7 @@ PersistentKeepalive = 25
                 {"type": "vless", "tag": "proxy", "server": "node.example.com", "server_port": 443},
                 {"type": "trojan", "tag": "legacy-resolver", "server": "alt.example.com",
                  "domain_resolver": "legacy-dns"},
-                {"type": "direct", "tag": "direct"},
+                {"type": "direct", "tag": "direct", "options": {}},
             ],
             "dns": {
                 "servers": [{
