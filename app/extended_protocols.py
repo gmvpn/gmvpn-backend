@@ -782,21 +782,25 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
         for item in servers if item.get("_gm_legacy_rcode") and item.get("tag")
     }
     original_final = dns.get("final")
+    original_final_tag = original_final if isinstance(original_final, str) else None
     first_rcode = servers[0].get("_gm_legacy_rcode") if servers else None
-    default_rcode = rcode_by_tag.get(original_final) or (first_rcode if not original_final else None)
+    default_rcode = rcode_by_tag.get(original_final_tag)
+    if default_rcode is None and not original_final_tag:
+        default_rcode = first_rcode
     if rcode_by_tag:
         servers = [item for item in servers if not item.get("_gm_legacy_rcode")]
         dns_rules = dns.setdefault("rules", [])
         if not isinstance(dns_rules, list):
             raise ValueError("Invalid sing-box dns.rules")
         for rule in dns_rules:
-            if isinstance(rule, dict) and rule.get("server") in rcode_by_tag:
+            rule_server = rule.get("server") if isinstance(rule, dict) else None
+            if isinstance(rule_server, str) and rule_server in rcode_by_tag:
                 code = rcode_by_tag[rule.pop("server")]
                 rule["action"] = "predefined"
                 rule["rcode"] = code
         if default_rcode:
             dns_rules.append({"action": "predefined", "rcode": default_rcode})
-        if original_final in rcode_by_tag:
+        if original_final_tag in rcode_by_tag:
             dns.pop("final", None)
 
     tags = set()
