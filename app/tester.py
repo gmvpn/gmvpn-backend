@@ -23,6 +23,7 @@ from app.extended_protocols import (
     parse_extended_config,
     prepare_singbox_config,
     prepare_xray_config,
+    _normalize_probe_xray_dns,
 )
 
 
@@ -1460,8 +1461,15 @@ class ConfigTester:
         started = time.perf_counter()
 
         def resolve_after_xray_validation(validated_config):
-            outbound = validated_config["outbounds"][0]
-            settings = outbound.get("settings") or {}
+            outbounds = validated_config.get("outbounds") or []
+            proxy = next((
+                item for item in outbounds
+                if isinstance(item, dict) and item.get("protocol") not in {"freedom", "blackhole", "dns", "loopback"}
+            ), None)
+            if proxy is None or not proxy.get("tag"):
+                raise ValueError("Rendered Xray config has no proxy-capable outbound")
+            _normalize_probe_xray_dns(validated_config, proxy["tag"])
+            settings = proxy.get("settings") or {}
             target = (settings.get("vnext") or settings.get("servers") or [{}])[0]
             original_server = target["address"]
             resolved = self._resolve_server(original_server)
