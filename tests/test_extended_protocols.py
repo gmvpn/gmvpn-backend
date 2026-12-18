@@ -298,8 +298,9 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
         prepared = prepare_singbox_config(source, 23456)
         dns = prepared["dns"]
         self.assertEqual("gm-backend-remote-dns", dns["final"])
-        remote = dns["servers"][0]
+        remote = next(server for server in dns["servers"] if server["tag"] == dns["final"])
         self.assertEqual("https", remote["type"])
+        self.assertEqual("ipv4_only", dns["strategy"])
         self.assertEqual("1.1.1.1", remote["server"])
         self.assertEqual("proxy", remote["detour"])
         self.assertEqual("cloudflare-dns.com", remote["tls"]["server_name"])
