@@ -762,6 +762,13 @@ def _normalize_probe_xray_dns(config: dict, selected_outbound: str) -> None:
 def prepare_singbox_config(source: dict, local_port: int) -> dict:
     """Attach Probe's SOCKS inlet and endpoint selector without discarding config sections."""
     config = json.loads(json.dumps(source))
+    original_inbounds = config.get("inbounds") or []
+    if not isinstance(original_inbounds, list):
+        raise ValueError("Invalid Xray inbounds")
+    original_inbound_tags = {
+        item.get("tag") for item in original_inbounds
+        if isinstance(item, dict) and isinstance(item.get("tag"), str) and item.get("tag")
+    }
     outbounds = config.setdefault("outbounds", [])
     endpoints = config.get("endpoints") or []
     if not isinstance(outbounds, list) or not isinstance(endpoints, list):
@@ -893,6 +900,8 @@ def prepare_xray_config(source: dict, local_port: int) -> dict:
         dns_tag = "gm-backend-dns-module"
         if isinstance(dns, dict):
             dns["tag"] = dns_tag
+    if dns_tag in original_inbound_tags:
+        raise ValueError(f"Xray DNS inbound tag conflicts with imported inbound: {dns_tag}")
     config["inbounds"] = [{
         "tag": "gm-backend-socks-in", "listen": "127.0.0.1", "port": int(local_port),
         "protocol": "socks", "settings": {"auth": "noauth", "udp": True},
@@ -912,11 +921,20 @@ def prepare_xray_config(source: dict, local_port: int) -> dict:
         raw_tags = rule.get("inboundTag")
         if isinstance(raw_tags, str):
             if raw_tags != dns_tag:
-                rule["inboundTag"] = ["gm-backend-socks-in"]
+                replacement = (
+                    dns_tag if raw_tags in {"dns", "dns-module"} and raw_tags not in original_inbound_tags
+                    else "gm-backend-socks-in"
+                )
+                rule["inboundTag"] = [replacement]
         elif isinstance(raw_tags, list):
             mapped = []
             for tag in raw_tags:
-                replacement = tag if tag == dns_tag else "gm-backend-socks-in"
+                if tag == dns_tag:
+                    replacement = dns_tag
+                elif tag in {"dns", "dns-module"} and tag not in original_inbound_tags:
+                    replacement = dns_tag
+                else:
+                    replacement = "gm-backend-socks-in"
                 if replacement not in mapped:
                     mapped.append(replacement)
             rule["inboundTag"] = mapped
