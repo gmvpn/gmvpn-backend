@@ -1136,9 +1136,41 @@ def _ensure_probe_domain_resolver(config: dict, route: dict) -> str:
     return resolver_tag
 
 
+def _remap_singbox_inbound_matchers(
+    rules: object, original_inbound_tags: set[str], replacement_tag: str
+) -> None:
+    if rules is None or not original_inbound_tags:
+        return
+    if not isinstance(rules, list):
+        raise ValueError("Invalid sing-box inbound matcher rules")
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise ValueError("Invalid sing-box rule while remapping inbound tags")
+        raw = rule.get("inbound")
+        if isinstance(raw, str):
+            if raw in original_inbound_tags:
+                rule["inbound"] = replacement_tag
+        elif isinstance(raw, list):
+            mapped = []
+            for tag in raw:
+                replacement = replacement_tag if tag in original_inbound_tags else tag
+                if replacement not in mapped:
+                    mapped.append(replacement)
+            rule["inbound"] = mapped
+        elif raw is not None:
+            raise ValueError("Invalid sing-box inbound matcher")
+
+
 def prepare_singbox_config(source: dict, local_port: int) -> dict:
     """Attach Probe's SOCKS inlet and endpoint selector without discarding config sections."""
     config = json.loads(json.dumps(source))
+    original_inbounds = config.get("inbounds") or []
+    if not isinstance(original_inbounds, list):
+        raise ValueError("Invalid sing-box inbounds")
+    original_inbound_tags = {
+        item.get("tag") for item in original_inbounds
+        if isinstance(item, dict) and isinstance(item.get("tag"), str) and item.get("tag")
+    }
     outbounds = config.setdefault("outbounds", [])
     endpoints = config.get("endpoints") or []
     if not isinstance(outbounds, list) or not isinstance(endpoints, list):
@@ -1216,6 +1248,7 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
     rules = route.setdefault("rules", [])
     if not isinstance(rules, list):
         raise ValueError("Invalid sing-box route.rules")
+    _remap_singbox_inbound_matchers(rules, original_inbound_tags, "gm-backend-socks-in")
     rules.insert(0, {
         "inbound": ["gm-backend-socks-in"],
         "action": "route",
@@ -1226,6 +1259,7 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         dns = {}
     if not isinstance(dns, dict):
         raise ValueError("Invalid sing-box dns object")
+    _remap_singbox_inbound_matchers(dns.get("rules"), original_inbound_tags, "gm-backend-socks-in")
     _ensure_probe_singbox_dns(dns, selected, "gm-backend-socks-in")
     config["dns"] = dns
     current_final = route.get("final")
