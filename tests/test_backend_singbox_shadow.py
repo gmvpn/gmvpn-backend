@@ -12,6 +12,49 @@ class MultiCoreBackendTests(unittest.TestCase):
         tester.debug_enabled = False
         return tester
 
+    def test_resolver_rejects_known_carrier_dns_injection_answers(self):
+        tester = self.make_tester()
+
+        class Response:
+            status_code = 200
+            headers = {"Content-Type": "application/dns-json"}
+
+            def __init__(self, record_type):
+                self.record_type = record_type
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                if self.record_type == "A":
+                    return {
+                        "Status": 0,
+                        "Answer": [
+                            {"type": 1, "data": "10.10.34.36"},
+                            {"type": 1, "data": "203.0.113.53"},
+                        ],
+                    }
+                return {"Status": 0, "Answer": []}
+
+        with patch("app.tester.requests.get", side_effect=lambda _url, params, **_kwargs: Response(params["type"])):
+            self.assertEqual("203.0.113.53", tester._resolve_server("proxy.example"))
+
+    def test_singbox_static_host_pin_preserves_original_server_hostname(self):
+        config = {"dns": {"servers": []}}
+        outbound = {"type": "vless", "server": "proxy.example"}
+        ConfigTester._pin_singbox_hostname(config, "proxy.example", "203.0.113.53", outbound)
+
+        self.assertEqual("proxy.example", outbound["server"])
+        self.assertEqual("gm-backend-bootstrap-hosts", outbound["domain_resolver"]["server"])
+        hosts = config["dns"]["servers"][0]
+        self.assertEqual("hosts", hosts["type"])
+        self.assertEqual(["203.0.113.53"], hosts["predefined"]["proxy.example"])
+
+    def test_xray_static_host_pin_preserves_original_server_hostname(self):
+        config = {}
+        ConfigTester._pin_xray_hostname(config, "proxy.example", "203.0.113.53")
+        self.assertEqual("203.0.113.53", config["dns"]["hosts"]["proxy.example"])
+
     def test_singbox_remains_primary_for_supported_configs(self):
         tester = self.make_tester()
         expected = {
