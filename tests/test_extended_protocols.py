@@ -113,7 +113,7 @@ PersistentKeepalive = 25
         self.assertEqual(prepared["outbounds"][0]["server"], "node.example.com")
         self.assertEqual(
             prepared["outbounds"][1]["domain_resolver"]["server"],
-            "legacy-dns",
+            "gm-backend-bootstrap-dns",
         )
 
     def test_prepare_singbox_config_migrates_typed_legacy_dns_address(self):
