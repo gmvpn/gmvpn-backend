@@ -309,6 +309,44 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
         self.assertEqual("proxy", rules[0]["outboundTag"])
         self.assertEqual("dns-module", prepared["dns"]["tag"])
 
+    def test_prepare_singbox_config_moves_selector_default_off_direct(self):
+        source = {
+            "outbounds": [
+                {"type": "selector", "tag": "auto", "outbounds": ["direct", "proxy"], "default": "direct"},
+                {"type": "direct", "tag": "direct"},
+                {"type": "vless", "tag": "proxy", "server": "example.com", "server_port": 443},
+            ],
+            "route": {"final": "direct"},
+        }
+        prepared = prepare_singbox_config(source, 23456)
+        group = next(item for item in prepared["outbounds"] if item["tag"] == "auto")
+        self.assertEqual("proxy", group["default"])
+        self.assertEqual("auto", prepared["route"]["final"])
+        self.assertEqual("auto", prepared["route"]["rules"][0]["outbound"])
+
+    def test_prepare_singbox_config_urltest_excludes_direct_members(self):
+        source = {
+            "outbounds": [
+                {"type": "urltest", "tag": "auto", "outbounds": ["direct", "proxy"]},
+                {"type": "direct", "tag": "direct"},
+                {"type": "vless", "tag": "proxy", "server": "example.com", "server_port": 443},
+            ]
+        }
+        prepared = prepare_singbox_config(source, 23456)
+        group = next(item for item in prepared["outbounds"] if item["tag"] == "auto")
+        self.assertEqual(["proxy"], group["outbounds"])
+        self.assertEqual("auto", prepared["route"]["rules"][0]["outbound"])
+
+    def test_prepare_singbox_config_rejects_urltest_without_proxy_member(self):
+        source = {
+            "outbounds": [
+                {"type": "urltest", "tag": "auto", "outbounds": ["direct"]},
+                {"type": "direct", "tag": "direct"},
+            ]
+        }
+        with self.assertRaisesRegex(ValueError, "no proxy-capable members"):
+            prepare_singbox_config(source, 23456)
+
     def test_prepare_singbox_config_rejects_duplicate_outbound_tags(self):
         source = {"outbounds": [
             {"type": "direct", "tag": "same"},
