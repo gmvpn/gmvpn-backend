@@ -1015,6 +1015,77 @@ def _ensure_probe_singbox_dns(dns: dict, selected_outbound: str, inbound_tag: st
     dns.setdefault("strategy", "prefer_ipv4")
 
 
+def _singbox_server_hostname(value: object) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if "://" in raw:
+        host = urlsplit(raw).hostname
+        return host.lower() if host else None
+    if raw.startswith("[") and "]" in raw:
+        return raw[1:raw.index("]")].lower()
+    if raw.count(":") == 1:
+        raw = raw.rsplit(":", 1)[0]
+    return raw.rstrip(".").lower() or None
+
+
+def _ensure_probe_domain_resolver(config: dict, route: dict) -> str:
+    dns = config.setdefault("dns", {})
+    servers = dns.setdefault("servers", [])
+    if not isinstance(servers, list):
+        raise ValueError("Invalid sing-box dns.servers")
+    server_tags = {
+        server.get("tag") for server in servers
+        if isinstance(server, dict) and isinstance(server.get("tag"), str)
+    }
+    resolver_tag = route.get("default_domain_resolver")
+    if not isinstance(resolver_tag, str) or resolver_tag not in server_tags:
+        local_server = next((
+            server for server in servers
+            if isinstance(server, dict) and server.get("type") == "local"
+            and isinstance(server.get("tag"), str)
+        ), None)
+        if local_server:
+            resolver_tag = local_server["tag"]
+        else:
+            resolver_tag = _unique_probe_tag("gm-backend-bootstrap-dns", server_tags)
+            servers.append({"type": "local", "tag": resolver_tag})
+            server_tags.add(resolver_tag)
+        route["default_domain_resolver"] = resolver_tag
+
+    def needs_resolver(item: dict) -> bool:
+        host = _singbox_server_hostname(item.get("server"))
+        if host:
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                return True
+        for peer in item.get("peers") or []:
+            if not isinstance(peer, dict):
+                continue
+            endpoint = peer.get("server") or peer.get("endpoint") or peer.get("address")
+            host = _singbox_server_hostname(endpoint)
+            if host:
+                try:
+                    ipaddress.ip_address(host)
+                except ValueError:
+                    return True
+        return False
+
+    for collection_name in ("outbounds", "endpoints"):
+        for item in config.get(collection_name) or []:
+            if isinstance(item, dict) and needs_resolver(item):
+                current = item.get("domain_resolver")
+                if not isinstance(current, str) or current not in server_tags:
+                    item["domain_resolver"] = resolver_tag
+    for server in servers:
+        if isinstance(server, dict) and needs_resolver(server):
+            current = server.get("domain_resolver")
+            if not isinstance(current, str) or current not in server_tags:
+                server["domain_resolver"] = resolver_tag
+    return resolver_tag
+
+
 def prepare_singbox_config(source: dict, local_port: int) -> dict:
     """Attach Probe's SOCKS inlet and endpoint selector without discarding config sections."""
     config = json.loads(json.dumps(source))
@@ -1079,6 +1150,9 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         "listen": "127.0.0.1", "listen_port": int(local_port),
     }]
     route = config.setdefault("route", {})
+    if not isinstance(route, dict):
+        raise ValueError("Invalid sing-box route object")
+    _ensure_probe_domain_resolver(config, route)
     rules = route.setdefault("rules", [])
     if not isinstance(rules, list):
         raise ValueError("Invalid sing-box route.rules")
