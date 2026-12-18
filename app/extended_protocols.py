@@ -648,7 +648,12 @@ def _normalize_probe_singbox_groups(outbounds: list[dict], endpoint_tags: set[st
                 proxy_members.append(member)
         visiting.remove(tag)
         if not proxy_members:
-            raise ValueError(f"sing-box {kind} group {tag} has no proxy-capable members")
+            if kind == "urltest":
+                raise ValueError(f"sing-box urltest group {tag} has no proxy-capable members")
+            # A direct-only manual selector may be an intentional bypass group
+            # in the imported profile. Keep it intact but never select it for
+            # the Probe's forced proxy route.
+            return False
         # Probe must never select a direct/block/dns member, including from a
         # manual selector's saved default or its remaining selectable list.
         outbound["outbounds"] = proxy_members
