@@ -203,6 +203,17 @@ PersistentKeepalive = 25
         with self.assertRaisesRegex(ValueError, "Duplicate sing-box DNS server tag"):
             prepare_singbox_config(source, 2086)
 
+    def test_prepare_singbox_config_adds_action_to_legacy_dns_rule_without_server(self):
+        source = {
+            "outbounds": [{"type": "vless", "tag": "proxy", "server": "node.example.com"}],
+            "dns": {"rules": [{"domain_suffix": ["example.com"]}]},
+            "route": {"final": "proxy"},
+        }
+
+        prepared = prepare_singbox_config(source, 2086)
+
+        self.assertEqual(prepared["dns"]["rules"][0]["action"], "route")
+
     def test_prepare_singbox_config_migrates_typed_legacy_dns_address(self):
         source = {
             "outbounds": [{"type": "vless", "tag": "proxy", "server": "node.example.com"}],
