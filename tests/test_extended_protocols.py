@@ -73,6 +73,57 @@ PersistentKeepalive = 25
         self.assertEqual(prepared["inbounds"][0]["port"], 2081)
         self.assertEqual(prepared["routing"]["rules"][0]["outboundTag"], "gm-backend-masque")
 
+    def test_prepare_singbox_config_migrates_legacy_dns_and_adds_bootstrap_resolver(self):
+        source = {
+            "outbounds": [
+                {"type": "vless", "tag": "proxy", "server": "node.example.com", "server_port": 443},
+                {"type": "direct", "tag": "direct"},
+            ],
+            "dns": {
+                "servers": [{
+                    "tag": "legacy-remote",
+                    "address": "https://cloudflare-dns.com/dns-query",
+                    "detour": "direct",
+                }]
+            },
+            "route": {"final": "proxy"},
+        }
+
+        prepared = prepare_singbox_config(source, 2084)
+
+        remote = prepared["dns"]["servers"][0]
+        self.assertEqual(remote["type"], "https")
+        self.assertEqual(remote["server"], "cloudflare-dns.com")
+        self.assertEqual(remote["path"], "/dns-query")
+        self.assertNotIn("address", remote)
+        self.assertNotIn("detour", remote)
+        self.assertEqual(prepared["route"]["default_domain_resolver"], "gm-backend-bootstrap-dns")
+        self.assertEqual(
+            prepared["outbounds"][0]["domain_resolver"]["server"],
+            "gm-backend-bootstrap-dns",
+        )
+        self.assertEqual(prepared["outbounds"][0]["server"], "node.example.com")
+
+    def test_prepare_singbox_config_injects_new_format_doh_only_when_dns_missing(self):
+        source = {
+            "outbounds": [{
+                "type": "hysteria2", "tag": "proxy",
+                "server": "hy2.example.com", "server_port": 443,
+            }],
+            "route": {"final": "proxy"},
+        }
+
+        prepared = prepare_singbox_config(source, 2085)
+
+        servers = prepared["dns"]["servers"]
+        remote = next(item for item in servers if item["tag"] == "gm-backend-remote-dns")
+        self.assertEqual(remote["type"], "https")
+        self.assertEqual(remote["server"], "1.1.1.1")
+        self.assertEqual(remote["path"], "/dns-query")
+        self.assertEqual(remote["detour"], "proxy")
+        self.assertEqual(prepared["dns"]["final"], "gm-backend-remote-dns")
+        self.assertTrue(any(item["type"] == "local" for item in servers))
+
     def test_native_singbox_and_xray_json_are_classified(self):
         singbox = parse_extended_config('{"outbounds":[{"type":"tuic","tag":"proxy","server":"example.com","server_port":443}]}')
         xray = parse_extended_config('{"outbounds":[{"protocol":"vless","tag":"proxy","settings":{}}]}')
