@@ -573,6 +573,22 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
             for rule in rules
         ))
 
+    def test_prepare_singbox_config_avoids_socks_inbound_tag_collision(self):
+        source = {
+            "outbounds": [
+                {"type": "vless", "tag": "proxy", "server": "proxy.example.com", "server_port": 443},
+                {"type": "vless", "tag": "gm-backend-socks-in", "server": "other.example.com", "server_port": 443},
+            ],
+        }
+
+        prepared = prepare_singbox_config(source, 23456)
+
+        self.assertEqual("gm-backend-socks-in-2", prepared["inbounds"][0]["tag"])
+        self.assertEqual(
+            ["gm-backend-socks-in-2"],
+            prepared["route"]["rules"][0]["inbound"],
+        )
+
     def test_prepare_singbox_config_remaps_route_and_dns_inbound_matchers(self):
         source = {
             "inbounds": [{"type": "tun", "tag": "tun-in"}],
