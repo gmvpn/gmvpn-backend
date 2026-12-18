@@ -1133,10 +1133,23 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         endpoint_tags.append(tag)
     endpoint_tag_set = set(endpoint_tags)
     _normalize_probe_singbox_groups(outbounds, endpoint_tag_set)
-    selected = next((
-        outbound["tag"] for outbound in outbounds
-        if _is_probe_singbox_proxy_tag(outbound["tag"], outbounds, endpoint_tag_set)
-    ), None)
+    route = config.setdefault("route", {})
+    if not isinstance(route, dict):
+        raise ValueError("Invalid sing-box route object")
+    # Test the profile's actual default route when it is proxy-capable.
+    # Choosing the first proxy outbound can benchmark an unused node instead
+    # of the selector/urltest group configured as route.final.
+    preferred_final = route.get("final")
+    selected = (
+        preferred_final
+        if isinstance(preferred_final, str)
+        and preferred_final in outbound_tags
+        and _is_probe_singbox_proxy_tag(preferred_final, outbounds, endpoint_tag_set)
+        else next((
+            outbound["tag"] for outbound in outbounds
+            if _is_probe_singbox_proxy_tag(outbound["tag"], outbounds, endpoint_tag_set)
+        ), None)
+    )
     if selected is None and endpoint_tags:
         direct_tag = "gm-backend-direct"
         suffix = 2
@@ -1163,9 +1176,6 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         "type": "socks", "tag": "gm-backend-socks-in",
         "listen": "127.0.0.1", "listen_port": int(local_port),
     }]
-    route = config.setdefault("route", {})
-    if not isinstance(route, dict):
-        raise ValueError("Invalid sing-box route object")
     _ensure_probe_domain_resolver(config, route)
     rules = route.setdefault("rules", [])
     if not isinstance(rules, list):
