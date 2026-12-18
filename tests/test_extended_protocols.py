@@ -536,6 +536,60 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
         self.assertEqual("selected-group", prepared["route"]["rules"][0]["outbound"])
         self.assertEqual("selected-group", prepared["route"]["final"])
 
+    def test_prepare_singbox_config_adds_injection_fallback_to_existing_dns_catchall(self):
+        source = {
+            "outbounds": [
+                {"type": "vless", "tag": "proxy", "server": "proxy.example.com", "server_port": 443},
+            ],
+            "dns": {
+                "servers": [
+                    {"type": "udp", "tag": "user-primary", "server": "9.9.9.9", "server_port": 53},
+                    {"type": "https", "tag": "remote", "server": "1.1.1.1", "server_port": 443,
+                     "path": "/dns-query", "tls": {"enabled": True}},
+                ],
+                "final": "remote",
+                "rules": [
+                    {"domain_suffix": ["internal.example"], "action": "route", "server": "user-primary"},
+                    {"inbound": ["tun-in"], "action": "route", "server": "user-primary"},
+                ],
+            },
+            "route": {"final": "proxy"},
+        }
+
+        prepared = prepare_singbox_config(source, 23456)
+        rules = prepared["dns"]["rules"]
+        split_index = next(i for i, rule in enumerate(rules)
+                           if rule.get("domain_suffix") == ["internal.example"])
+        primary_index = next(i for i, rule in enumerate(rules)
+                             if rule.get("action") == "evaluate"
+                             and rule.get("server") == "user-primary"
+                             and not rule.get("match_response"))
+        self.assertLess(split_index, primary_index)
+        self.assertTrue(any(
+            rule.get("action") == "evaluate"
+            and str(rule.get("server", "")).startswith("gm-backend-dns-injection-fallback")
+            and rule.get("match_response")
+            for rule in rules
+        ))
+
+    def test_prepare_singbox_config_removes_legacy_per_rule_dns_strategy(self):
+        source = {
+            "outbounds": [{"type": "vless", "tag": "proxy", "server": "proxy.example.com", "server_port": 443}],
+            "dns": {
+                "servers": [{"type": "https", "tag": "remote", "server": "1.1.1.1", "server_port": 443}],
+                "final": "remote",
+                "rules": [{"domain_suffix": ["internal.example"], "action": "route",
+                           "server": "remote", "strategy": "ipv4_only"}],
+            },
+        }
+
+        prepared = prepare_singbox_config(source, 23456)
+
+        split_rule = next(rule for rule in prepared["dns"]["rules"]
+                          if rule.get("domain_suffix") == ["internal.example"])
+        self.assertNotIn("strategy", split_rule)
+        self.assertEqual("remote", split_rule["server"])
+
     def test_prepare_singbox_config_moves_selector_default_off_direct(self):
         source = {
             "outbounds": [
