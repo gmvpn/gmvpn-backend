@@ -838,7 +838,7 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
         remote = {
             "type": "https",
             "tag": "gm-backend-remote-dns",
-            "server": "1.1.1.1",
+            "server": "cloudflare-dns.com",
             "server_port": 443,
             "path": "/dns-query",
             "tls": {"enabled": True, "server_name": "cloudflare-dns.com"},
