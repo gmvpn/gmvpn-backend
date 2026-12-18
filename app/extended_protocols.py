@@ -709,6 +709,16 @@ def _endpoint_host(value: str) -> str:
     return value
 
 
+def _is_empty_direct_outbound(outbound: dict) -> bool:
+    for key, value in outbound.items():
+        if key in {"type", "tag"}:
+            continue
+        if isinstance(value, (dict, list)) and not value:
+            continue
+        return False
+    return True
+
+
 def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remote_dns: bool) -> None:
     dns = config.get("dns")
     if not isinstance(dns, dict):
@@ -764,7 +774,7 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
     empty_direct_tags = {
         item.get("tag") for item in outbounds
         if isinstance(item, dict) and item.get("type") == "direct"
-        and set(item.keys()).issubset({"type", "tag"}) and item.get("tag")
+        and _is_empty_direct_outbound(item) and item.get("tag")
     }
     for server in servers:
         if server.get("detour") in empty_direct_tags:
