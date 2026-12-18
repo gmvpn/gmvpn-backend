@@ -6,6 +6,8 @@ repository. Backend automation uses its built-in GITHUB_TOKEN.
 import json
 import logging
 import os
+import random
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -39,10 +41,43 @@ class ProbeGitHubQueue:
             "X-GitHub-Api-Version": "2022-11-28",
         }
         headers.update(kwargs.pop("headers", {}))
-        response = self.session.request(
-            method, f"{API}/repos/{self.repository}{path}",
-            headers=headers, timeout=(10, 30), **kwargs
-        )
+        url = f"{API}/repos/{self.repository}{path}"
+        # Only retry idempotent reads automatically. In particular, never
+        # blindly replay POST /issues: a timeout can happen after GitHub has
+        # created the Issue, and replaying it would create a duplicate batch.
+        retryable_method = method.upper() in {"GET", "HEAD", "OPTIONS"}
+        max_attempts = 4 if retryable_method else 1
+        response = None
+        for attempt in range(max_attempts):
+            try:
+                response = self.session.request(
+                    method, url, headers=headers, timeout=(10, 30), **kwargs
+                )
+            except requests.RequestException:
+                if attempt + 1 >= max_attempts:
+                    raise
+                delay = min(8.0, 0.75 * (2 ** attempt)) + random.uniform(0.0, 0.35)
+                LOG.warning(
+                    "Transient GitHub API network error method=%s path=%s attempt=%s/%s; retrying in %.2fs",
+                    method, path, attempt + 1, max_attempts, delay,
+                )
+                time.sleep(delay)
+                continue
+            retry_status = response.status_code in {429, 500, 502, 503, 504}
+            if retryable_method and retry_status and attempt + 1 < max_attempts:
+                retry_after = response.headers.get("Retry-After")
+                try:
+                    delay = min(10.0, max(0.0, float(retry_after))) if retry_after else min(8.0, 0.75 * (2 ** attempt))
+                except (TypeError, ValueError):
+                    delay = min(8.0, 0.75 * (2 ** attempt))
+                delay += random.uniform(0.0, 0.35)
+                LOG.warning(
+                    "Transient GitHub API response method=%s path=%s status=%s attempt=%s/%s; retrying in %.2fs",
+                    method, path, response.status_code, attempt + 1, max_attempts, delay,
+                )
+                time.sleep(delay)
+                continue
+            break
         try:
             response.raise_for_status()
         except requests.HTTPError as exc:
