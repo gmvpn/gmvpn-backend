@@ -99,6 +99,8 @@ PersistentKeepalive = 25
         self.assertEqual(remote["path"], "/dns-query")
         self.assertNotIn("address", remote)
         self.assertNotIn("detour", remote)
+        self.assertEqual(remote["domain_resolver"]["server"], "gm-backend-bootstrap-dns")
+        self.assertEqual(prepared["dns"]["final"], "legacy-remote")
         self.assertEqual(prepared["route"]["default_domain_resolver"], "gm-backend-bootstrap-dns")
         self.assertEqual(
             prepared["outbounds"][0]["domain_resolver"]["server"],
@@ -109,6 +111,31 @@ PersistentKeepalive = 25
             prepared["outbounds"][1]["domain_resolver"]["server"],
             "legacy-dns",
         )
+
+    def test_prepare_singbox_config_migrates_typed_legacy_dns_address(self):
+        source = {
+            "outbounds": [{"type": "vless", "tag": "proxy", "server": "node.example.com"}],
+            "dns": {
+                "servers": [{
+                    "type": "https",
+                    "tag": "legacy-https",
+                    "address": "https://dns.google/dns-query",
+                    "address_resolver": "legacy-bootstrap",
+                    "address_strategy": "prefer_ipv6",
+                }]
+            },
+            "route": {"final": "proxy"},
+        }
+
+        prepared = prepare_singbox_config(source, 2086)
+        server = prepared["dns"]["servers"][0]
+        self.assertEqual(server["type"], "https")
+        self.assertEqual(server["server"], "dns.google")
+        self.assertEqual(server["path"], "/dns-query")
+        self.assertEqual(server["domain_resolver"]["server"], "legacy-bootstrap")
+        self.assertEqual(server["domain_resolver"]["strategy"], "prefer_ipv6")
+        self.assertNotIn("address", server)
+        self.assertEqual(prepared["dns"]["final"], "legacy-https")
 
     def test_prepare_singbox_config_injects_new_format_doh_only_when_dns_missing(self):
         source = {
