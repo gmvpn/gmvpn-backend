@@ -640,6 +640,10 @@ def _legacy_dns_server(value, index: int) -> dict:
             return item
         if not address:
             raise ValueError(f"Legacy DNS server at index {index} has no address/type")
+        if address_resolver and not item.get("domain_resolver"):
+            item["domain_resolver"] = {"server": address_resolver}
+            if address_strategy:
+                item["domain_resolver"]["strategy"] = address_strategy
     elif isinstance(value, str):
         item = {}
         address = value.strip()
