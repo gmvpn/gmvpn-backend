@@ -327,6 +327,31 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
             prepared["route"]["default_domain_resolver"],
         )
 
+    def test_prepare_singbox_config_preserves_default_resolver_options(self):
+        source = {
+            "outbounds": [{"type": "vless", "tag": "proxy", "server": "example.com"}],
+            "dns": {"servers": [{"type": "local", "tag": "local-dns"}]},
+            "route": {
+                "final": "proxy",
+                "default_domain_resolver": {
+                    "server": "local-dns",
+                    "strategy": "prefer_ipv6",
+                    "timeout": "2s",
+                    "client_subnet": "1.1.1.1",
+                },
+            },
+        }
+        prepared = prepare_singbox_config(source, 23458)
+        self.assertEqual(
+            {
+                "server": "local-dns",
+                "strategy": "prefer_ipv6",
+                "timeout": "2s",
+                "client_subnet": "1.1.1.1",
+            },
+            prepared["route"]["default_domain_resolver"],
+        )
+
     def test_prepare_singbox_config_uses_secure_doh_default_over_plain_udp_dns(self):
         source = {
             "outbounds": [{"type": "vless", "tag": "proxy", "server": "example.com"}],
