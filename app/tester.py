@@ -146,6 +146,19 @@ def _diagnostic_core_summary(core_name, config):
     except Exception as exc:
         return {"summary_error": f"{type(exc).__name__}: {exc}"}
 
+
+def _diagnose_tcp_reachability(host, port, timeout=2.0):
+    """Best-effort TCP reachability diagnostic; never raises into the test path."""
+    started = time.monotonic()
+    try:
+        with socket.create_connection((str(host), int(port)), timeout=max(0.2, min(float(timeout), 3.0))):
+            return {"tcp_reachable": True, "tcp_error": None,
+                    "tcp_elapsed_ms": round((time.monotonic() - started) * 1000, 1)}
+    except Exception as exc:
+        return {"tcp_reachable": False,
+                "tcp_error": f"{type(exc).__name__}: {exc}",
+                "tcp_elapsed_ms": round((time.monotonic() - started) * 1000, 1)}
+
 class DNSResolutionError(RuntimeError):
     """DoH infrastructure failure; must not count as a bad proxy config."""
 
@@ -1430,6 +1443,8 @@ class ConfigTester:
                     visit(server.get("detour"))
 
             resolved_count = 0
+            literal_ip_count = 0
+            hostname_count = 0
             unresolved = []
             seen_hosts = set()
             for hostname, resolver_target in targets:
@@ -1438,9 +1453,10 @@ class ConfigTester:
                 seen_hosts.add(hostname)
                 try:
                     ipaddress.ip_address(hostname)
+                    literal_ip_count += 1
                     continue
                 except ValueError:
-                    pass
+                    hostname_count += 1
                 try:
                     resolved = self._resolve_server(hostname)
                 except DNSResolutionError as exc:
@@ -1457,6 +1473,12 @@ class ConfigTester:
                 resolved_count += 1
                 if self.debug_enabled:
                     port = resolver_target.get("server_port") or resolver_target.get("port")
+                    diagnostic = {}
+                    if port:
+                        try:
+                            diagnostic = _diagnose_tcp_reachability(resolved, port)
+                        except Exception as exc:  # diagnostics must not affect verdicts
+                            diagnostic = {"tcp_diagnostic_error": f"{type(exc).__name__}: {exc}"}
                     _tester_debug(
                         "PROXY_SERVER_TCP_DIAGNOSTIC",
                         test_id=test_id,
@@ -1464,11 +1486,12 @@ class ConfigTester:
                         hostname=hostname,
                         server=resolved,
                         port=port,
-                        **(_diagnose_tcp_reachability(resolved, port) if port else {}),
+                        **diagnostic,
                     )
-            if targets and resolved_count == 0:
+            if hostname_count and resolved_count == 0:
                 raise DNSResolutionError(
-                    "Unable to pin any selected sing-box proxy hostname; unresolved=" + ",".join(unresolved)
+                    "Unable to resolve any selected sing-box proxy hostname; unresolved="
+                    + (",".join(unresolved) if unresolved else "<none recorded>")
                 )
             _tester_debug(
                 "SINGBOX_PROXY_HOSTS_PINNED",
@@ -1476,6 +1499,8 @@ class ConfigTester:
                 selected_tag=selected_tag,
                 target_count=len(targets),
                 resolved_count=resolved_count,
+                literal_ip_count=literal_ip_count,
+                hostname_count=hostname_count,
                 unresolved_count=len(unresolved),
             )
             return validated_config
