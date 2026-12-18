@@ -633,6 +633,8 @@ def _legacy_dns_server(value, index: int) -> dict:
         address_resolver = item.pop("address_resolver", None)
         address_strategy = item.pop("address_strategy", None)
         if item.get("type"):
+            if isinstance(item.get("domain_resolver"), str):
+                item["domain_resolver"] = {"server": item["domain_resolver"]}
             if address_resolver and not item.get("domain_resolver"):
                 item["domain_resolver"] = {"server": address_resolver}
                 if address_strategy:
@@ -640,6 +642,8 @@ def _legacy_dns_server(value, index: int) -> dict:
             return item
         if not address:
             raise ValueError(f"Legacy DNS server at index {index} has no address/type")
+        if isinstance(item.get("domain_resolver"), str):
+            item["domain_resolver"] = {"server": item["domain_resolver"]}
         if address_resolver and not item.get("domain_resolver"):
             item["domain_resolver"] = {"server": address_resolver}
             if address_strategy:
@@ -745,7 +749,11 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
             continue
         host = outbound.get("server")
         if host and not _is_ip_literal(host):
-            outbound.setdefault("domain_resolver", {"server": bootstrap_tag, "strategy": "prefer_ipv4"})
+            resolver = outbound.get("domain_resolver")
+            if isinstance(resolver, str):
+                outbound["domain_resolver"] = {"server": resolver}
+            elif not resolver:
+                outbound["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
 
     for endpoint in config.get("endpoints") or []:
         if not isinstance(endpoint, dict):
@@ -762,7 +770,11 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
                     host = address.rsplit(":", 1)[0]
                 has_domain = has_domain or not _is_ip_literal(host)
         if has_domain:
-            endpoint.setdefault("domain_resolver", {"server": bootstrap_tag, "strategy": "prefer_ipv4"})
+            resolver = endpoint.get("domain_resolver")
+            if isinstance(resolver, str):
+                endpoint["domain_resolver"] = {"server": resolver}
+            elif not resolver:
+                endpoint["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
 
     dns["servers"] = servers
     config["dns"] = dns
