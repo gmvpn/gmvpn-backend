@@ -1323,14 +1323,17 @@ class ConfigTester:
             def resolve_native_targets(validated_config):
                 for outbound in validated_config.get("outbounds", []):
                     server = outbound.get("server")
-                    port = outbound.get("server_port")
                     if server and outbound.get("type") not in {"direct", "block", "dns"}:
-                        outbound["server"] = self._resolve_server(server)
+                        hostname = self._extract_endpoint_host(server)
+                        resolved = self._resolve_server(hostname)
+                        self._pin_singbox_hostname(validated_config, hostname, resolved, outbound)
                 for endpoint in validated_config.get("endpoints", []):
                     for peer in endpoint.get("peers", []):
                         server = peer.get("address")
                         if server:
-                            peer["address"] = self._resolve_server(server)
+                            hostname = self._extract_endpoint_host(server)
+                            resolved = self._resolve_server(hostname)
+                            self._pin_singbox_hostname(validated_config, hostname, resolved, endpoint)
                 return validated_config
 
             result = self._run_singbox_probe(
@@ -1354,15 +1357,17 @@ class ConfigTester:
         def resolve_after_singbox_validation(validated_config):
             outbound = validated_config["outbounds"][0]
             original_server = outbound["server"]
-            outbound["server"] = self._resolve_server(original_server)
+            hostname = self._extract_endpoint_host(original_server)
+            resolved = self._resolve_server(hostname)
+            self._pin_singbox_hostname(validated_config, hostname, resolved, outbound)
             if self.debug_enabled:
                 _tester_debug(
                     "PROXY_SERVER_TCP_DIAGNOSTIC",
                     test_id=test_id,
                     core="sing-box",
-                    server=outbound["server"],
+                    server=resolved,
                     port=outbound["server_port"],
-                    **_diagnose_tcp_reachability(outbound["server"], outbound["server_port"]),
+                    **_diagnose_tcp_reachability(resolved, outbound["server_port"]),
                 )
             return validated_config
 
@@ -1400,12 +1405,18 @@ class ConfigTester:
                     settings = outbound.get("settings") or {}
                     targets = settings.get("vnext") or settings.get("servers") or []
                     for target in targets:
-                        if target.get("address"):
-                            target["address"] = self._resolve_server(target["address"])
+                        hostname = target.get("address")
+                        if hostname:
+                            self._pin_xray_hostname(
+                                validated_config, hostname, self._resolve_server(hostname)
+                            )
                     if outbound.get("protocol") == "masque":
-                        masque_settings = settings
-                        if masque_settings.get("address"):
-                            masque_settings["address"] = self._resolve_server(masque_settings["address"])
+                        address = settings.get("address")
+                        if address:
+                            hostname = self._extract_endpoint_host(address)
+                            self._pin_xray_hostname(
+                                validated_config, hostname, self._resolve_server(hostname)
+                            )
                 return validated_config
 
             result = self._run_singbox_probe(
@@ -1433,12 +1444,13 @@ class ConfigTester:
             settings = outbound.get("settings") or {}
             target = (settings.get("vnext") or settings.get("servers") or [{}])[0]
             original_server = target["address"]
-            target["address"] = self._resolve_server(original_server)
+            resolved = self._resolve_server(original_server)
+            self._pin_xray_hostname(validated_config, original_server, resolved)
             if self.debug_enabled:
                 _tester_debug(
                     "PROXY_SERVER_TCP_DIAGNOSTIC", test_id=test_id, core="xray",
-                    server=target["address"], port=target["port"],
-                    **_diagnose_tcp_reachability(target["address"], target["port"]),
+                    server=resolved, port=target["port"],
+                    **_diagnose_tcp_reachability(resolved, target["port"]),
                 )
             return validated_config
 
