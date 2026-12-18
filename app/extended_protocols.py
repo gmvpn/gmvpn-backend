@@ -617,6 +617,466 @@ def parse_extended_config(raw: str):
 
 
 
+def _is_ip_literal(value: str) -> bool:
+    host = str(value or "").strip().strip("[]").split("%", 1)[0]
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def _legacy_dns_server(value, index: int) -> dict:
+    if isinstance(value, dict):
+        item = dict(value)
+        address = item.pop("address", None)
+        address_resolver = item.pop("address_resolver", None)
+        address_strategy = item.pop("address_strategy", None)
+        if item.get("type"):
+            if address and not item.get("server"):
+                legacy_item = dict(item)
+                legacy_item.pop("type", None)
+                legacy_item["address"] = address
+                migrated = _legacy_dns_server(legacy_item, index)
+                migrated["type"] = item["type"]
+                if address_resolver and not migrated.get("domain_resolver"):
+                    migrated["domain_resolver"] = {"server": address_resolver}
+                    if address_strategy:
+                        migrated["domain_resolver"]["strategy"] = address_strategy
+                return migrated
+            addressless_types = {
+                "local", "fakeip", "hosts", "dhcp", "mdns", "tailscale",
+                "openconnect", "openvpn", "ikev2", "sstp", "resolved",
+            }
+            if item.get("type") not in addressless_types and not item.get("server"):
+                raise ValueError(f"Typed DNS server at index {index} has no server address")
+            if isinstance(item.get("domain_resolver"), str):
+                item["domain_resolver"] = {"server": item["domain_resolver"]}
+            if address_resolver and not item.get("domain_resolver"):
+                item["domain_resolver"] = {"server": address_resolver}
+                if address_strategy:
+                    item["domain_resolver"]["strategy"] = address_strategy
+            elif address_strategy and isinstance(item.get("domain_resolver"), dict):
+                item["domain_resolver"].setdefault("strategy", address_strategy)
+            item.pop("address", None)
+            return item
+        if not address:
+            raise ValueError(f"Legacy DNS server at index {index} has no address/type")
+        if isinstance(item.get("domain_resolver"), str):
+            item["domain_resolver"] = {"server": item["domain_resolver"]}
+        if address_resolver and not item.get("domain_resolver"):
+            item["domain_resolver"] = {"server": address_resolver}
+            if address_strategy:
+                item["domain_resolver"]["strategy"] = address_strategy
+    elif isinstance(value, str):
+        item = {}
+        address = value.strip()
+    else:
+        raise ValueError(f"Invalid DNS server at index {index}")
+
+    if not address:
+        raise ValueError(f"Legacy DNS server at index {index} has an empty address")
+    tag = item.get("tag") or f"gm-legacy-dns-{index}"
+    if address.lower() == "local":
+        item.update({"type": "local", "tag": tag, "prefer_go": True})
+        return item
+    if address.lower() == "fakeip":
+        item.update({"type": "fakeip", "tag": tag})
+        return item
+
+    # urlsplit interprets an unbracketed IPv6 literal beginning with a
+    # hexadecimal label (for example abcd::1) as a URI scheme. Detect IPs first.
+    try:
+        literal = ipaddress.ip_address(address.strip("[]").split("%", 1)[0])
+    except ValueError:
+        literal = None
+    if literal is not None:
+        item.update({"type": "udp", "tag": tag, "server": str(literal)})
+        return item
+
+    parsed = urlsplit(address)
+    scheme = (parsed.scheme or "").lower()
+    if scheme == "dhcp":
+        interface = parsed.hostname
+        item.update({"type": "dhcp", "tag": tag})
+        if interface and interface.lower() != "auto":
+            item["interface"] = interface
+        return item
+    if scheme == "rcode":
+        code = {
+            "success": "NOERROR",
+            "format_error": "FORMERR",
+            "server_failure": "SERVFAIL",
+            "name_error": "NXDOMAIN",
+            "not_implemented": "NOTIMP",
+            "refused": "REFUSED",
+        }.get((parsed.netloc or parsed.path).strip("/").lower())
+        if not code:
+            raise UnsupportedConfigFormatError(f"Unsupported legacy DNS rcode: {address}")
+        return {"tag": tag, "_gm_legacy_rcode": code}
+
+    allowed = {"", "udp", "tcp", "tls", "https", "quic", "h3"}
+    if scheme not in allowed:
+        raise UnsupportedConfigFormatError(f"Unsupported legacy DNS scheme: {scheme}")
+    kind = scheme or "udp"
+    host = parsed.hostname if scheme else address
+    if not host:
+        raise ValueError(f"Legacy DNS server address has no host: {address}")
+    port = parsed.port or (853 if kind in {"tls", "quic"} else 443 if kind in {"https", "h3"} else 53)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"Invalid legacy DNS port: {port}")
+    item.update({"type": kind, "tag": tag, "server": host})
+    if parsed.port or kind in {"tls", "https", "h3"}:
+        item["server_port"] = port
+    if kind in {"https", "h3"}:
+        item["path"] = parsed.path or "/dns-query"
+        if parsed.query:
+            item["path"] += "?" + parsed.query
+    if kind in {"tls", "https", "h3"} and not item.get("tls"):
+        tls = {"enabled": True}
+        if not _is_ip_literal(host):
+            tls["server_name"] = host
+        item["tls"] = tls
+    return item
+
+
+def _endpoint_host(value: str) -> str:
+    value = (value or "").strip()
+    if value.startswith("[") and "]" in value:
+        return value[1:value.index("]")]
+    if value.count(":") == 1 and value.rsplit(":", 1)[1].isdigit():
+        return value.rsplit(":", 1)[0]
+    return value
+
+
+def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remote_dns: bool) -> None:
+    dns = config.get("dns")
+    if not isinstance(dns, dict):
+        dns = {}
+    raw_servers = dns.get("servers") or []
+    if not isinstance(raw_servers, list):
+        raise ValueError("Invalid sing-box dns.servers")
+    had_user_servers = bool(raw_servers)
+    servers = [_legacy_dns_server(value, index) for index, value in enumerate(raw_servers)]
+
+    legacy_fakeip = dns.pop("fakeip", None)
+    if isinstance(legacy_fakeip, dict):
+        fake_server = next((item for item in servers if item.get("type") == "fakeip"), None)
+        if fake_server is not None:
+            for key in ("inet4_range", "inet6_range"):
+                if key in legacy_fakeip:
+                    fake_server.setdefault(key, legacy_fakeip[key])
+
+    rcode_by_tag = {
+        item.get("tag"): item["_gm_legacy_rcode"]
+        for item in servers if item.get("_gm_legacy_rcode") and item.get("tag")
+    }
+    original_final = dns.get("final")
+    original_final_tag = original_final if isinstance(original_final, str) else None
+    first_rcode = servers[0].get("_gm_legacy_rcode") if servers else None
+    default_rcode = rcode_by_tag.get(original_final_tag)
+    if default_rcode is None and not original_final_tag:
+        default_rcode = first_rcode
+    if rcode_by_tag:
+        servers = [item for item in servers if not item.get("_gm_legacy_rcode")]
+        dns_rules = dns.setdefault("rules", [])
+        if not isinstance(dns_rules, list):
+            raise ValueError("Invalid sing-box dns.rules")
+        for rule in dns_rules:
+            rule_server = rule.get("server") if isinstance(rule, dict) else None
+            if isinstance(rule_server, str) and rule_server in rcode_by_tag:
+                code = rcode_by_tag[rule.pop("server")]
+                rule["action"] = "predefined"
+                rule["rcode"] = code
+        if default_rcode:
+            dns_rules.append({"action": "predefined", "rcode": default_rcode})
+        if original_final_tag in rcode_by_tag:
+            dns.pop("final", None)
+
+    tags = set()
+    for index, item in enumerate(servers):
+        tag = item.get("tag")
+        if not tag:
+            base = f"gm-backend-dns-{index + 1}"
+            tag = base
+            suffix = 2
+            while tag in tags:
+                tag = f"{base}-{suffix}"
+                suffix += 1
+            item["tag"] = tag
+        elif tag in tags:
+            raise ValueError(f"Duplicate sing-box DNS server tag: {tag}")
+        tags.add(tag)
+    first_user_server_tag = servers[0]["tag"] if servers else None
+
+    local = next((item for item in servers if item.get("type") == "local" and item.get("tag")), None)
+    if local is None:
+        bootstrap_tag = "gm-backend-bootstrap-dns"
+        suffix = 2
+        while bootstrap_tag in tags:
+            bootstrap_tag = f"gm-backend-bootstrap-dns-{suffix}"
+            suffix += 1
+        local = {"type": "local", "tag": bootstrap_tag, "prefer_go": True}
+        servers.append(local)
+        tags.add(bootstrap_tag)
+    else:
+        bootstrap_tag = local["tag"]
+        local.setdefault("prefer_go", True)
+
+    if add_remote_dns and not had_user_servers:
+        detour = remote_dns_detour or (config.get("route") or {}).get("final")
+        remote = {
+            "type": "https",
+            "tag": "gm-backend-remote-dns",
+            "server": "cloudflare-dns.com",
+            "server_port": 443,
+            "path": "/dns-query",
+            "tls": {"enabled": True, "server_name": "cloudflare-dns.com"},
+        }
+        if detour:
+            remote["detour"] = detour
+        servers.append(remote)
+        tags.add(remote["tag"])
+        dns.setdefault("final", remote["tag"])
+
+    outbounds = config.get("outbounds") or []
+    for server in servers:
+        host = server.get("server")
+        if host and not _is_ip_literal(host):
+            resolver = server.get("domain_resolver")
+            if isinstance(resolver, str):
+                resolver_tag = resolver if resolver in tags else bootstrap_tag
+                server["domain_resolver"] = {"server": resolver_tag, "strategy": "prefer_ipv4"}
+            elif isinstance(resolver, dict):
+                if not isinstance(resolver.get("server"), str) or resolver.get("server") not in tags:
+                    resolver["server"] = bootstrap_tag
+                resolver.setdefault("strategy", "prefer_ipv4")
+            else:
+                server["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
+
+    for dns_rule in dns.get("rules") or []:
+        if not isinstance(dns_rule, dict) or dns_rule.get("action"):
+            continue
+        if dns_rule.get("rcode"):
+            dns_rule["action"] = "predefined"
+        elif dns_rule.get("server"):
+            dns_rule["action"] = "route"
+        elif any(key in dns_rule for key in ("disable_cache", "rewrite_ttl", "client_subnet")):
+            dns_rule["action"] = "route-options"
+        else:
+            dns_rule["action"] = "route"
+
+    route = config.get("route")
+    if not isinstance(route, dict):
+        route = {}
+        config["route"] = route
+    for route_rule in route.get("rules") or []:
+        if isinstance(route_rule, dict) and not route_rule.get("action") and route_rule.get("outbound"):
+            route_rule["action"] = "route"
+    current_resolver = route.get("default_domain_resolver")
+    if isinstance(current_resolver, dict):
+        resolver_tag = current_resolver.get("server")
+        if not resolver_tag or resolver_tag not in tags:
+            current_resolver["server"] = bootstrap_tag
+        current_resolver.setdefault("strategy", "prefer_ipv4")
+    elif not current_resolver or current_resolver not in tags:
+        route["default_domain_resolver"] = bootstrap_tag
+    current_final = dns.get("final")
+    if isinstance(current_final, dict):
+        current_final = current_final.get("server")
+        dns["final"] = current_final
+    if not isinstance(current_final, str) or not current_final or current_final not in tags:
+        dns["final"] = first_user_server_tag or (
+            "gm-backend-remote-dns" if "gm-backend-remote-dns" in tags else bootstrap_tag
+        )
+
+    dns_rules = dns.get("rules") or []
+    if not isinstance(dns_rules, list):
+        raise ValueError("Invalid sing-box dns.rules")
+    for index, dns_rule in enumerate(dns_rules):
+        if not isinstance(dns_rule, dict) or dns_rule.get("action") != "route":
+            continue
+        server_tag = dns_rule.get("server")
+        if server_tag and (not isinstance(server_tag, str) or server_tag not in tags):
+            raise ValueError(
+                f"Sing-box DNS rule at index {index} references missing server tag: {server_tag}"
+            )
+
+    for outbound in outbounds:
+        if not isinstance(outbound, dict):
+            continue
+        host = outbound.get("server")
+        if host and not _is_ip_literal(host):
+            resolver = outbound.get("domain_resolver")
+            if isinstance(resolver, str):
+                outbound["domain_resolver"] = {
+                    "server": resolver if resolver in tags else bootstrap_tag,
+                    "strategy": "prefer_ipv4",
+                }
+            elif isinstance(resolver, dict):
+                if not isinstance(resolver.get("server"), str) or resolver.get("server") not in tags:
+                    resolver["server"] = bootstrap_tag
+                resolver.setdefault("strategy", "prefer_ipv4")
+            else:
+                outbound["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
+
+    for endpoint in config.get("endpoints") or []:
+        if not isinstance(endpoint, dict):
+            continue
+        peers = endpoint.get("peers") or []
+        has_domain = False
+        for peer in peers:
+            address = str((peer or {}).get("address") or "")
+            host = _endpoint_host(address)
+            if host:
+                has_domain = has_domain or not _is_ip_literal(host)
+        if has_domain:
+            resolver = endpoint.get("domain_resolver")
+            if isinstance(resolver, str):
+                endpoint["domain_resolver"] = {
+                    "server": resolver if resolver in tags else bootstrap_tag,
+                    "strategy": "prefer_ipv4",
+                }
+            elif isinstance(resolver, dict):
+                if not isinstance(resolver.get("server"), str) or resolver.get("server") not in tags:
+                    resolver["server"] = bootstrap_tag
+                resolver.setdefault("strategy", "prefer_ipv4")
+            else:
+                endpoint["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
+
+    outbound_tags = {
+        item.get("tag") for item in outbounds
+        if isinstance(item, dict) and isinstance(item.get("tag"), str) and item.get("tag")
+    }
+    for index, server in enumerate(servers):
+        detour = server.get("detour")
+        if detour and (not isinstance(detour, str) or detour not in outbound_tags):
+            raise ValueError(
+                f"Sing-box DNS server at index {index} references missing outbound detour: {detour}"
+            )
+
+    def normalize_domain_resolver(item: dict) -> None:
+        resolver = item.get("domain_resolver")
+        if isinstance(resolver, str):
+            item["domain_resolver"] = {
+                "server": resolver if resolver in tags else bootstrap_tag,
+                "strategy": "prefer_ipv4",
+            }
+        elif isinstance(resolver, dict):
+            if not isinstance(resolver.get("server"), str) or resolver.get("server") not in tags:
+                resolver["server"] = bootstrap_tag
+            resolver.setdefault("strategy", "prefer_ipv4")
+
+    for item in servers + outbounds + (config.get("endpoints") or []):
+        if isinstance(item, dict):
+            normalize_domain_resolver(item)
+
+    dns["servers"] = servers
+    config["dns"] = dns
+
+
+def _normalize_singbox_proxy_groups(outbounds: list[dict], endpoint_tags: set[str]) -> None:
+    by_tag = {
+        item.get("tag"): item for item in outbounds
+        if isinstance(item, dict) and item.get("tag")
+    }
+
+    def is_proxy(tag: str, visiting: set[str]) -> bool:
+        if tag in endpoint_tags:
+            return True
+        outbound = by_tag.get(tag)
+        if not isinstance(outbound, dict):
+            return False
+        kind = str(outbound.get("type") or "").lower()
+        if kind in {"direct", "block", "dns"}:
+            return False
+        if kind not in {"selector", "urltest"}:
+            return True
+        if tag in visiting:
+            return False
+        visiting.add(tag)
+        members = outbound.get("outbounds") or []
+        if not isinstance(members, list) or not members:
+            raise ValueError(f"Invalid or empty sing-box {kind} group members: {tag}")
+        for member in members:
+            if not isinstance(member, str) or (member not in by_tag and member not in endpoint_tags):
+                raise ValueError(f"sing-box {kind} group {tag} references missing outbound: {member}")
+        proxy_members = [member for member in members if is_proxy(member, visiting)]
+        if kind == "selector":
+            if proxy_members and outbound.get("default") not in proxy_members:
+                outbound["default"] = proxy_members[0]
+        else:
+            if not proxy_members:
+                raise ValueError(f"sing-box urltest group {tag} has no proxy-capable members")
+            outbound["outbounds"] = proxy_members
+        visiting.remove(tag)
+        return bool(proxy_members)
+
+    for tag in list(by_tag):
+        is_proxy(tag, set())
+
+
+def _is_singbox_proxy_tag(outbounds: list[dict], tag: object, endpoint_tags: set[str]) -> bool:
+    if not isinstance(tag, str) or not tag:
+        return False
+    by_tag = {
+        item.get("tag"): item for item in outbounds
+        if isinstance(item, dict) and item.get("tag")
+    }
+
+    def walk(current: str, visiting: set[str]) -> bool:
+        if current in endpoint_tags:
+            return True
+        outbound = by_tag.get(current)
+        if not isinstance(outbound, dict):
+            return False
+        kind = str(outbound.get("type") or "").lower()
+        if kind in {"direct", "block", "dns"}:
+            return False
+        if kind not in {"selector", "urltest"}:
+            return True
+        if current in visiting:
+            return False
+        visiting.add(current)
+        members = outbound.get("outbounds") or []
+        result = any(isinstance(member, str) and walk(member, visiting) for member in members)
+        visiting.remove(current)
+        return result
+
+    return tag in by_tag and walk(tag, set())
+
+
+def _select_singbox_proxy_outbound(outbounds: list[dict], endpoint_tags: set[str]) -> str | None:
+    _normalize_singbox_proxy_groups(outbounds, endpoint_tags)
+
+    def is_proxy(tag: str, visiting: set[str]) -> bool:
+        if tag in endpoint_tags:
+            return True
+        outbound = next((item for item in outbounds
+                         if isinstance(item, dict) and item.get("tag") == tag), None)
+        if not isinstance(outbound, dict):
+            return False
+        kind = str(outbound.get("type") or "").lower()
+        if kind in {"direct", "block", "dns"}:
+            return False
+        if kind not in {"selector", "urltest"}:
+            return True
+        if tag in visiting:
+            return False
+        visiting.add(tag)
+        members = outbound.get("outbounds") or []
+        result = any(isinstance(member, str) and is_proxy(member, visiting) for member in members)
+        visiting.remove(tag)
+        return result
+
+    for outbound in outbounds:
+        if isinstance(outbound, dict):
+            tag = outbound.get("tag")
+            if isinstance(tag, str) and tag and is_proxy(tag, set()):
+                return tag
+    return None
+
+
 def prepare_singbox_config(source: dict, local_port: int) -> dict:
     """Attach Probe's SOCKS inlet and endpoint selector without discarding config sections."""
     config = json.loads(json.dumps(source))
@@ -626,28 +1086,49 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         raise ValueError("Invalid sing-box outbounds/endpoints")
     if not outbounds and not endpoints:
         raise ValueError("Native sing-box config has no usable outbound or endpoint")
-    selected = None
+    outbound_tags = set()
     for index, outbound in enumerate(outbounds):
         if not isinstance(outbound, dict) or not outbound.get("type"):
             raise ValueError(f"Invalid sing-box outbound at index {index}")
-        outbound.setdefault("tag", f"gm-native-out-{index}")
-        if selected is None and outbound.get("type") not in {"direct", "block", "dns"}:
-            selected = outbound["tag"]
+        tag = outbound.get("tag")
+        if not isinstance(tag, str) or not tag:
+            tag = f"gm-native-out-{index}"
+            outbound["tag"] = tag
+        if tag in outbound_tags:
+            raise ValueError(f"Duplicate sing-box outbound tag: {tag}")
+        outbound_tags.add(tag)
     endpoint_tags = []
     for index, endpoint in enumerate(endpoints):
         if not isinstance(endpoint, dict) or not endpoint.get("type"):
             raise ValueError(f"Invalid sing-box endpoint at index {index}")
-        endpoint.setdefault("tag", f"gm-native-endpoint-{index}")
-        endpoint_tags.append(endpoint["tag"])
+        tag = endpoint.get("tag")
+        if not isinstance(tag, str) or not tag:
+            tag = f"gm-native-endpoint-{index}"
+            endpoint["tag"] = tag
+        if tag in outbound_tags or tag in endpoint_tags:
+            raise ValueError(f"Duplicate sing-box endpoint tag: {tag}")
+        endpoint_tags.append(tag)
+    endpoint_tag_set = set(endpoint_tags)
+    selected = _select_singbox_proxy_outbound(outbounds, endpoint_tag_set)
     if selected is None and endpoint_tags:
         if not any(x.get("type") == "direct" for x in outbounds):
-            outbounds.append({"type": "direct", "tag": "gm-backend-direct"})
+            direct_tag = "gm-backend-direct"
+            suffix = 2
+            while direct_tag in outbound_tags or direct_tag in endpoint_tag_set:
+                direct_tag = f"gm-backend-direct-{suffix}"
+                suffix += 1
+            outbounds.append({"type": "direct", "tag": direct_tag})
+            outbound_tags.add(direct_tag)
         selector_tag = "gm-backend-endpoint-selector"
+        suffix = 2
+        while any(x.get("tag") == selector_tag for x in outbounds):
+            selector_tag = f"gm-backend-endpoint-selector-{suffix}"
+            suffix += 1
         outbounds.append({
             "type": "selector", "tag": selector_tag,
             "outbounds": endpoint_tags, "default": endpoint_tags[0],
         })
-        selected = selector_tag
+        selected = _select_singbox_proxy_outbound(outbounds, endpoint_tag_set)
     if selected is None:
         raise ValueError("sing-box config has no usable proxy outbound or endpoint")
     config["outbounds"] = outbounds
@@ -665,8 +1146,34 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         "action": "route",
         "outbound": selected,
     })
-    if not route.get("final"):
+    if not _is_singbox_proxy_tag(outbounds, route.get("final"), endpoint_tag_set):
         route["final"] = selected
+
+    outbound_tags = {
+        item.get("tag") for item in outbounds
+        if isinstance(item, dict) and isinstance(item.get("tag"), str) and item.get("tag")
+    }
+    for index, outbound in enumerate(outbounds):
+        detour = outbound.get("detour")
+        if detour and (not isinstance(detour, str) or detour not in outbound_tags):
+            raise ValueError(f"Sing-box outbound at index {index} references missing detour: {detour}")
+    route_rules = route.get("rules") or []
+    if not isinstance(route_rules, list):
+        raise ValueError("Invalid sing-box route.rules")
+    for index, rule in enumerate(route_rules):
+        if not isinstance(rule, dict) or rule.get("action") != "route":
+            continue
+        target = rule.get("outbound")
+        if target and (not isinstance(target, str) or (target not in outbound_tags and target not in endpoint_tag_set)):
+            raise ValueError(f"Sing-box route rule at index {index} references missing outbound: {target}")
+
+    dns_config = config.get("dns")
+    has_user_dns_servers = isinstance(dns_config, dict) and bool(dns_config.get("servers"))
+    _normalize_singbox_dns(
+        config,
+        remote_dns_detour=selected,
+        add_remote_dns=not has_user_dns_servers,
+    )
     config.setdefault("log", {"disabled": False, "level": "warn"})
     return config
 
