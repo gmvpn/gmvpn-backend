@@ -492,6 +492,26 @@ class ConfigTester:
         servers = dns.setdefault("servers", [])
         if not isinstance(servers, list):
             raise ValueError("Invalid sing-box dns.servers while pinning proxy hostname")
+        if not dns.get("final"):
+            usable_default = next((
+                server for server in servers
+                if isinstance(server, dict) and server.get("type") != "hosts"
+                and isinstance(server.get("tag"), str) and server.get("tag")
+            ), None)
+            if usable_default is not None:
+                dns["final"] = usable_default["tag"]
+            else:
+                used_tags = {
+                    server.get("tag") for server in servers
+                    if isinstance(server, dict) and isinstance(server.get("tag"), str)
+                }
+                local_tag = "gm-backend-local-dns"
+                suffix = 2
+                while local_tag in used_tags:
+                    local_tag = f"gm-backend-local-dns-{suffix}"
+                    suffix += 1
+                servers.append({"type": "local", "tag": local_tag, "prefer_go": True})
+                dns["final"] = local_tag
 
         hosts_server = next((
             server for server in servers
