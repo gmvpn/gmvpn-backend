@@ -701,7 +701,83 @@ def _unique_probe_tag(base: str, used: set[str]) -> str:
     return tag
 
 
-def _normalize_probe_xray_dns(config: dict, selected_outbound: str) -> None:
+def _valid_xray_balancer_tags(routing: dict, outbounds: list[dict]) -> set[str]:
+    outbound_protocols = {
+        item.get("tag"): str(item.get("protocol") or "").lower()
+        for item in outbounds if isinstance(item, dict) and item.get("tag")
+    }
+    balancers = routing.get("balancers") or []
+    if not isinstance(balancers, list):
+        raise ValueError("Invalid Xray routing.balancers")
+    valid_balancers = set()
+    for balancer in balancers:
+        if not isinstance(balancer, dict) or not balancer.get("tag"):
+            continue
+        selectors = balancer.get("selector") or []
+        if not isinstance(selectors, list):
+            continue
+        matched = []
+        for tag, protocol in outbound_protocols.items():
+            if any(
+                isinstance(pattern, str) and pattern and _safe_regex_search(pattern, tag)
+                for pattern in selectors
+            ):
+                matched.append((tag, protocol))
+        fallback = balancer.get("fallbackTag")
+        if matched and all(protocol not in {"freedom", "blackhole", "dns", "loopback"} for _, protocol in matched):
+            valid_balancers.add(balancer["tag"])
+        elif not matched and fallback in outbound_protocols and outbound_protocols[fallback] not in {
+            "freedom", "blackhole", "dns", "loopback"
+        }:
+            valid_balancers.add(balancer["tag"])
+    return valid_balancers
+
+
+def _safe_regex_search(pattern: str, value: str) -> bool:
+    try:
+        return re.search(pattern, value) is not None
+    except re.error:
+        return False
+
+
+def _select_probe_xray_route(
+    routing: dict, outbounds: list[dict], selected_outbound: str, inbound_tag: str
+) -> tuple[str, str]:
+    protocols = {
+        item.get("tag"): str(item.get("protocol") or "").lower()
+        for item in outbounds if isinstance(item, dict) and item.get("tag")
+    }
+    valid_balancers = _valid_xray_balancer_tags(routing, outbounds)
+    rules = routing.get("rules") or []
+    if not isinstance(rules, list):
+        raise ValueError("Invalid Xray routing.rules")
+    catch_all_keys = {"type", "inboundTag", "outboundTag", "balancerTag", "ruleTag"}
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise ValueError("Invalid Xray routing rule")
+        if any(key not in catch_all_keys for key in rule):
+            continue
+        raw_tags = rule.get("inboundTag")
+        tags = [raw_tags] if isinstance(raw_tags, str) else raw_tags if isinstance(raw_tags, list) else []
+        if raw_tags is not None and not isinstance(raw_tags, (str, list)):
+            raise ValueError("Invalid Xray inboundTag routing rule")
+        if tags and inbound_tag not in tags:
+            continue
+        balancer_tag = rule.get("balancerTag")
+        if balancer_tag in valid_balancers:
+            return "balancerTag", balancer_tag
+        outbound_tag = rule.get("outboundTag")
+        if outbound_tag in protocols and protocols[outbound_tag] not in {
+            "freedom", "blackhole", "dns", "loopback"
+        }:
+            return "outboundTag", outbound_tag
+    return "outboundTag", selected_outbound
+
+
+def _normalize_probe_xray_dns(
+    config: dict, selected_outbound: str,
+    default_route_field: str = "outboundTag", default_route_tag: str | None = None,
+) -> None:
     dns = config.get("dns")
     if dns is None:
         dns = {}
@@ -767,37 +843,7 @@ def _normalize_probe_xray_dns(config: dict, selected_outbound: str) -> None:
         item.get("tag"): str(item.get("protocol") or "").lower()
         for item in outbounds if isinstance(item, dict) and item.get("tag")
     }
-    balancers = routing.get("balancers") or []
-    if not isinstance(balancers, list):
-        raise ValueError("Invalid Xray routing.balancers")
-    valid_balancers = set()
-    for balancer in balancers:
-        if not isinstance(balancer, dict) or not balancer.get("tag"):
-            continue
-        selectors = balancer.get("selector") or []
-        if not isinstance(selectors, list):
-            continue
-        matched = []
-        for tag, protocol in outbound_protocols.items():
-            matched_tag = False
-            for pattern in selectors:
-                if not isinstance(pattern, str) or not pattern:
-                    continue
-                try:
-                    if re.search(pattern, tag):
-                        matched_tag = True
-                        break
-                except re.error:
-                    continue
-            if matched_tag:
-                matched.append((tag, protocol))
-        fallback = balancer.get("fallbackTag")
-        if matched and all(protocol not in {"freedom", "blackhole", "dns", "loopback"} for _, protocol in matched):
-            valid_balancers.add(balancer["tag"])
-        elif not matched and fallback in outbound_protocols and outbound_protocols[fallback] not in {
-            "freedom", "blackhole", "dns", "loopback"
-        }:
-            valid_balancers.add(balancer["tag"])
+    valid_balancers = _valid_xray_balancer_tags(routing, outbounds)
 
     dns_rules = []
     other_rules = []
@@ -835,7 +881,7 @@ def _normalize_probe_xray_dns(config: dict, selected_outbound: str) -> None:
         if not valid_outbound and not valid_balancer:
             rule.pop("outboundTag", None)
             rule.pop("balancerTag", None)
-            rule["outboundTag"] = selected_outbound
+            rule[default_route_field] = default_route_tag or selected_outbound
         elif valid_outbound and not valid_balancer:
             rule.pop("balancerTag", None)
         elif valid_balancer and not valid_outbound:
@@ -848,7 +894,7 @@ def _normalize_probe_xray_dns(config: dict, selected_outbound: str) -> None:
         dns_rules.append({
             "type": "field",
             "inboundTag": [dns_tag],
-            "outboundTag": selected_outbound,
+            default_route_field: default_route_tag or selected_outbound,
         })
     routing["rules"] = dns_rules + other_rules
 
@@ -1354,13 +1400,20 @@ def prepare_xray_config(source: dict, local_port: int) -> dict:
             rule["inboundTag"] = mapped
         elif raw_tags is not None:
             raise ValueError("Invalid Xray inboundTag routing rule")
-    _normalize_probe_xray_dns(config, selected)
+    probe_route_field, probe_route_tag = _select_probe_xray_route(
+        routing, outbounds, selected, "gm-backend-socks-in"
+    )
+    _normalize_probe_xray_dns(
+        config, selected,
+        default_route_field=probe_route_field,
+        default_route_tag=probe_route_tag,
+    )
     normalized_routing = config["routing"]
     normalized_rules = normalized_routing["rules"]
     normalized_rules.insert(0, {
         "type": "field",
         "inboundTag": ["gm-backend-socks-in"],
-        "outboundTag": selected,
+        probe_route_field: probe_route_tag,
     })
     return config
 
