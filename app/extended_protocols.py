@@ -953,6 +953,33 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
             else:
                 endpoint["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
 
+    outbound_tags = {
+        item.get("tag") for item in outbounds
+        if isinstance(item, dict) and isinstance(item.get("tag"), str) and item.get("tag")
+    }
+    for index, server in enumerate(servers):
+        detour = server.get("detour")
+        if detour and detour not in outbound_tags:
+            raise ValueError(
+                f"Sing-box DNS server at index {index} references missing outbound detour: {detour}"
+            )
+
+    def normalize_domain_resolver(item: dict) -> None:
+        resolver = item.get("domain_resolver")
+        if isinstance(resolver, str):
+            item["domain_resolver"] = {
+                "server": resolver if resolver in tags else bootstrap_tag,
+                "strategy": "prefer_ipv4",
+            }
+        elif isinstance(resolver, dict):
+            if resolver.get("server") not in tags:
+                resolver["server"] = bootstrap_tag
+            resolver.setdefault("strategy", "prefer_ipv4")
+
+    for item in servers + outbounds + (config.get("endpoints") or []):
+        if isinstance(item, dict):
+            normalize_domain_resolver(item)
+
     dns["servers"] = servers
     config["dns"] = dns
 
