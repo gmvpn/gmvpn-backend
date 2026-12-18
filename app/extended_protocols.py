@@ -853,6 +853,160 @@ def _normalize_probe_xray_dns(config: dict, selected_outbound: str) -> None:
     routing["rules"] = dns_rules + other_rules
 
 
+def _ensure_probe_singbox_dns(dns: dict, selected_outbound: str, inbound_tag: str) -> None:
+    servers = dns.setdefault("servers", [])
+    if not isinstance(servers, list):
+        raise ValueError("Invalid sing-box dns.servers")
+    used_tags = set()
+    normalized_servers = []
+    for index, server in enumerate(servers):
+        if isinstance(server, str):
+            server = {
+                "type": "udp",
+                "tag": _unique_probe_tag(f"gm-backend-dns-{index}", used_tags),
+                "server": server,
+                "server_port": 53,
+            }
+        if not isinstance(server, dict):
+            raise ValueError(f"Invalid sing-box DNS server at index {index}")
+        tag = server.get("tag")
+        if not isinstance(tag, str) or not tag.strip():
+            tag = _unique_probe_tag(f"gm-backend-dns-{index}", used_tags)
+            server["tag"] = tag
+        if tag in used_tags:
+            raise ValueError(f"Duplicate sing-box DNS server tag: {tag}")
+        used_tags.add(tag)
+        normalized_servers.append(server)
+    servers[:] = normalized_servers
+
+    secure_types = {"tls", "https", "quic", "h3"}
+    has_secure_remote = any(
+        isinstance(server, dict) and server.get("type") in secure_types
+        for server in servers
+    )
+    remote_tag = None
+    if not has_secure_remote:
+        remote_tag = _unique_probe_tag("gm-backend-remote-dns", used_tags)
+        servers.append({
+            "type": "https",
+            "tag": remote_tag,
+            "server": "1.1.1.1",
+            "server_port": 443,
+            "path": "/dns-query",
+            "tls": {"enabled": True, "server_name": "cloudflare-dns.com"},
+            "detour": selected_outbound,
+        })
+        used_tags.add(remote_tag)
+
+    final_tag = dns.get("final")
+    if not isinstance(final_tag, str) or not final_tag.strip() or final_tag not in used_tags:
+        secure_default = next((
+            server.get("tag") for server in servers
+            if isinstance(server, dict) and server.get("type") in secure_types
+        ), None)
+        dns["final"] = secure_default or remote_tag or (servers[0].get("tag") if servers else None)
+    final_tag = dns.get("final")
+    primary = next((
+        server for server in servers
+        if isinstance(server, dict) and server.get("tag") == final_tag
+    ), None)
+    if primary and primary.get("type") in secure_types and not primary.get("detour"):
+        primary["detour"] = selected_outbound
+
+    fallback = next((
+        server for server in servers
+        if isinstance(server, dict)
+        and str(server.get("tag") or "").startswith("gm-backend-dns-injection-fallback")
+        and server.get("type") == "https"
+        and server.get("detour") in {None, "", selected_outbound}
+    ), None)
+    if fallback is None:
+        primary_host = str((primary or {}).get("server") or "").lower()
+        primary_sni = str(((primary or {}).get("tls") or {}).get("server_name") or "").lower()
+        use_google = (
+            primary_host in {"1.1.1.1", "1.0.0.1"}
+            or "cloudflare-dns.com" in primary_host
+            or primary_host.startswith("2606:4700:4700:")
+            or primary_sni == "cloudflare-dns.com"
+        )
+        fallback_host = "8.8.8.8" if use_google else "1.1.1.1"
+        fallback_sni = "dns.google" if use_google else "cloudflare-dns.com"
+        fallback_tag = _unique_probe_tag("gm-backend-dns-injection-fallback", used_tags)
+        fallback = {
+            "type": "https",
+            "tag": fallback_tag,
+            "server": fallback_host,
+            "server_port": 443,
+            "path": "/dns-query",
+            "tls": {"enabled": True, "server_name": fallback_sni},
+            "detour": selected_outbound,
+        }
+        servers.append(fallback)
+        used_tags.add(fallback_tag)
+    elif not fallback.get("detour"):
+        fallback["detour"] = selected_outbound
+    fallback_tag = fallback["tag"]
+
+    rules = dns.setdefault("rules", [])
+    if not isinstance(rules, list):
+        raise ValueError("Invalid sing-box dns.rules")
+    match_keys = {
+        "inbound", "action", "server", "strategy", "tag",
+        "disable_cache", "rewrite_ttl", "client_subnet",
+    }
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise ValueError("Invalid sing-box DNS rule")
+        raw_inbound = rule.get("inbound")
+        inbound_tags = [raw_inbound] if isinstance(raw_inbound, str) else raw_inbound or []
+        matches_inbound = not raw_inbound or inbound_tag in inbound_tags
+        if matches_inbound and set(rule).issubset(match_keys):
+            rule.setdefault("strategy", "ipv4_only")
+            return
+
+    used_rule_tags = {
+        rule.get("tag") for rule in rules
+        if isinstance(rule, dict) and isinstance(rule.get("tag"), str)
+    }
+    primary_response_tag = _unique_probe_tag("gm-backend-primary-dns", used_rule_tags)
+    fallback_response_tag = _unique_probe_tag(
+        "gm-backend-fallback-dns", used_rule_tags | {primary_response_tag}
+    )
+    injection_cidrs = ["10.10.34.0/24", "2001:4188:2:600:10:10:34:0/120"]
+    rules.extend([
+        {
+            "inbound": [inbound_tag],
+            "action": "evaluate",
+            "server": final_tag,
+            "tag": primary_response_tag,
+            "strategy": "ipv4_only",
+        },
+        {
+            "match_response": primary_response_tag,
+            "ip_cidr": injection_cidrs,
+            "action": "evaluate",
+            "server": fallback_tag,
+            "tag": fallback_response_tag,
+            "strategy": "ipv4_only",
+        },
+        {
+            "match_response": fallback_response_tag,
+            "ip_cidr": injection_cidrs,
+            "action": "reject",
+            "method": "drop",
+        },
+        {"match_response": fallback_response_tag, "action": "respond"},
+        {
+            "match_response": primary_response_tag,
+            "ip_cidr": injection_cidrs,
+            "action": "reject",
+            "method": "drop",
+        },
+        {"match_response": primary_response_tag, "action": "respond"},
+    ])
+    dns.setdefault("strategy", "prefer_ipv4")
+
+
 def prepare_singbox_config(source: dict, local_port: int) -> dict:
     """Attach Probe's SOCKS inlet and endpoint selector without discarding config sections."""
     config = json.loads(json.dumps(source))
@@ -930,22 +1084,7 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         dns = {}
     if not isinstance(dns, dict):
         raise ValueError("Invalid sing-box dns object")
-    dns_servers = dns.setdefault("servers", [])
-    if not isinstance(dns_servers, list):
-        raise ValueError("Invalid sing-box dns.servers")
-    if not dns_servers:
-        remote_tag = _unique_probe_tag("gm-backend-remote-dns", set())
-        dns_servers.append({
-            "type": "https",
-            "tag": remote_tag,
-            "server": "1.1.1.1",
-            "server_port": 443,
-            "path": "/dns-query",
-            "tls": {"enabled": True, "server_name": "cloudflare-dns.com"},
-            "detour": selected,
-        })
-        dns["final"] = remote_tag
-    dns.setdefault("strategy", "prefer_ipv4")
+    _ensure_probe_singbox_dns(dns, selected, "gm-backend-socks-in")
     config["dns"] = dns
     current_final = route.get("final")
     if not isinstance(current_final, str) or not _is_probe_singbox_proxy_tag(
