@@ -783,9 +783,11 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
         if host and not _is_ip_literal(host):
             resolver = server.get("domain_resolver")
             if isinstance(resolver, str):
-                server["domain_resolver"] = {"server": resolver, "strategy": "prefer_ipv4"}
+                resolver_tag = resolver if resolver in tags else bootstrap_tag
+                server["domain_resolver"] = {"server": resolver_tag, "strategy": "prefer_ipv4"}
             elif isinstance(resolver, dict):
-                resolver.setdefault("server", bootstrap_tag)
+                if resolver.get("server") not in tags:
+                    resolver["server"] = bootstrap_tag
                 resolver.setdefault("strategy", "prefer_ipv4")
             else:
                 server["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
@@ -820,9 +822,13 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
         if host and not _is_ip_literal(host):
             resolver = outbound.get("domain_resolver")
             if isinstance(resolver, str):
-                outbound["domain_resolver"] = {"server": resolver}
+                outbound["domain_resolver"] = {
+                    "server": resolver if resolver in tags else bootstrap_tag,
+                    "strategy": "prefer_ipv4",
+                }
             elif isinstance(resolver, dict):
-                resolver.setdefault("server", bootstrap_tag)
+                if resolver.get("server") not in tags:
+                    resolver["server"] = bootstrap_tag
                 resolver.setdefault("strategy", "prefer_ipv4")
             else:
                 outbound["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
@@ -840,9 +846,13 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
         if has_domain:
             resolver = endpoint.get("domain_resolver")
             if isinstance(resolver, str):
-                endpoint["domain_resolver"] = {"server": resolver}
+                endpoint["domain_resolver"] = {
+                    "server": resolver if resolver in tags else bootstrap_tag,
+                    "strategy": "prefer_ipv4",
+                }
             elif isinstance(resolver, dict):
-                resolver.setdefault("server", bootstrap_tag)
+                if resolver.get("server") not in tags:
+                    resolver["server"] = bootstrap_tag
                 resolver.setdefault("strategy", "prefer_ipv4")
             else:
                 endpoint["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
