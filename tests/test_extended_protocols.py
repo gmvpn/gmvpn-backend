@@ -538,6 +538,7 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
 
     def test_prepare_singbox_config_adds_injection_fallback_to_existing_dns_catchall(self):
         source = {
+            "inbounds": [{"type": "tun", "tag": "tun-in"}],
             "outbounds": [
                 {"type": "vless", "tag": "proxy", "server": "proxy.example.com", "server_port": 443},
             ],
@@ -571,6 +572,29 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
             and rule.get("match_response")
             for rule in rules
         ))
+
+    def test_prepare_singbox_config_remaps_route_and_dns_inbound_matchers(self):
+        source = {
+            "inbounds": [{"type": "tun", "tag": "tun-in"}],
+            "outbounds": [{"type": "vless", "tag": "proxy", "server": "proxy.example.com", "server_port": 443}],
+            "route": {
+                "final": "proxy",
+                "rules": [{"inbound": ["tun-in"], "action": "route", "outbound": "proxy"}],
+            },
+            "dns": {
+                "servers": [{"type": "https", "tag": "remote", "server": "1.1.1.1", "server_port": 443}],
+                "final": "remote",
+                "rules": [{"inbound": ["tun-in"], "action": "route", "server": "remote"}],
+            },
+        }
+
+        prepared = prepare_singbox_config(source, 23456)
+
+        self.assertEqual(["gm-backend-socks-in"], prepared["route"]["rules"][1]["inbound"])
+        dns_rule = next(rule for rule in prepared["dns"]["rules"]
+                        if rule.get("action") == "evaluate" and rule.get("server") == "remote"
+                        and not rule.get("match_response"))
+        self.assertEqual(["gm-backend-socks-in"], dns_rule["inbound"])
 
     def test_prepare_singbox_config_removes_legacy_per_rule_dns_strategy(self):
         source = {
