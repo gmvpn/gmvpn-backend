@@ -116,6 +116,49 @@ PersistentKeepalive = 25
             "gm-backend-bootstrap-dns",
         )
 
+    def test_prepare_singbox_config_selector_default_cannot_be_direct(self):
+        source = {
+            "outbounds": [
+                {"type": "selector", "tag": "proxy-group",
+                 "outbounds": ["direct", "proxy"], "default": "direct"},
+                {"type": "direct", "tag": "direct"},
+                {"type": "vless", "tag": "proxy", "server": "node.example.com"},
+            ],
+            "route": {"final": "proxy-group"},
+        }
+
+        prepared = prepare_singbox_config(source, 2085)
+        selector = next(item for item in prepared["outbounds"] if item["tag"] == "proxy-group")
+        self.assertEqual(selector["default"], "proxy")
+        self.assertEqual(prepared["route"]["final"], "proxy-group")
+
+    def test_prepare_singbox_config_urltest_never_selects_direct_member(self):
+        source = {
+            "outbounds": [
+                {"type": "urltest", "tag": "auto", "outbounds": ["direct", "proxy"]},
+                {"type": "direct", "tag": "direct"},
+                {"type": "vless", "tag": "proxy", "server": "node.example.com"},
+            ],
+            "route": {"final": "auto"},
+        }
+
+        prepared = prepare_singbox_config(source, 2085)
+        urltest = next(item for item in prepared["outbounds"] if item["tag"] == "auto")
+        self.assertEqual(urltest["outbounds"], ["proxy"])
+        self.assertEqual(prepared["route"]["final"], "auto")
+
+    def test_prepare_singbox_config_rejects_urltest_without_proxy_members(self):
+        source = {
+            "outbounds": [
+                {"type": "urltest", "tag": "auto", "outbounds": ["direct"]},
+                {"type": "direct", "tag": "direct"},
+            ],
+            "route": {"final": "auto"},
+        }
+
+        with self.assertRaisesRegex(ValueError, "no proxy-capable members"):
+            prepare_singbox_config(source, 2085)
+
     def test_prepare_singbox_config_rejects_duplicate_dns_server_tags(self):
         source = {
             "outbounds": [{"type": "vless", "tag": "proxy", "server": "node.example.com"}],
