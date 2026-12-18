@@ -617,6 +617,153 @@ def parse_extended_config(raw: str):
 
 
 
+def _is_ip_literal(value: str) -> bool:
+    host = str(value or "").strip().strip("[]").split("%", 1)[0]
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def _legacy_dns_server(value, index: int) -> dict:
+    if isinstance(value, dict):
+        item = dict(value)
+        address = item.pop("address", None)
+        address_resolver = item.pop("address_resolver", None)
+        address_strategy = item.pop("address_strategy", None)
+        if item.get("type"):
+            if address_resolver and not item.get("domain_resolver"):
+                item["domain_resolver"] = {"server": address_resolver}
+                if address_strategy:
+                    item["domain_resolver"]["strategy"] = address_strategy
+            return item
+        if not address:
+            raise ValueError(f"Legacy DNS server at index {index} has no address/type")
+    elif isinstance(value, str):
+        item = {}
+        address = value.strip()
+    else:
+        raise ValueError(f"Invalid DNS server at index {index}")
+
+    if not address:
+        raise ValueError(f"Legacy DNS server at index {index} has an empty address")
+    tag = item.get("tag") or f"gm-legacy-dns-{index}"
+    if address.lower() == "local":
+        item.update({"type": "local", "tag": tag, "prefer_go": True})
+        return item
+
+    parsed = urlsplit(address)
+    scheme = (parsed.scheme or "").lower()
+    allowed = {"", "udp", "tcp", "tls", "https", "quic", "h3"}
+    if scheme not in allowed:
+        raise UnsupportedConfigFormatError(f"Unsupported legacy DNS scheme: {scheme}")
+    kind = scheme or "udp"
+    host = parsed.hostname if scheme else address
+    if not host:
+        raise ValueError(f"Legacy DNS server address has no host: {address}")
+    port = parsed.port or (853 if kind == "tls" else 443 if kind in {"https", "h3"} else 53)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"Invalid legacy DNS port: {port}")
+    item.update({"type": kind, "tag": tag, "server": host})
+    if parsed.port or kind in {"tls", "https", "h3"}:
+        item["server_port"] = port
+    if kind in {"https", "h3"}:
+        item["path"] = parsed.path or "/dns-query"
+    if kind in {"tls", "https", "h3"} and not item.get("tls"):
+        tls = {"enabled": True}
+        if not _is_ip_literal(host):
+            tls["server_name"] = host
+        item["tls"] = tls
+    return item
+
+
+def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remote_dns: bool) -> None:
+    dns = config.get("dns")
+    if not isinstance(dns, dict):
+        dns = {}
+    raw_servers = dns.get("servers") or []
+    if not isinstance(raw_servers, list):
+        raise ValueError("Invalid sing-box dns.servers")
+    had_user_servers = bool(raw_servers)
+    servers = [_legacy_dns_server(value, index) for index, value in enumerate(raw_servers)]
+    tags = {item.get("tag") for item in servers if item.get("tag")}
+
+    local = next((item for item in servers if item.get("type") == "local" and item.get("tag")), None)
+    if local is None:
+        bootstrap_tag = "gm-backend-bootstrap-dns"
+        suffix = 2
+        while bootstrap_tag in tags:
+            bootstrap_tag = f"gm-backend-bootstrap-dns-{suffix}"
+            suffix += 1
+        local = {"type": "local", "tag": bootstrap_tag, "prefer_go": True}
+        servers.append(local)
+        tags.add(bootstrap_tag)
+    else:
+        bootstrap_tag = local["tag"]
+        local.setdefault("prefer_go", True)
+
+    if add_remote_dns and not had_user_servers:
+        detour = remote_dns_detour or (config.get("route") or {}).get("final")
+        remote = {
+            "type": "https",
+            "tag": "gm-backend-remote-dns",
+            "server": "1.1.1.1",
+            "server_port": 443,
+            "path": "/dns-query",
+            "tls": {"enabled": True, "server_name": "cloudflare-dns.com"},
+        }
+        if detour:
+            remote["detour"] = detour
+        servers.append(remote)
+        dns.setdefault("final", remote["tag"])
+
+    outbounds = config.get("outbounds") or []
+    empty_direct_tags = {
+        item.get("tag") for item in outbounds
+        if isinstance(item, dict) and item.get("type") == "direct"
+        and set(item.keys()).issubset({"type", "tag"}) and item.get("tag")
+    }
+    for server in servers:
+        if server.get("detour") in empty_direct_tags:
+            server.pop("detour", None)
+        host = server.get("server")
+        if host and not _is_ip_literal(host) and not server.get("domain_resolver"):
+            server["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
+
+    route = config.setdefault("route", {})
+    current_resolver = route.get("default_domain_resolver")
+    if not current_resolver or current_resolver not in tags:
+        route["default_domain_resolver"] = bootstrap_tag
+
+    for outbound in outbounds:
+        if not isinstance(outbound, dict):
+            continue
+        host = outbound.get("server")
+        if host and not _is_ip_literal(host):
+            outbound.setdefault("domain_resolver", {"server": bootstrap_tag, "strategy": "prefer_ipv4"})
+
+    for endpoint in config.get("endpoints") or []:
+        if not isinstance(endpoint, dict):
+            continue
+        peers = endpoint.get("peers") or []
+        has_domain = False
+        for peer in peers:
+            address = str((peer or {}).get("address") or "")
+            if not address:
+                continue
+            host = address
+            if not _is_ip_literal(address):
+                if address.count(":") == 1 and address.rsplit(":", 1)[1].isdigit():
+                    host = address.rsplit(":", 1)[0]
+                has_domain = has_domain or not _is_ip_literal(host)
+        if has_domain:
+            endpoint.setdefault("domain_resolver", {"server": bootstrap_tag, "strategy": "prefer_ipv4"})
+
+    dns["servers"] = servers
+    config["dns"] = dns
+
+
 def prepare_singbox_config(source: dict, local_port: int) -> dict:
     """Attach Probe's SOCKS inlet and endpoint selector without discarding config sections."""
     config = json.loads(json.dumps(source))
@@ -667,6 +814,7 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
     })
     if not route.get("final"):
         route["final"] = selected
+    _normalize_singbox_dns(config, remote_dns_detour=selected, add_remote_dns=not bool(config.get("dns")))
     config.setdefault("log", {"disabled": False, "level": "warn"})
     return config
 
