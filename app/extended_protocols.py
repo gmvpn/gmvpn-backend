@@ -810,7 +810,10 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
     if not current_resolver or current_resolver not in tags:
         route["default_domain_resolver"] = bootstrap_tag
     current_final = dns.get("final")
-    if not current_final or current_final not in tags:
+    if isinstance(current_final, dict):
+        current_final = current_final.get("server")
+        dns["final"] = current_final
+    if not isinstance(current_final, str) or not current_final or current_final not in tags:
         dns["final"] = first_user_server_tag or (
             "gm-backend-remote-dns" if "gm-backend-remote-dns" in tags else bootstrap_tag
         )
