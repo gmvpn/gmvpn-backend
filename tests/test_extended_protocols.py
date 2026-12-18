@@ -409,6 +409,37 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
         self.assertEqual(server_count, len(dns["servers"]))
         self.assertEqual(rule_count, len(dns["rules"]))
 
+    def test_prepare_xray_config_preserves_main_inbound_balancer_for_probe_and_dns(self):
+        source = {
+            "inbounds": [{"tag": "tun-in", "protocol": "tun"}],
+            "outbounds": [
+                {"protocol": "vless", "tag": "unused-first"},
+                {"protocol": "vmess", "tag": "policy-node"},
+                {"protocol": "freedom", "tag": "direct"},
+            ],
+            "routing": {
+                "balancers": [{
+                    "tag": "main-policy",
+                    "selector": ["^policy-node$"],
+                    "fallbackTag": "policy-node",
+                }],
+                "rules": [{
+                    "type": "field",
+                    "inboundTag": ["tun-in"],
+                    "balancerTag": "main-policy",
+                }],
+            },
+        }
+
+        prepared = prepare_xray_config(source, 23456)
+
+        self.assertEqual("main-policy", prepared["routing"]["rules"][0]["balancerTag"])
+        self.assertNotIn("outboundTag", prepared["routing"]["rules"][0])
+        self.assertTrue(any(
+            rule.get("inboundTag") == ["dns-module"] and rule.get("balancerTag") == "main-policy"
+            for rule in prepared["routing"]["rules"]
+        ))
+
     def test_prepare_xray_config_adds_proxy_routed_doh_fallback(self):
         source = {"outbounds": [{"protocol": "vless", "tag": "proxy"}]}
         prepared = prepare_xray_config(source, 23456)
