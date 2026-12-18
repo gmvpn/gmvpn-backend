@@ -1038,16 +1038,17 @@ def _ensure_probe_domain_resolver(config: dict, route: dict) -> str:
     }
     raw_default_resolver = route.get("default_domain_resolver")
     if isinstance(raw_default_resolver, dict):
-        resolver_tag = raw_default_resolver.get("server")
-        resolver_strategy = raw_default_resolver.get("strategy") or "prefer_ipv4"
+        # Preserve supported DomainResolveOptions such as timeout and client_subnet.
+        default_resolver = dict(raw_default_resolver)
+        resolver_tag = default_resolver.get("server")
     elif isinstance(raw_default_resolver, str):
         # Older profiles may still use the legacy string form. sing-box 1.14.9
         # requires route.default_domain_resolver to be a DomainResolveOptions object.
         resolver_tag = raw_default_resolver
-        resolver_strategy = "prefer_ipv4"
+        default_resolver = {"strategy": "prefer_ipv4"}
     else:
         resolver_tag = None
-        resolver_strategy = "prefer_ipv4"
+        default_resolver = {"strategy": "prefer_ipv4"}
 
     if not isinstance(resolver_tag, str) or resolver_tag not in server_tags:
         local_server = next((
@@ -1061,10 +1062,10 @@ def _ensure_probe_domain_resolver(config: dict, route: dict) -> str:
             resolver_tag = _unique_probe_tag("gm-backend-bootstrap-dns", server_tags)
             servers.append({"type": "local", "tag": resolver_tag})
             server_tags.add(resolver_tag)
-    route["default_domain_resolver"] = {
-        "server": resolver_tag,
-        "strategy": resolver_strategy,
-    }
+    default_resolver["server"] = resolver_tag
+    if not default_resolver.get("strategy"):
+        default_resolver["strategy"] = "prefer_ipv4"
+    route["default_domain_resolver"] = default_resolver
 
     def needs_resolver(item: dict) -> bool:
         host = _singbox_server_hostname(item.get("server"))
