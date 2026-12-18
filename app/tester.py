@@ -1488,9 +1488,9 @@ class ConfigTester:
                         port=port,
                         **diagnostic,
                     )
-            if hostname_count and resolved_count == 0:
+            if targets and literal_ip_count + resolved_count == 0:
                 raise DNSResolutionError(
-                    "Unable to resolve any selected sing-box proxy hostname; unresolved="
+                    "Unable to resolve any selected sing-box proxy endpoint; unresolved="
                     + (",".join(unresolved) if unresolved else "<none recorded>")
                 )
             _tester_debug(
