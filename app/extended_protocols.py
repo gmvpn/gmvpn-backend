@@ -617,6 +617,71 @@ def parse_extended_config(raw: str):
 
 
 
+def _normalize_probe_singbox_groups(outbounds: list[dict], endpoint_tags: set[str]) -> None:
+    """Keep automatic Probe selection away from direct/block/dns members."""
+    by_tag = {item["tag"]: item for item in outbounds}
+
+    def is_proxy_tag(tag: str, visiting: set[str]) -> bool:
+        if tag in endpoint_tags:
+            return True
+        outbound = by_tag.get(tag)
+        if outbound is None:
+            raise ValueError(f"sing-box group references missing outbound: {tag}")
+        kind = str(outbound.get("type") or "").lower()
+        if kind in {"direct", "block", "dns"}:
+            return False
+        if kind not in {"selector", "urltest"}:
+            return True
+        if tag in visiting:
+            raise ValueError(f"sing-box outbound group cycle detected: {tag}")
+        visiting.add(tag)
+        members = outbound.get("outbounds")
+        if not isinstance(members, list) or not members:
+            raise ValueError(f"sing-box {kind} group {tag} has no members")
+        proxy_members = []
+        for member in members:
+            if not isinstance(member, str) or not member:
+                raise ValueError(f"sing-box {kind} group {tag} has an invalid member")
+            if member not in by_tag and member not in endpoint_tags:
+                raise ValueError(f"sing-box {kind} group {tag} references missing outbound '{member}'")
+            if is_proxy_tag(member, visiting):
+                proxy_members.append(member)
+        visiting.remove(tag)
+        if kind == "urltest":
+            if not proxy_members:
+                raise ValueError(f"sing-box urltest group {tag} has no proxy-capable members")
+            outbound["outbounds"] = proxy_members
+        elif proxy_members and outbound.get("default") not in proxy_members:
+            outbound["default"] = proxy_members[0]
+        return bool(proxy_members)
+
+
+def _is_probe_singbox_proxy_tag(tag: str, outbounds: list[dict], endpoint_tags: set[str]) -> bool:
+    by_tag = {item["tag"]: item for item in outbounds}
+    visiting = set()
+
+    def visit(current: str) -> bool:
+        if current in endpoint_tags:
+            return True
+        outbound = by_tag.get(current)
+        if outbound is None:
+            return False
+        kind = str(outbound.get("type") or "").lower()
+        if kind in {"direct", "block", "dns"}:
+            return False
+        if kind not in {"selector", "urltest"}:
+            return True
+        if current in visiting:
+            return False
+        visiting.add(current)
+        members = outbound.get("outbounds") or []
+        result = any(visit(member) for member in members if isinstance(member, str))
+        visiting.remove(current)
+        return result
+
+    return visit(tag)
+
+
 def prepare_singbox_config(source: dict, local_port: int) -> dict:
     """Attach Probe's SOCKS inlet and endpoint selector without discarding config sections."""
     config = json.loads(json.dumps(source))
@@ -626,7 +691,6 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         raise ValueError("Invalid sing-box outbounds/endpoints")
     if not outbounds and not endpoints:
         raise ValueError("Native sing-box config has no usable outbound or endpoint")
-    selected = None
     outbound_tags = set()
     for index, outbound in enumerate(outbounds):
         if not isinstance(outbound, dict) or not outbound.get("type"):
@@ -638,8 +702,6 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         if tag in outbound_tags:
             raise ValueError(f"Duplicate sing-box outbound tag: {tag}")
         outbound_tags.add(tag)
-        if selected is None and outbound.get("type") not in {"direct", "block", "dns"}:
-            selected = tag
     endpoint_tags = []
     for index, endpoint in enumerate(endpoints):
         if not isinstance(endpoint, dict) or not endpoint.get("type"):
@@ -651,10 +713,25 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         if tag in outbound_tags or tag in endpoint_tags:
             raise ValueError(f"Duplicate/colliding sing-box endpoint tag: {tag}")
         endpoint_tags.append(tag)
+    endpoint_tag_set = set(endpoint_tags)
+    _normalize_probe_singbox_groups(outbounds, endpoint_tag_set)
+    selected = next((
+        outbound["tag"] for outbound in outbounds
+        if _is_probe_singbox_proxy_tag(outbound["tag"], outbounds, endpoint_tag_set)
+    ), None)
     if selected is None and endpoint_tags:
-        if not any(x.get("type") == "direct" for x in outbounds):
-            outbounds.append({"type": "direct", "tag": "gm-backend-direct"})
+        direct_tag = "gm-backend-direct"
+        suffix = 2
+        while direct_tag in outbound_tags:
+            direct_tag = f"gm-backend-direct-{suffix}"
+            suffix += 1
+        outbounds.append({"type": "direct", "tag": direct_tag})
+        outbound_tags.add(direct_tag)
         selector_tag = "gm-backend-endpoint-selector"
+        suffix = 2
+        while selector_tag in outbound_tags:
+            selector_tag = f"gm-backend-endpoint-selector-{suffix}"
+            suffix += 1
         outbounds.append({
             "type": "selector", "tag": selector_tag,
             "outbounds": endpoint_tags, "default": endpoint_tags[0],
@@ -677,7 +754,10 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
         "action": "route",
         "outbound": selected,
     })
-    if not route.get("final"):
+    current_final = route.get("final")
+    if not isinstance(current_final, str) or not _is_probe_singbox_proxy_tag(
+        current_final, outbounds, endpoint_tag_set
+    ):
         route["final"] = selected
     config.setdefault("log", {"disabled": False, "level": "warn"})
     return config
