@@ -769,11 +769,17 @@ def _normalize_probe_xray_dns(config: dict, selected_outbound: str) -> None:
             continue
         matched = []
         for tag, protocol in outbound_protocols.items():
-            if any(
-                isinstance(pattern, str) and pattern
-                and re.search(pattern, tag)
-                for pattern in selectors
-            ):
+            matched_tag = False
+            for pattern in selectors:
+                if not isinstance(pattern, str) or not pattern:
+                    continue
+                try:
+                    if re.search(pattern, tag):
+                        matched_tag = True
+                        break
+                except re.error:
+                    continue
+            if matched_tag:
                 matched.append((tag, protocol))
         fallback = balancer.get("fallbackTag")
         if matched and all(protocol not in {"freedom", "blackhole", "dns", "loopback"} for _, protocol in matched):
