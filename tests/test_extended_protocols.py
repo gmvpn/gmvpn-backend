@@ -147,6 +147,18 @@ PersistentKeepalive = 25
         self.assertEqual(urltest["outbounds"], ["proxy"])
         self.assertEqual(prepared["route"]["final"], "auto")
 
+    def test_prepare_singbox_config_rejects_group_with_missing_outbound_member(self):
+        source = {
+            "outbounds": [
+                {"type": "selector", "tag": "auto", "outbounds": ["missing"], "default": "missing"},
+                {"type": "vless", "tag": "proxy", "server": "node.example.com"},
+            ],
+            "route": {"final": "proxy"},
+        }
+
+        with self.assertRaisesRegex(ValueError, "references missing outbound"):
+            prepare_singbox_config(source, 2085)
+
     def test_prepare_singbox_config_rejects_urltest_without_proxy_members(self):
         source = {
             "outbounds": [
