@@ -46,9 +46,20 @@ class MultiCoreBackendTests(unittest.TestCase):
 
         self.assertEqual("proxy.example", outbound["server"])
         self.assertEqual("gm-backend-bootstrap-hosts", outbound["domain_resolver"]["server"])
-        hosts = config["dns"]["servers"][0]
-        self.assertEqual("hosts", hosts["type"])
+        hosts = next(server for server in config["dns"]["servers"] if server["type"] == "hosts")
         self.assertEqual(["203.0.113.53"], hosts["predefined"]["proxy.example"])
+        self.assertEqual("gm-backend-local-dns", config["dns"]["final"])
+
+    def test_singbox_static_host_pin_preserves_existing_dns_final(self):
+        config = {
+            "dns": {
+                "servers": [{"type": "https", "tag": "user-remote", "server": "dns.example.com"}]
+            }
+        }
+        outbound = {"type": "vless", "server": "proxy.example"}
+        ConfigTester._pin_singbox_hostname(config, "proxy.example", "203.0.113.53", outbound)
+        self.assertEqual("user-remote", config["dns"]["final"])
+        self.assertEqual("proxy.example", outbound["server"])
 
     def test_xray_static_host_pin_preserves_original_server_hostname(self):
         config = {}
