@@ -848,7 +848,7 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
                 resolver_tag = resolver if resolver in tags else bootstrap_tag
                 server["domain_resolver"] = {"server": resolver_tag, "strategy": "prefer_ipv4"}
             elif isinstance(resolver, dict):
-                if resolver.get("server") not in tags:
+                if not isinstance(resolver.get("server"), str) or resolver.get("server") not in tags:
                     resolver["server"] = bootstrap_tag
                 resolver.setdefault("strategy", "prefer_ipv4")
             else:
@@ -897,7 +897,7 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
         if not isinstance(dns_rule, dict) or dns_rule.get("action") != "route":
             continue
         server_tag = dns_rule.get("server")
-        if server_tag and server_tag not in tags:
+        if server_tag and (not isinstance(server_tag, str) or server_tag not in tags):
             raise ValueError(
                 f"Sing-box DNS rule at index {index} references missing server tag: {server_tag}"
             )
@@ -914,7 +914,7 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
                     "strategy": "prefer_ipv4",
                 }
             elif isinstance(resolver, dict):
-                if resolver.get("server") not in tags:
+                if not isinstance(resolver.get("server"), str) or resolver.get("server") not in tags:
                     resolver["server"] = bootstrap_tag
                 resolver.setdefault("strategy", "prefer_ipv4")
             else:
@@ -938,7 +938,7 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
                     "strategy": "prefer_ipv4",
                 }
             elif isinstance(resolver, dict):
-                if resolver.get("server") not in tags:
+                if not isinstance(resolver.get("server"), str) or resolver.get("server") not in tags:
                     resolver["server"] = bootstrap_tag
                 resolver.setdefault("strategy", "prefer_ipv4")
             else:
@@ -950,7 +950,7 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
     }
     for index, server in enumerate(servers):
         detour = server.get("detour")
-        if detour and detour not in outbound_tags:
+        if detour and (not isinstance(detour, str) or detour not in outbound_tags):
             raise ValueError(
                 f"Sing-box DNS server at index {index} references missing outbound detour: {detour}"
             )
@@ -963,7 +963,7 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
                 "strategy": "prefer_ipv4",
             }
         elif isinstance(resolver, dict):
-            if resolver.get("server") not in tags:
+            if not isinstance(resolver.get("server"), str) or resolver.get("server") not in tags:
                 resolver["server"] = bootstrap_tag
             resolver.setdefault("strategy", "prefer_ipv4")
 
@@ -1155,13 +1155,13 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
     }
     for index, outbound in enumerate(outbounds):
         detour = outbound.get("detour")
-        if detour and detour not in outbound_tags:
+        if detour and (not isinstance(detour, str) or detour not in outbound_tags):
             raise ValueError(f"Sing-box outbound at index {index} references missing detour: {detour}")
     for index, rule in enumerate(route.get("rules") or []):
         if not isinstance(rule, dict) or rule.get("action") != "route":
             continue
         target = rule.get("outbound")
-        if target and target not in outbound_tags and target not in endpoint_tag_set:
+        if target and (not isinstance(target, str) or (target not in outbound_tags and target not in endpoint_tag_set)):
             raise ValueError(f"Sing-box route rule at index {index} references missing outbound: {target}")
 
     dns_config = config.get("dns")
