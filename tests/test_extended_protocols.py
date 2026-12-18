@@ -116,6 +116,21 @@ PersistentKeepalive = 25
             "gm-backend-bootstrap-dns",
         )
 
+    def test_prepare_singbox_config_rejects_duplicate_dns_server_tags(self):
+        source = {
+            "outbounds": [{"type": "vless", "tag": "proxy", "server": "node.example.com"}],
+            "dns": {
+                "servers": [
+                    {"type": "udp", "tag": "duplicate", "server": "1.1.1.1"},
+                    {"type": "udp", "tag": "duplicate", "server": "8.8.8.8"},
+                ]
+            },
+            "route": {"final": "proxy"},
+        }
+
+        with self.assertRaisesRegex(ValueError, "Duplicate sing-box DNS server tag"):
+            prepare_singbox_config(source, 2086)
+
     def test_prepare_singbox_config_migrates_typed_legacy_dns_address(self):
         source = {
             "outbounds": [{"type": "vless", "tag": "proxy", "server": "node.example.com"}],
