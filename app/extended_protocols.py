@@ -627,18 +627,30 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
     if not outbounds and not endpoints:
         raise ValueError("Native sing-box config has no usable outbound or endpoint")
     selected = None
+    outbound_tags = set()
     for index, outbound in enumerate(outbounds):
         if not isinstance(outbound, dict) or not outbound.get("type"):
             raise ValueError(f"Invalid sing-box outbound at index {index}")
-        outbound.setdefault("tag", f"gm-native-out-{index}")
+        tag = outbound.get("tag")
+        if not isinstance(tag, str) or not tag.strip():
+            tag = f"gm-native-out-{index}"
+            outbound["tag"] = tag
+        if tag in outbound_tags:
+            raise ValueError(f"Duplicate sing-box outbound tag: {tag}")
+        outbound_tags.add(tag)
         if selected is None and outbound.get("type") not in {"direct", "block", "dns"}:
-            selected = outbound["tag"]
+            selected = tag
     endpoint_tags = []
     for index, endpoint in enumerate(endpoints):
         if not isinstance(endpoint, dict) or not endpoint.get("type"):
             raise ValueError(f"Invalid sing-box endpoint at index {index}")
-        endpoint.setdefault("tag", f"gm-native-endpoint-{index}")
-        endpoint_tags.append(endpoint["tag"])
+        tag = endpoint.get("tag")
+        if not isinstance(tag, str) or not tag.strip():
+            tag = f"gm-native-endpoint-{index}"
+            endpoint["tag"] = tag
+        if tag in outbound_tags or tag in endpoint_tags:
+            raise ValueError(f"Duplicate/colliding sing-box endpoint tag: {tag}")
+        endpoint_tags.append(tag)
     if selected is None and endpoint_tags:
         if not any(x.get("type") == "direct" for x in outbounds):
             outbounds.append({"type": "direct", "tag": "gm-backend-direct"})
@@ -677,20 +689,54 @@ def prepare_xray_config(source: dict, local_port: int) -> dict:
     outbounds = config.setdefault("outbounds", [])
     if not isinstance(outbounds, list) or not outbounds:
         raise ValueError("Native Xray config has no outbounds")
+    outbound_tags = set()
     for index, outbound in enumerate(outbounds):
         if not isinstance(outbound, dict) or not outbound.get("protocol"):
             raise ValueError(f"Invalid Xray outbound at index {index}")
-        outbound.setdefault("tag", f"gm-native-out-{index}")
+        tag = outbound.get("tag")
+        if not isinstance(tag, str) or not tag.strip():
+            tag = f"gm-native-out-{index}"
+            outbound["tag"] = tag
+        if tag in outbound_tags:
+            raise ValueError(f"Duplicate Xray outbound tag: {tag}")
+        outbound_tags.add(tag)
     selected = next((x["tag"] for x in outbounds
-                     if x.get("protocol") not in {"freedom", "blackhole", "dns"}), outbounds[0]["tag"])
+                     if x.get("protocol") not in {"freedom", "blackhole", "dns", "loopback"}), None)
+    if selected is None:
+        raise ValueError("Xray config has no proxy-capable outbound")
+
+    dns = config.get("dns")
+    dns_tag = dns.get("tag") if isinstance(dns, dict) else None
+    dns_tag = dns_tag.strip() if isinstance(dns_tag, str) and dns_tag.strip() else "dns-module"
     config["inbounds"] = [{
         "tag": "gm-backend-socks-in", "listen": "127.0.0.1", "port": int(local_port),
         "protocol": "socks", "settings": {"auth": "noauth", "udp": True},
     }]
     routing = config.setdefault("routing", {})
+    if not isinstance(routing, dict):
+        raise ValueError("Invalid Xray routing object")
     rules = routing.setdefault("rules", [])
     if not isinstance(rules, list):
         raise ValueError("Invalid Xray routing.rules")
+    # The backend replaces imported inbounds with one isolated SOCKS inlet.
+    # Preserve the internal DNS inbound tag, but remap all original app/TUN
+    # inbound references to the backend inlet so no dangling tags survive.
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise ValueError("Invalid Xray routing rule")
+        raw_tags = rule.get("inboundTag")
+        if isinstance(raw_tags, str):
+            if raw_tags != dns_tag:
+                rule["inboundTag"] = ["gm-backend-socks-in"]
+        elif isinstance(raw_tags, list):
+            mapped = []
+            for tag in raw_tags:
+                replacement = tag if tag == dns_tag else "gm-backend-socks-in"
+                if replacement not in mapped:
+                    mapped.append(replacement)
+            rule["inboundTag"] = mapped
+        elif raw_tags is not None:
+            raise ValueError("Invalid Xray inboundTag routing rule")
     rules.insert(0, {"type": "field", "inboundTag": ["gm-backend-socks-in"], "outboundTag": selected})
     return config
 
