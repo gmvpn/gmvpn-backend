@@ -521,6 +521,21 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
         self.assertEqual("proxy", rules[0]["outboundTag"])
         self.assertEqual("dns-module", prepared["dns"]["tag"])
 
+    def test_prepare_singbox_config_prefers_declared_route_final(self):
+        source = {
+            "outbounds": [
+                {"type": "vless", "tag": "unused-first", "server": "first.example", "server_port": 443},
+                {"type": "urltest", "tag": "selected-group", "outbounds": ["second-node"]},
+                {"type": "vless", "tag": "second-node", "server": "second.example", "server_port": 443},
+            ],
+            "route": {"final": "selected-group"},
+        }
+
+        prepared = prepare_singbox_config(source, 23456)
+
+        self.assertEqual("selected-group", prepared["route"]["rules"][0]["outbound"])
+        self.assertEqual("selected-group", prepared["route"]["final"])
+
     def test_prepare_singbox_config_moves_selector_default_off_direct(self):
         source = {
             "outbounds": [
