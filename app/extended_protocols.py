@@ -700,6 +700,15 @@ def _legacy_dns_server(value, index: int) -> dict:
     return item
 
 
+def _endpoint_host(value: str) -> str:
+    value = (value or "").strip()
+    if value.startswith("[") and "]" in value:
+        return value[1:value.index("]")]
+    if value.count(":") == 1 and value.rsplit(":", 1)[1].isdigit():
+        return value.rsplit(":", 1)[0]
+    return value
+
+
 def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remote_dns: bool) -> None:
     dns = config.get("dns")
     if not isinstance(dns, dict):
@@ -802,7 +811,10 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
             resolver = outbound.get("domain_resolver")
             if isinstance(resolver, str):
                 outbound["domain_resolver"] = {"server": resolver}
-            elif not resolver:
+            elif isinstance(resolver, dict):
+                resolver.setdefault("server", bootstrap_tag)
+                resolver.setdefault("strategy", "prefer_ipv4")
+            else:
                 outbound["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
 
     for endpoint in config.get("endpoints") or []:
@@ -812,18 +824,17 @@ def _normalize_singbox_dns(config: dict, remote_dns_detour: str | None, add_remo
         has_domain = False
         for peer in peers:
             address = str((peer or {}).get("address") or "")
-            if not address:
-                continue
-            host = address
-            if not _is_ip_literal(address):
-                if address.count(":") == 1 and address.rsplit(":", 1)[1].isdigit():
-                    host = address.rsplit(":", 1)[0]
+            host = _endpoint_host(address)
+            if host:
                 has_domain = has_domain or not _is_ip_literal(host)
         if has_domain:
             resolver = endpoint.get("domain_resolver")
             if isinstance(resolver, str):
                 endpoint["domain_resolver"] = {"server": resolver}
-            elif not resolver:
+            elif isinstance(resolver, dict):
+                resolver.setdefault("server", bootstrap_tag)
+                resolver.setdefault("strategy", "prefer_ipv4")
+            else:
                 endpoint["domain_resolver"] = {"server": bootstrap_tag, "strategy": "prefer_ipv4"}
 
     dns["servers"] = servers
