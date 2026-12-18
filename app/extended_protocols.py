@@ -1104,7 +1104,13 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
     selected = _select_singbox_proxy_outbound(outbounds, endpoint_tag_set)
     if selected is None and endpoint_tags:
         if not any(x.get("type") == "direct" for x in outbounds):
-            outbounds.append({"type": "direct", "tag": "gm-backend-direct"})
+            direct_tag = "gm-backend-direct"
+            suffix = 2
+            while direct_tag in outbound_tags or direct_tag in endpoint_tag_set:
+                direct_tag = f"gm-backend-direct-{suffix}"
+                suffix += 1
+            outbounds.append({"type": "direct", "tag": direct_tag})
+            outbound_tags.add(direct_tag)
         selector_tag = "gm-backend-endpoint-selector"
         suffix = 2
         while any(x.get("tag") == selector_tag for x in outbounds):
