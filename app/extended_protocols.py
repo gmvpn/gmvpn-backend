@@ -846,13 +846,6 @@ def _normalize_probe_xray_dns(config: dict, selected_outbound: str) -> None:
 def prepare_singbox_config(source: dict, local_port: int) -> dict:
     """Attach Probe's SOCKS inlet and endpoint selector without discarding config sections."""
     config = json.loads(json.dumps(source))
-    original_inbounds = config.get("inbounds") or []
-    if not isinstance(original_inbounds, list):
-        raise ValueError("Invalid Xray inbounds")
-    original_inbound_tags = {
-        item.get("tag") for item in original_inbounds
-        if isinstance(item, dict) and isinstance(item.get("tag"), str) and item.get("tag")
-    }
     outbounds = config.setdefault("outbounds", [])
     endpoints = config.get("endpoints") or []
     if not isinstance(outbounds, list) or not isinstance(endpoints, list):
@@ -956,6 +949,13 @@ def prepare_singbox_config(source: dict, local_port: int) -> dict:
 def prepare_xray_config(source: dict, local_port: int) -> dict:
     """Attach the backend SOCKS inbound and an inbound-scoped route to native Xray JSON."""
     config = json.loads(json.dumps(source))
+    original_inbounds = config.get("inbounds") or []
+    if not isinstance(original_inbounds, list):
+        raise ValueError("Invalid Xray inbounds")
+    original_inbound_tags = {
+        item.get("tag") for item in original_inbounds
+        if isinstance(item, dict) and isinstance(item.get("tag"), str) and item.get("tag")
+    }
     outbounds = config.setdefault("outbounds", [])
     if not isinstance(outbounds, list) or not outbounds:
         raise ValueError("Native Xray config has no outbounds")
