@@ -1030,7 +1030,13 @@ def prepare_xray_config(source: dict, local_port: int) -> dict:
         elif raw_tags is not None:
             raise ValueError("Invalid Xray inboundTag routing rule")
     _normalize_probe_xray_dns(config, selected)
-    rules.insert(0, {"type": "field", "inboundTag": ["gm-backend-socks-in"], "outboundTag": selected})
+    normalized_routing = config["routing"]
+    normalized_rules = normalized_routing["rules"]
+    normalized_rules.insert(0, {
+        "type": "field",
+        "inboundTag": ["gm-backend-socks-in"],
+        "outboundTag": selected,
+    })
     return config
 
 
