@@ -2,6 +2,7 @@ import unittest
 
 from app.extended_protocols import (
     parse_extended_config,
+    _ensure_probe_singbox_dns,
     prepare_singbox_config,
     prepare_xray_config,
 )
@@ -302,6 +303,63 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
         self.assertEqual("1.1.1.1", remote["server"])
         self.assertEqual("proxy", remote["detour"])
         self.assertEqual("cloudflare-dns.com", remote["tls"]["server_name"])
+
+    def test_prepare_singbox_config_uses_secure_doh_default_over_plain_udp_dns(self):
+        source = {
+            "outbounds": [{"type": "vless", "tag": "proxy", "server": "example.com"}],
+            "dns": {"servers": [
+                {"type": "udp", "tag": "carrier-dns", "server": "10.0.0.1", "server_port": 53}
+            ]},
+        }
+        prepared = prepare_singbox_config(source, 23456)
+        dns = prepared["dns"]
+        self.assertNotEqual("carrier-dns", dns["final"])
+        primary = next(server for server in dns["servers"] if server["tag"] == dns["final"])
+        self.assertEqual("https", primary["type"])
+        self.assertEqual("proxy", primary["detour"])
+        self.assertTrue(any(server["tag"] == "carrier-dns" for server in dns["servers"]))
+        self.assertTrue(any(
+            rule.get("action") == "evaluate"
+            and rule.get("inbound") == ["gm-backend-socks-in"]
+            and rule.get("server") == dns["final"]
+            for rule in dns["rules"]
+        ))
+
+    def test_prepare_singbox_config_preserves_explicit_dns_final_and_adds_fallback(self):
+        source = {
+            "outbounds": [{"type": "vless", "tag": "proxy", "server": "example.com"}],
+            "dns": {
+                "servers": [{"type": "udp", "tag": "user-dns", "server": "10.0.0.1", "server_port": 53}],
+                "final": "user-dns",
+            },
+        }
+        prepared = prepare_singbox_config(source, 23456)
+        dns = prepared["dns"]
+        self.assertEqual("user-dns", dns["final"])
+        fallback = next(server for server in dns["servers"]
+                        if server["tag"].startswith("gm-backend-dns-injection-fallback"))
+        self.assertEqual("proxy", fallback["detour"])
+        self.assertTrue(any(
+            rule.get("action") == "evaluate"
+            and rule.get("match_response")
+            and rule.get("server") == fallback["tag"]
+            for rule in dns["rules"]
+        ))
+
+    def test_backend_singbox_dns_injection_chain_is_idempotent(self):
+        dns = {
+            "servers": [{
+                "type": "https", "tag": "primary", "server": "1.1.1.1",
+                "server_port": 443, "path": "/dns-query", "detour": "proxy",
+            }],
+            "final": "primary",
+        }
+        _ensure_probe_singbox_dns(dns, "proxy", "gm-backend-socks-in")
+        server_count = len(dns["servers"])
+        rule_count = len(dns["rules"])
+        _ensure_probe_singbox_dns(dns, "proxy", "gm-backend-socks-in")
+        self.assertEqual(server_count, len(dns["servers"]))
+        self.assertEqual(rule_count, len(dns["rules"]))
 
     def test_prepare_xray_config_adds_proxy_routed_doh_fallback(self):
         source = {"outbounds": [{"protocol": "vless", "tag": "proxy"}]}
