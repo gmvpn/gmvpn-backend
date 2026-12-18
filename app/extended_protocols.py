@@ -644,6 +644,8 @@ def _legacy_dns_server(value, index: int) -> dict:
                     if address_strategy:
                         migrated["domain_resolver"]["strategy"] = address_strategy
                 return migrated
+            if item.get("type") not in {"local", "fakeip", "hosts"} and not item.get("server"):
+                raise ValueError(f"Typed DNS server at index {index} has no server address")
             if isinstance(item.get("domain_resolver"), str):
                 item["domain_resolver"] = {"server": item["domain_resolver"]}
             if address_resolver and not item.get("domain_resolver"):
