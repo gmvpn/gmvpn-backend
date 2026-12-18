@@ -647,13 +647,18 @@ def _normalize_probe_singbox_groups(outbounds: list[dict], endpoint_tags: set[st
             if is_proxy_tag(member, visiting):
                 proxy_members.append(member)
         visiting.remove(tag)
-        if kind == "urltest":
-            if not proxy_members:
-                raise ValueError(f"sing-box urltest group {tag} has no proxy-capable members")
-            outbound["outbounds"] = proxy_members
-        elif proxy_members and outbound.get("default") not in proxy_members:
+        if not proxy_members:
+            raise ValueError(f"sing-box {kind} group {tag} has no proxy-capable members")
+        # Probe must never select a direct/block/dns member, including from a
+        # manual selector's saved default or its remaining selectable list.
+        outbound["outbounds"] = proxy_members
+        if kind == "selector" and outbound.get("default") not in proxy_members:
             outbound["default"] = proxy_members[0]
-        return bool(proxy_members)
+        return True
+
+    for outbound in outbounds:
+        if isinstance(outbound, dict) and outbound.get("type") in {"selector", "urltest"}:
+            is_proxy_tag(str(outbound.get("tag") or ""), set())
 
 
 def _is_probe_singbox_proxy_tag(tag: str, outbounds: list[dict], endpoint_tags: set[str]) -> bool:
