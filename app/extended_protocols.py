@@ -885,8 +885,14 @@ def prepare_xray_config(source: dict, local_port: int) -> dict:
         raise ValueError("Xray config has no proxy-capable outbound")
 
     dns = config.get("dns")
+    if dns is not None and not isinstance(dns, dict):
+        raise ValueError("Invalid Xray dns object")
     dns_tag = dns.get("tag") if isinstance(dns, dict) else None
     dns_tag = dns_tag.strip() if isinstance(dns_tag, str) and dns_tag.strip() else "dns-module"
+    if dns_tag == "gm-backend-socks-in":
+        dns_tag = "gm-backend-dns-module"
+        if isinstance(dns, dict):
+            dns["tag"] = dns_tag
     config["inbounds"] = [{
         "tag": "gm-backend-socks-in", "listen": "127.0.0.1", "port": int(local_port),
         "protocol": "socks", "settings": {"auth": "noauth", "udp": True},
