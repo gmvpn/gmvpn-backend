@@ -1376,20 +1376,108 @@ class ConfigTester:
         config["inbounds"][0]["listen_port"] = local_port
 
         def resolve_after_singbox_validation(validated_config):
-            outbound = validated_config["outbounds"][0]
-            original_server = outbound["server"]
-            hostname = self._extract_endpoint_host(original_server)
-            resolved = self._resolve_server(hostname)
-            self._pin_singbox_hostname(validated_config, hostname, resolved, outbound)
-            if self.debug_enabled:
-                _tester_debug(
-                    "PROXY_SERVER_TCP_DIAGNOSTIC",
-                    test_id=test_id,
-                    core="sing-box",
-                    server=resolved,
-                    port=outbound["server_port"],
-                    **_diagnose_tcp_reachability(resolved, outbound["server_port"]),
+            outbounds = validated_config.get("outbounds") or []
+            endpoints = validated_config.get("endpoints") or []
+            outbound_by_tag = {
+                item.get("tag"): item for item in outbounds
+                if isinstance(item, dict) and item.get("tag")
+            }
+            endpoint_by_tag = {
+                item.get("tag"): item for item in endpoints
+                if isinstance(item, dict) and item.get("tag")
+            }
+            selected_tag = (validated_config.get("route") or {}).get("final")
+            visited = set()
+            targets = []
+
+            def visit(tag):
+                if not isinstance(tag, str) or not tag or tag in visited:
+                    return
+                visited.add(tag)
+                item = outbound_by_tag.get(tag) or endpoint_by_tag.get(tag)
+                if not isinstance(item, dict):
+                    return
+                kind = str(item.get("type") or "").lower()
+                if kind in {"selector", "urltest"}:
+                    for member in item.get("outbounds") or []:
+                        visit(member)
+                    return
+                if kind in {"direct", "block", "dns", "loopback"}:
+                    return
+                server = item.get("server")
+                if isinstance(server, str) and server.strip():
+                    targets.append((self._extract_endpoint_host(server), item))
+                for peer in item.get("peers") or []:
+                    if not isinstance(peer, dict):
+                        continue
+                    endpoint = peer.get("server") or peer.get("endpoint") or peer.get("address")
+                    if isinstance(endpoint, str) and endpoint.strip():
+                        targets.append((self._extract_endpoint_host(endpoint), item))
+
+            visit(selected_tag)
+            route_rules = (validated_config.get("route") or {}).get("rules") or []
+            for rule in route_rules:
+                if not isinstance(rule, dict):
+                    continue
+                raw = rule.get("outbound")
+                if isinstance(raw, str):
+                    visit(raw)
+                elif isinstance(raw, list):
+                    for member in raw:
+                        visit(member)
+            for server in (validated_config.get("dns") or {}).get("servers") or []:
+                if isinstance(server, dict):
+                    visit(server.get("detour"))
+
+            resolved_count = 0
+            unresolved = []
+            seen_hosts = set()
+            for hostname, resolver_target in targets:
+                if not hostname or hostname in seen_hosts:
+                    continue
+                seen_hosts.add(hostname)
+                try:
+                    ipaddress.ip_address(hostname)
+                    continue
+                except ValueError:
+                    pass
+                try:
+                    resolved = self._resolve_server(hostname)
+                except DNSResolutionError as exc:
+                    unresolved.append(hostname)
+                    _tester_debug(
+                        "PROXY_SERVER_DNS_PIN_FAILED",
+                        test_id=test_id,
+                        core="sing-box",
+                        hostname=hostname,
+                        error=str(exc),
+                    )
+                    continue
+                self._pin_singbox_hostname(validated_config, hostname, resolved, resolver_target)
+                resolved_count += 1
+                if self.debug_enabled:
+                    port = resolver_target.get("server_port") or resolver_target.get("port")
+                    _tester_debug(
+                        "PROXY_SERVER_TCP_DIAGNOSTIC",
+                        test_id=test_id,
+                        core="sing-box",
+                        hostname=hostname,
+                        server=resolved,
+                        port=port,
+                        **(_diagnose_tcp_reachability(resolved, port) if port else {}),
+                    )
+            if targets and resolved_count == 0:
+                raise DNSResolutionError(
+                    "Unable to pin any selected sing-box proxy hostname; unresolved=" + ",".join(unresolved)
                 )
+            _tester_debug(
+                "SINGBOX_PROXY_HOSTS_PINNED",
+                test_id=test_id,
+                selected_tag=selected_tag,
+                target_count=len(targets),
+                resolved_count=resolved_count,
+                unresolved_count=len(unresolved),
+            )
             return validated_config
 
         result = self._run_singbox_probe(
