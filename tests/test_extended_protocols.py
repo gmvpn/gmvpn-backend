@@ -31,6 +31,45 @@ class ExtendedProtocolAdapterTests(unittest.TestCase):
                 if expected == "hysteria2":
                     self.assertEqual(parsed["config"]["outbounds"][0]["server_ports"], ["443:443", "8443:8443"])
 
+    def test_hysteria_hop_interval_without_unit_is_normalized_to_seconds(self):
+        parsed = parse_extended_config(
+            "hysteria2://user:pass@example.com:443?serverPorts=443,8443&hopInterval=10"
+        )
+        self.assertEqual(
+            parsed["config"]["outbounds"][0]["hop_interval"], "10s"
+        )
+
+    def test_hysteria_hop_interval_preserves_explicit_duration(self):
+        parsed = parse_extended_config(
+            "hysteria2://user:pass@example.com:443?serverPorts=443&hopInterval=1m30s"
+        )
+        self.assertEqual(
+            parsed["config"]["outbounds"][0]["hop_interval"], "1m30s"
+        )
+
+    def test_hysteria_hop_interval_rejects_invalid_duration(self):
+        with self.assertRaisesRegex(ValueError, "hop_interval duration"):
+            parse_extended_config(
+                "hysteria2://user:pass@example.com:443?serverPorts=443&hopInterval=soon"
+            )
+
+    def test_prepare_singbox_config_adds_default_domain_resolver(self):
+        source = {
+            "outbounds": [{
+                "type": "vless", "tag": "proxy",
+                "server": "proxy.example.com", "server_port": 443,
+            }],
+            "route": {"final": "proxy"},
+        }
+        prepared = prepare_singbox_config(source, 23456)
+        resolver = prepared["route"]["default_domain_resolver"]
+        self.assertIsInstance(resolver, dict)
+        self.assertEqual(resolver["server"], prepared["outbounds"][0]["domain_resolver"])
+        self.assertTrue(any(
+            server.get("tag") == resolver["server"]
+            for server in prepared["dns"]["servers"]
+        ))
+
     def test_wireguard_uri_becomes_endpoint_config(self):
         link = (
             "wg://private-key@example.com:51820?"
