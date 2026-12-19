@@ -78,6 +78,21 @@ def _int(value, field):
         raise ValueError(f"Invalid integer: {field}") from exc
 
 
+def _normalize_hop_interval(value):
+    """Normalize Hysteria hop intervals to explicit Go duration strings."""
+    if value is None or value == "":
+        return None
+    text = str(value).strip().lower()
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        text += "s"
+    parts = re.findall(r"(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)", text)
+    if not parts or "".join(number + unit for number, unit in parts) != text:
+        raise ValueError("Invalid Hysteria hop_interval duration")
+    if not any(float(number) > 0 for number, _unit in parts):
+        raise ValueError("Hysteria hop_interval must be greater than zero")
+    return text
+
+
 def _normalize_port_ranges(raw):
     values = raw if isinstance(raw, list) else str(raw).split(",")
     normalized = []
@@ -423,7 +438,7 @@ def parse_extended_config(raw: str):
             outbound.pop("server_port", None)
             outbound["server_ports"] = _normalize_port_ranges(ports)
         if _pick(q, "hopinterval"):
-            outbound["hop_interval"] = _pick(q, "hopinterval")
+            outbound["hop_interval"] = _normalize_hop_interval(_pick(q, "hopinterval"))
         return _native_config(outbound=outbound)
     if scheme == "tuic":
         _reject_unknown(q, {"congestioncontrol", "cc", "udprelaymode", "udpoverstream",
@@ -497,7 +512,7 @@ def parse_extended_config(raw: str):
             outbound.pop("server_port", None)
             outbound["server_ports"] = _normalize_port_ranges(ports)
         if _pick(q, "hop_interval"):
-            outbound["hop_interval"] = _pick(q, "hop_interval")
+            outbound["hop_interval"] = _normalize_hop_interval(_pick(q, "hop_interval"))
         outbound["tls"] = _tls(q, host)
     elif scheme in {"socks", "socks4", "socks5"}:
         _reject_unknown(q, {"version", "username", "user", "password", "udp"}, "SOCKS")
@@ -1583,7 +1598,7 @@ def _clash_proxy(proxy, index):
             outbound.pop("server_port", None)
             outbound["server_ports"] = _normalize_port_ranges(ports)
         if proxy.get("hop-interval"):
-            outbound["hop_interval"] = proxy["hop-interval"]
+            outbound["hop_interval"] = _normalize_hop_interval(proxy["hop-interval"])
         if proxy.get("up"):
             outbound["up_mbps"] = int(str(proxy["up"]).lower().replace("mbps", "").strip())
         if proxy.get("down"):
