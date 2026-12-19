@@ -1,0 +1,157 @@
+name: Temporary read-only Probe snapshot and SKIPPED audit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/temporary-probe-snapshot-skip-audit.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout older snapshot 5a97
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: 5a97cc746077659ec39ea76b124a262bc835854c
+          path: snap_a
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          sparse-checkout: backend.sqlite3
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Checkout next snapshot f0c337
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: f0c337148827aea8f18bf72a1771ccbe363d950a
+          path: snap_b
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          sparse-checkout: backend.sqlite3
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Checkout latest snapshot c35ff6
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: c35ff6e035b2fcaace5d951d787db425ded51140
+          path: snap_latest
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          sparse-checkout: backend.sqlite3
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Read-only compare and SKIPPED diagnostics
+        run: |
+          python - <<'PY'
+          import sqlite3, json, csv
+          from pathlib import Path
+          from collections import Counter
+          from datetime import datetime, timezone
+
+          def connect(path):
+              p = Path(path).resolve()
+              c = sqlite3.connect(p.as_uri() + "?mode=ro", uri=True)
+              c.row_factory = sqlite3.Row
+              check = c.execute("PRAGMA quick_check").fetchone()[0]
+              if check != "ok":
+                  raise RuntimeError(f"SQLite integrity failed for {path}: {check}")
+              return c
+
+          a = connect("snap_a/backend.sqlite3")
+          b = connect("snap_b/backend.sqlite3")
+          latest = connect("snap_latest/backend.sqlite3")
+          try:
+              def config_map(conn):
+                  cols = {r["name"] for r in conn.execute("PRAGMA table_info(raw_configs)")}
+                  key = "link_hash" if "link_hash" in cols else "id"
+                  return {str(r[key]): dict(r) for r in conn.execute(f"SELECT * FROM raw_configs")}
+              ca, cb = config_map(a), config_map(b)
+              removed = sorted(set(ca) - set(cb))
+              added = sorted(set(cb) - set(ca))
+              summary = {
+                  "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                  "snapshot_a": "5a97cc746077659ec39ea76b124a262bc835854c",
+                  "snapshot_a_time_utc": "2026-12-19T17:31:03Z",
+                  "snapshot_b": "f0c337148827aea8f18bf72a1771ccbe363d950a",
+                  "snapshot_b_time_utc": "2026-12-19T17:35:13Z",
+                  "snapshot_a_raw_configs": len(ca),
+                  "snapshot_b_raw_configs": len(cb),
+                  "removed_count": len(removed),
+                  "added_count": len(added),
+                  "removed_keys": removed,
+                  "added_keys": added,
+              }
+              with open("snapshot-diff-summary.json", "w") as f:
+                  json.dump(summary, f, indent=2)
+              with open("snapshot-diff.csv", "w", newline="") as f:
+                  w = csv.writer(f); w.writerow(["change", "identity", "old_id", "new_id", "old_protocol", "new_protocol"])
+                  for k in removed: w.writerow(["REMOVED", k, ca[k].get("id"), "", ca[k].get("protocol"), ""])
+                  for k in added: w.writerow(["ADDED", k, "", cb[k].get("id"), "", cb[k].get("protocol")])
+
+              tables = {r["name"] for r in latest.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+              if "probe_results" not in tables:
+                  raise RuntimeError("probe_results table missing")
+              cols = {r["name"] for r in latest.execute("PRAGMA table_info(probe_results)")}
+              needed = ["id","link_hash","submitted_at","received_at","overall_status","health_status","speed_status","speed_kbps","failure_reason"]
+              absent = [x for x in needed if x not in cols]
+              if absent: raise RuntimeError(f"probe_results missing expected columns: {absent}")
+              rows = latest.execute("""
+                  SELECT p.* FROM probe_results p
+                  JOIN (
+                    SELECT link_hash, MAX(id) AS max_id FROM probe_results GROUP BY link_hash
+                  ) x ON x.max_id=p.id
+                  WHERE p.speed_status='SKIPPED'
+                  ORDER BY p.id DESC
+              """).fetchall()
+              reason_counts = Counter((r["failure_reason"] or "<EMPTY>") for r in rows)
+              overall_counts = Counter((r["overall_status"] or "<NULL>") for r in rows)
+              health_counts = Counter((r["health_status"] or "<NULL>") for r in rows)
+              skipped = []
+              for r in rows:
+                  d = dict(r)
+                  skipped.append(d)
+              with open("latest-skipped-results.csv", "w", newline="") as f:
+                  if skipped:
+                      w=csv.DictWriter(f, fieldnames=list(skipped[0].keys())); w.writeheader(); w.writerows(skipped)
+              skip_summary = {
+                  "latest_database_commit": "c35ff6e035b2fcaace5d951d787db425ded51140",
+                  "latest_skipped_rows": len(rows),
+                  "failure_reason_counts": dict(reason_counts.most_common()),
+                  "overall_status_counts": dict(overall_counts.most_common()),
+                  "health_status_counts": dict(health_counts.most_common()),
+                  "sample_rows": [dict(r) for r in rows[:30]],
+              }
+              with open("skipped-reasons-summary.json","w") as f: json.dump(skip_summary,f,indent=2,default=str)
+              with open("audit-summary.md","w") as f:
+                  f.write("# Probe snapshot and SKIPPED audit\\n\\n")
+                  f.write(f"- Snapshot A configs: {len(ca)}\\n- Snapshot B configs: {len(cb)}\\n")
+                  f.write(f"- Removed: **{len(removed)}**\\n- Added: **{len(added)}**\\n")
+                  f.write(f"- Latest SKIPPED rows: **{len(rows)}**\\n\\n## SKIPPED failure reasons\\n")
+                  for k,v in reason_counts.most_common(): f.write(f"- {k}: {v}\\n")
+                  f.write("\\n## SKIPPED overall status\\n")
+                  for k,v in overall_counts.most_common(): f.write(f"- {k}: {v}\\n")
+              print(json.dumps({"snapshot_diff":summary,"skipped":skip_summary},indent=2,default=str))
+              a.close(); b.close(); latest.close()
+          PY
+          cat audit-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload audit outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-snapshot-skip-audit
+          path: |
+            snapshot-diff-summary.json
+            snapshot-diff.csv
+            skipped-reasons-summary.json
+            latest-skipped-results.csv
+            audit-summary.md
+          if-no-files-found: error
+          retention-days: 7
