@@ -671,16 +671,23 @@ class ProbeGitHubQueue:
             return 0
 
         candidate_limit = min(max(int(limit), 0), 50, available_slots)
+        candidate_rows = self.database.get_probe_candidates(limit=candidate_limit)
         candidates = [
-            item for item in self.database.get_probe_candidates(limit=candidate_limit)
+            item for item in candidate_rows
             if item["link_hash"] not in active_hashes
         ]
+        already_active = len(candidate_rows) - len(candidates)
         LOG.info(
             "Probe dispatch capacity active=%s issue_configs=%s cap=%s "
-            "available_slots=%s selected=%s",
+            "available_slots=%s candidate_rows=%s already_active=%s selected=%s",
             active_job_count, len(active_hashes), max_active_configs,
-            available_slots, len(candidates),
+            available_slots, len(candidate_rows), already_active, len(candidates),
         )
+        if not candidates:
+            LOG.info(
+                "Probe dispatch idle reason=%s",
+                "no_eligible_candidates" if not candidate_rows else "all_candidates_already_active",
+            )
         # Keep each GitHub Issue comfortably below the 65,536-character
         # body limit, even when share links are unusually long.
         groups = []
