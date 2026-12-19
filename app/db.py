@@ -1015,7 +1015,7 @@ class Database:
 
 
     def get_ranked_subscription_configs(self, limit: int = 500) -> List[str]:
-        """Return configs with at least one Speed PASS in their two latest Probe results; latest result must be within 24 hours."""
+        """Return configs with a Speed PASS and >20 KB/s across their two latest Probe results; latest result must be within 24 hours."""
         with self.connect() as conn:
             rows = conn.execute("""
                 WITH ranked_probe AS (
@@ -1032,6 +1032,8 @@ class Database:
                                     THEN 1 ELSE 0 END) AS has_recent_speed_pass,
                            MAX(CASE WHEN rn <= 2 AND speed_status='PASS'
                                     THEN COALESCE(speed_kbps,0) ELSE 0 END) AS best_recent_pass_speed,
+                           MAX(CASE WHEN rn <= 2 AND COALESCE(speed_kbps,0) > 20
+                                    THEN 1 ELSE 0 END) AS has_recent_speed_over_20,
                            MAX(CASE WHEN rn = 1 THEN submitted_at END) AS latest_submitted_at,
                            MAX(CASE WHEN rn = 1 THEN speed_kbps END) AS latest_speed,
                            MAX(CASE WHEN rn = 1 THEN health_status END) AS latest_health_status
@@ -1058,6 +1060,7 @@ class Database:
                   AND p.latest_submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.latest_health_status='PASS'
                   AND p.has_recent_speed_pass=1
+                  AND p.has_recent_speed_over_20=1
                 ORDER BY COALESCE(p.latest_speed,0) DESC,
                          p.best_recent_pass_speed DESC,
                          r.id ASC
