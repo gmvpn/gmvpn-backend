@@ -23,7 +23,7 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
             cases = [
                 # Only a PASS verdict at or above 40 KB/s among the two latest results qualifies.
                 ("vless://older-pass@example.com:443", [12.0, 45.0], ["PASS", "FAIL"], False),
-                ("vless://latest-pass@example.com:443", [55.0, 8.0], ["FAIL", "PASS"], True),
+                ("vless://latest-pass@example.com:443", [8.0, 55.0], ["FAIL", "PASS"], True),
                 ("vless://threshold@example.com:443", [40.0, 0.0], ["PASS", "FAIL"], True),
                 # Failed/inconclusive partial throughput must never qualify.
                 ("vless://failed-high-speed@example.com:443", [150.0, 90.0], ["FAIL", "INCONCLUSIVE"], False),
