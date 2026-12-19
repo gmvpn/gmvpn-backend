@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import binascii
 import ipaddress
 import json
@@ -13,6 +14,7 @@ import tempfile
 import time
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import urlsplit
 
 import requests
 
@@ -28,6 +30,33 @@ from app.extended_protocols import (
 
 
 logger = logging.getLogger(__name__)
+
+
+class InvalidConfigError(ValueError):
+    """A source link is malformed or cannot be normalized into a valid config."""
+
+
+def _safe_link_label(link):
+    """Log protocol and endpoint identity without credentials, paths or query data."""
+    raw = str(link or "")
+    digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:12]
+    try:
+        parsed = urlsplit(raw)
+        scheme = (parsed.scheme or "native-config").lower()
+        host = parsed.hostname
+        port = parsed.port
+        endpoint = f"{host}:{port}" if host and port else (host or "endpoint-unavailable")
+        return f"{scheme}://{endpoint} [id={digest}]"
+    except Exception:
+        return f"config [id={digest}]"
+
+
+def _configured_proxy_test_timeout():
+    try:
+        value = float(os.getenv("PROXY_TEST_HARD_TIMEOUT", "60"))
+    except (TypeError, ValueError):
+        value = 60.0
+    return min(120.0, max(15.0, value))
 
 def _isolated_config_test_worker(link, stage, result_connection):
     """Run one config test in a killable process boundary."""
@@ -1639,16 +1668,18 @@ class ConfigTester:
 
         test_id = self._next_test_id()
 
+        log_label = _safe_link_label(link)
         scheme = link.partition("://")[0].lower()
         if "://" not in link or len(scheme) > 32 or any(ch.isspace() for ch in scheme):
             scheme = "native-config"
 
         try:
-            self._ensure_direct_online()
             try:
                 extended_config = parse_extended_config(link)
             except UnsupportedConfigFormatError as exc:
                 raise UnsupportedCoreProtocolError(str(exc)) from exc
+            except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                raise InvalidConfigError(str(exc)) from exc
 
             if extended_config is not None:
                 native = extended_config.get("config") or {}
@@ -1687,7 +1718,11 @@ class ConfigTester:
                     raise UnsupportedCoreProtocolError(
                         f"No backend adapter for input protocol/format: {scheme}"
                     )
-                parsed_config = parse_config(link)
+                try:
+                    parsed_config = parse_config(link)
+                except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                    raise InvalidConfigError(str(exc)) from exc
+            self._ensure_direct_online()
             _tester_debug(
                 "CONFIG_TEST_START", test_id=test_id, protocol=scheme,
                 server=parsed_config.get("server"), port=parsed_config.get("port"),
@@ -1706,6 +1741,13 @@ class ConfigTester:
                 "probe_latency_ms": None,
                 "download_speed_kbps": None,
                 "details": f"CANCELLED: {exc}; result not persisted",
+            }
+
+        except InvalidConfigError as exc:
+            result = {
+                "status": "fail",
+                "latency_ms": None,
+                "details": f"INVALID_CONFIG: {exc}",
             }
 
         except UnsupportedCoreProtocolError as exc:
@@ -1822,7 +1864,7 @@ class ConfigTester:
             duration = result.get("test_duration_ms")
             duration_text = f"{duration} ms" if duration is not None else "N/A"
             print(
-                f"CONFIG TEST | {link} | STAGE=HEALTH"
+                f"CONFIG TEST | {log_label} | STAGE=HEALTH"
                 f" | RESULT={str(result.get('status', 'unknown')).upper()}"
                 f" | PROBE_LATENCY={probe_text}"
                 f" | DURATION={duration_text}"
@@ -1843,7 +1885,7 @@ class ConfigTester:
             duration = result.get("test_duration_ms")
             duration_text = f"{duration} ms" if duration is not None else "N/A"
             print(
-                f"CONFIG TEST | {link} | STAGE=SPEED"
+                f"CONFIG TEST | {log_label} | STAGE=SPEED"
                 f" | HEALTH_RESULT=PASS"
                 f" | RESULT={speed_status}"
                 f" | SPEED={speed_text}"
@@ -1853,7 +1895,7 @@ class ConfigTester:
             )
         else:
             print(
-                f"CONFIG TEST | {link} | STAGE=ALL"
+                f"CONFIG TEST | {log_label} | STAGE=ALL"
                 f" | RESULT={str(result.get('status', 'unknown')).upper()}"
                 f" | PROBE_LATENCY={result.get('probe_latency_ms', 'N/A')}"
                 f" | SPEED={result.get('download_speed_kbps', 'N/A')}"
@@ -2072,6 +2114,7 @@ class ConfigTester:
         tested = 0
         interrupted = False
         group_size = 20
+        per_config_timeout = _configured_proxy_test_timeout()
 
         def persist_result(item, result):
             nonlocal tested
@@ -2111,7 +2154,7 @@ class ConfigTester:
                     )
                     try:
                         result = self._run_test_with_hard_timeout(
-                            item["link"], stage="health", timeout_seconds=120.0
+                            item["link"], stage="health", timeout_seconds=per_config_timeout
                         )
                     except Exception as exc:
                         result = {
@@ -2122,15 +2165,26 @@ class ConfigTester:
                         }
                     return result, time.monotonic() - config_started
 
-                with ThreadPoolExecutor(max_workers=self.test_workers) as pool:
-                    futures = {
-                        pool.submit(run_health_stage, item): item
-                        for item in group
-                    }
-                    for future in as_completed(futures):
-                        item = futures[future]
-                        result, health_elapsed_seconds = future.result()
-                        health_results[item["link_hash"]] = (item, result, health_elapsed_seconds)
+                if self.test_workers <= 1:
+                    # The scheduled runner intentionally uses one worker. Run
+                    # it without an executor thread around multiprocessing spawn.
+                    for item in group:
+                        result, health_elapsed_seconds = run_health_stage(item)
+                        health_results[item["link_hash"]] = (
+                            item, result, health_elapsed_seconds
+                        )
+                else:
+                    with ThreadPoolExecutor(max_workers=self.test_workers) as pool:
+                        futures = {
+                            pool.submit(run_health_stage, item): item
+                            for item in group
+                        }
+                        for future in as_completed(futures):
+                            item = futures[future]
+                            result, health_elapsed_seconds = future.result()
+                            health_results[item["link_hash"]] = (
+                                item, result, health_elapsed_seconds
+                            )
 
                 if not self.internet_monitor.confirm_online():
                     interrupted = True
@@ -2140,9 +2194,25 @@ class ConfigTester:
                     for item, result, health_elapsed_seconds in health_results.values()
                     if result.get("status") == "pass"
                 ]
+                status_counts = {
+                    status: sum(
+                        1 for _item, result, _elapsed in health_results.values()
+                        if str(result.get("status", "")).lower() == status
+                    )
+                    for status in ("pass", "fail", "inconclusive", "cancel")
+                }
+                reason_counts = {}
+                for _item, result, _elapsed in health_results.values():
+                    detail = str(result.get("details") or "")
+                    reason = detail.split(":", 1)[0].strip() if ":" in detail else "OTHER"
+                    reason_counts[reason] = reason_counts.get(reason, 0) + 1
+                top_reasons = sorted(
+                    reason_counts.items(), key=lambda pair: (-pair[1], pair[0])
+                )[:5]
                 print(
                     f"📋 Health group complete: {len(speed_queue)}/{len(group)} PASS; "
-                    f"speed queue={len(speed_queue)}",
+                    f"speed queue={len(speed_queue)}; statuses={status_counts}; "
+                    f"top_reasons={top_reasons}",
                     flush=True,
                 )
 
@@ -2160,13 +2230,16 @@ class ConfigTester:
                     # Queue wait between the Health and Speed batches is not
                     # test execution time; only Health's own runtime consumes
                     # the shared 120-second per-config budget.
-                    remaining_seconds = 120.0 - health_elapsed_seconds
+                    remaining_seconds = per_config_timeout - health_elapsed_seconds
                     if remaining_seconds <= 0:
                         speed_result = {
                             "status": "inconclusive",
                             "download_speed_kbps": None,
                             "test_duration_ms": None,
-                            "details": "INCONCLUSIVE: total per-config hard timeout after 120s; Speed was not started",
+                            "details": (
+                                f"INCONCLUSIVE: total per-config hard timeout after "
+                                f"{per_config_timeout:.0f}s; Speed was not started"
+                            ),
                         }
                     else:
                         try:
