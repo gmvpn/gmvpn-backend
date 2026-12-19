@@ -58,7 +58,7 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
             )
         return link
 
-    def test_one_speed_pass_in_two_latest_results_qualifies_regardless_of_throughput(self):
+    def test_recent_speed_pass_and_over_20_kbps_are_both_required(self):
         pass_zero = self.add_probe("pass-zero", "PASS", 0)
         fail_positive = self.add_probe("fail-positive", "FAIL", 0.25)
         inconclusive_positive = self.add_probe("inconclusive-positive", "INCONCLUSIVE", 1.5)
@@ -66,8 +66,23 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
         no_status_positive = self.add_probe("unknown-positive", None, 2.0)
         fail_over_threshold = self.add_probe("fail-over-threshold", "FAIL", 40.0)
         pass_over_threshold = self.add_probe("pass-over-threshold", "PASS", 40.0)
+
+        # The PASS and >20 KB/s conditions can be satisfied by different recent results.
+        pass_low_then_fast_fail = self.add_probe("pass-low-then-fast-fail", "PASS", 0)
+        pass_low_hash = self.database.hash_link(pass_low_then_fast_fail)
+        newer = (self.now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        with self.database.connect() as conn:
+            conn.execute(
+                """INSERT INTO probe_results(
+                    job_id,link_hash,probe_id,overall_status,health_status,speed_status,
+                    speed_kbps,submitted_at
+                ) VALUES('newest-fast-fail',?,'probe-test','FAIL','PASS','FAIL',25,?)""",
+                (pass_low_hash, newer),
+            )
+
         published = self.database.get_ranked_subscription_configs(limit=50)
-        self.assertEqual(set(published), {pass_zero, pass_over_threshold})
+        self.assertEqual(set(published), {pass_over_threshold, pass_low_then_fast_fail})
+        self.assertNotIn(pass_zero, published)
         self.assertNotIn(fail_over_threshold, published)
 
     def test_probe_result_older_than_24_hours_is_not_publishable(self):
