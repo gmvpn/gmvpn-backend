@@ -173,7 +173,7 @@ jobs:
           SQLITE_PATH: ../state/backend.sqlite3
         run: |
           set -o pipefail
-          python database_diagnostics.py | tee "database-diagnostics-${GITHUB_RUN_ID}-before.json"
+          python database_diagnostics.py | tee "database-diagnostics-${GITHUB_RUN_ID}-before.log"
 
       - name: Install Python dependencies
         if: steps.due.outputs.due == 'true'
@@ -239,7 +239,7 @@ jobs:
           SQLITE_PATH: ../state/backend.sqlite3
         run: |
           set -o pipefail
-          python database_diagnostics.py | tee "database-diagnostics-${GITHUB_RUN_ID}-after.json"
+          python database_diagnostics.py | tee "database-diagnostics-${GITHUB_RUN_ID}-after.log"
 
       - name: Upload backend diagnostics
         if: always()
@@ -248,7 +248,7 @@ jobs:
           name: backend-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             src/backend-run-*.log
-            src/database-diagnostics-*.json
+            src/database-diagnostics-*.log
             src/*diagnostic*.jsonl
           if-no-files-found: warn
           retention-days: 14
