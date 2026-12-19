@@ -2130,15 +2130,16 @@ class ConfigTester:
             )
             tested += 1
 
-        # Worker.py requests batches of 100. Each batch is split into five
-        # health groups; speed tests are drained serially between those groups.
+        # Callers may request up to 100 configs. Each batch is split into
+        # groups of 20; speed tests are drained serially between those groups.
         for batch_start in range(0, len(pending), 100):
             batch = pending[batch_start:batch_start + 100]
+            group_count = (len(batch) + group_size - 1) // group_size
             for group_start in range(0, len(batch), group_size):
                 group = batch[group_start:group_start + group_size]
                 group_number = group_start // group_size + 1
                 print(
-                    f"🧪 Batch group {group_number}/5: health stage "
+                    f"🧪 Batch group {group_number}/{group_count}: health stage "
                     f"for {len(group)} configs",
                     flush=True,
                 )
