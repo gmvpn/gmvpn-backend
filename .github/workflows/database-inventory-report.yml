@@ -109,6 +109,91 @@ jobs:
           PY
           cat database-report.md >> "$GITHUB_STEP_SUMMARY"
 
+
+      - name: Match published 186 configs with their two latest raw Probe results
+        run: |
+          python - <<'PY'
+          import csv, hashlib, json, sqlite3, urllib.request
+          from pathlib import Path
+          from datetime import datetime, timezone
+
+          subscription_url = "https://raw.githubusercontent.com/gmvpn/gmvpn-subscription/8f5625a5be91e0a8436e768ac7fdb800535d0965/subscription.txt"
+          request = urllib.request.Request(subscription_url, headers={"User-Agent": "gmvpn-readonly-audit"})
+          with urllib.request.urlopen(request, timeout=30) as response:
+              subscription_text = response.read().decode("utf-8-sig")
+          links = list(dict.fromkeys(line.strip() for line in subscription_text.splitlines() if line.strip()))
+          if len(links) != 186:
+              raise SystemExit(f"Expected 186 unique published lines, got {len(links)}")
+
+          db_path = Path("state/backend.sqlite3").resolve()
+          conn = sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)
+          conn.row_factory = sqlite3.Row
+          rows = []
+          try:
+              for index, link in enumerate(links, 1):
+                  link_hash = hashlib.md5(link.encode("utf-8", "ignore")).hexdigest()
+                  config = conn.execute(
+                      "SELECT id, protocol FROM raw_configs WHERE link_hash=?", (link_hash,)
+                  ).fetchone()
+                  recent = conn.execute("""
+                      SELECT speed_status, speed_kbps, health_status, overall_status,
+                             submitted_at, received_at, failure_reason
+                      FROM probe_results
+                      WHERE link_hash=?
+                      ORDER BY submitted_at DESC, received_at DESC, id DESC
+                      LIMIT 2
+                  """, (link_hash,)).fetchall()
+                  pass_flag = any(r["speed_status"] == "PASS" for r in recent)
+                  over20_flag = any((r["speed_kbps"] or 0) > 20 for r in recent)
+                  row = {
+                      "subscription_index": index,
+                      "matched_db": bool(config),
+                      "raw_config_id": config["id"] if config else "",
+                      "protocol": config["protocol"] if config else "",
+                      "link_hash": link_hash,
+                      "probe_result_count_available": len(recent),
+                      "has_recent_speed_pass": pass_flag,
+                      "has_recent_speed_over_20_kbps": over20_flag,
+                      "meets_both_probe_conditions": pass_flag and over20_flag,
+                  }
+                  for rank in (1, 2):
+                      r = recent[rank-1] if len(recent) >= rank else None
+                      for field in ("submitted_at", "received_at", "overall_status", "health_status", "speed_status", "speed_kbps", "failure_reason"):
+                          row[f"result_{rank}_{field}"] = r[field] if r else ""
+                  rows.append(row)
+          finally:
+              conn.close()
+
+          fields = list(rows[0].keys()) if rows else []
+          with open("published-186-probe-audit.csv", "w", newline="", encoding="utf-8") as f:
+              writer = csv.DictWriter(f, fieldnames=fields)
+              writer.writeheader(); writer.writerows(rows)
+
+          counts = {
+              "subscription_commit": "8f5625a5be91e0a8436e768ac7fdb800535d0965",
+              "database_commit": "c35ff6e035b2fcaace5d951d787db425ded51140",
+              "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+              "published_configs": len(rows),
+              "matched_to_raw_configs": sum(r["matched_db"] for r in rows),
+              "not_found_in_raw_configs": sum(not r["matched_db"] for r in rows),
+              "with_two_probe_results": sum(r["probe_result_count_available"] == 2 for r in rows),
+              "with_one_probe_result": sum(r["probe_result_count_available"] == 1 for r in rows),
+              "with_zero_probe_results": sum(r["probe_result_count_available"] == 0 for r in rows),
+              "both_publication_probe_conditions_met": sum(r["meets_both_probe_conditions"] for r in rows),
+              "speed_pass_condition_only": sum(r["has_recent_speed_pass"] and not r["has_recent_speed_over_20_kbps"] for r in rows),
+              "over_20_condition_only": sum(r["has_recent_speed_over_20_kbps"] and not r["has_recent_speed_pass"] for r in rows),
+              "neither_probe_condition_met": sum(not r["has_recent_speed_pass"] and not r["has_recent_speed_over_20_kbps"] for r in rows),
+          }
+          with open("published-186-probe-audit-summary.json", "w", encoding="utf-8") as f:
+              json.dump(counts, f, ensure_ascii=False, indent=2)
+          with open("published-186-probe-audit-summary.md", "w", encoding="utf-8") as f:
+              f.write("# Published 186 configs — raw Probe audit\\n\\n")
+              for key, value in counts.items(): f.write(f"- {key}: **{value}**\\n")
+              f.write("\\nCSV contains each config's two latest raw Probe rows. Raw config links are intentionally omitted; MD5 link hashes are included for exact identity matching.\\n")
+          print(json.dumps(counts, ensure_ascii=False, indent=2))
+          PY
+          cat published-186-probe-audit-summary.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload report
         uses: actions/upload-artifact@v4
         with:
@@ -116,5 +201,8 @@ jobs:
           path: |
             database-report.md
             report.json
+            published-186-probe-audit.csv
+            published-186-probe-audit-summary.json
+            published-186-probe-audit-summary.md
           if-no-files-found: error
           retention-days: 7
