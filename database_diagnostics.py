@@ -109,6 +109,25 @@ def main():
                 "SUM(CASE WHEN created_at < datetime('now','-30 days') THEN 1 ELSE 0 END) AS older_30d "
                 "FROM probe_jobs"
             ).fetchone())
+            report["probe_jobs_age_by_status"] = {
+                row["status"]: dict(row) for row in conn.execute(
+                    "SELECT status, COUNT(*) AS total, MIN(created_at) AS oldest_created_at, "
+                    "MAX(created_at) AS newest_created_at, "
+                    "SUM(CASE WHEN created_at < datetime('now','-1 hour') THEN 1 ELSE 0 END) AS older_1h, "
+                    "SUM(CASE WHEN created_at < datetime('now','-6 hours') THEN 1 ELSE 0 END) AS older_6h, "
+                    "SUM(CASE WHEN created_at < datetime('now','-24 hours') THEN 1 ELSE 0 END) AS older_24h "
+                    "FROM probe_jobs GROUP BY status ORDER BY status"
+                )
+            }
+            report["oldest_active_probe_jobs"] = [
+                dict(row) for row in conn.execute(
+                    "SELECT substr(job_id,1,12) AS job_id_prefix, "
+                    "substr(link_hash,1,12) AS link_hash_prefix, status, created_at, "
+                    "CAST((julianday('now') - julianday(created_at)) * 1440 AS INTEGER) AS age_minutes "
+                    "FROM probe_jobs WHERE status IN ('queued','claimed','pending_publish') "
+                    "ORDER BY created_at ASC LIMIT 25"
+                )
+            ]
             report["largest_job_payloads"] = [
                 dict(row) for row in conn.execute(
                     "SELECT substr(job_id,1,12) AS job_id_prefix, status, created_at, "
