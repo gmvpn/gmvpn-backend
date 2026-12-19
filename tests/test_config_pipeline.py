@@ -22,6 +22,7 @@ from app.tester import (
     DNSResolutionError,
     DirectInternetMonitor,
     UnsupportedCoreProtocolError,
+    _safe_link_label,
 )
 from app.config_parser import _decode_base64 as decode_parser_base64, parse_config
 
@@ -337,7 +338,7 @@ class ConfigPipelineTests(unittest.TestCase):
             message = publisher._format_post(chunk)
             self.assertLessEqual(publisher._telegram_text_length(message), publisher.max_message_chars)
 
-    def test_config_test_logs_include_full_link_and_diagnostic_fields(self):
+    def test_config_test_logs_redact_credentials_and_keep_diagnostic_identity(self):
         link = "vless://test-uuid@example.com:443?security=tls&sni=example.com"
         output = io.StringIO()
 
@@ -351,7 +352,7 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertEqual(
             output.getvalue().strip(),
             (
-                f"CONFIG TEST | {link} | STAGE=ALL | RESULT=PASS "
+                f"CONFIG TEST | {_safe_link_label(link)} | STAGE=ALL | RESULT=PASS "
                 "| PROBE_LATENCY=None | SPEED=None | DETAILS=fixture"
             ),
         )
