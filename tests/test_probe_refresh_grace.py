@@ -64,13 +64,15 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
         inconclusive_positive = self.add_probe("inconclusive-positive", "INCONCLUSIVE", 1.5)
         fail_zero = self.add_probe("fail-zero", "FAIL", 0)
         no_status_positive = self.add_probe("unknown-positive", None, 2.0)
-        qualifying = self.add_probe("fail-over-threshold", "FAIL", 40.0)
+        fail_over_threshold = self.add_probe("fail-over-threshold", "FAIL", 40.0)
+        pass_over_threshold = self.add_probe("pass-over-threshold", "PASS", 40.0)
         published = self.database.get_ranked_subscription_configs(limit=50)
-        self.assertEqual(set(published), {qualifying})
+        self.assertEqual(set(published), {pass_over_threshold})
+        self.assertNotIn(fail_over_threshold, published)
 
     def test_probe_result_older_than_24_hours_is_not_publishable(self):
         stale = self.add_probe("stale", "PASS", 100, age_hours=24.1)
-        fresh = self.add_probe("fresh", "FAIL", 40.0, age_hours=23.9)
+        fresh = self.add_probe("fresh", "PASS", 40.0, age_hours=23.9)
         published = self.database.get_ranked_subscription_configs(limit=50)
         self.assertNotIn(stale, published)
         self.assertIn(fresh, published)

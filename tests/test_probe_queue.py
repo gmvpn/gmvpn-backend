@@ -236,7 +236,13 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
                 ) VALUES('job-speed-qualifies',?,'phone-1','PASS','PASS','FAIL',40,?)""",
                 (link_hash, older),
             )
-        # Exactly 40 KB/s in either of the two latest results qualifies.
+        # A high-throughput FAIL verdict is not publishable.
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE probe_results SET speed_status='PASS' WHERE job_id='job-speed-qualifies'"
+            )
+        # Exactly 40 KB/s with Speed PASS qualifies.
         self.assertEqual(self.database.get_ranked_subscription_configs(), [
             "vless://fixture@example.com:443?security=tls"
         ])

@@ -185,8 +185,8 @@ class ConfigStatsTests(unittest.TestCase):
         self.add_mobile_pass("job-fast", fast_hash, 702)
         self.add_mobile_pass("job-failed", failed_hash, 703)
         with self.database.connect() as conn:
-            conn.execute("UPDATE probe_results SET speed_status='FAIL',speed_kbps=120 WHERE job_id='job-slow'")
-            conn.execute("UPDATE probe_results SET speed_status='FAIL',speed_kbps=850 WHERE job_id='job-fast'")
+            conn.execute("UPDATE probe_results SET speed_status='PASS',speed_kbps=120 WHERE job_id='job-slow'")
+            conn.execute("UPDATE probe_results SET speed_status='PASS',speed_kbps=850 WHERE job_id='job-fast'")
             conn.execute("UPDATE probe_results SET speed_status='FAIL',speed_kbps=0 WHERE job_id='job-failed'")
         self.assertEqual(
             self.database.get_ranked_subscription_configs(limit=10),

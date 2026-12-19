@@ -21,8 +21,8 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
 
             now = datetime.now(timezone.utc)
             cases = [
-                # A qualifying PASS among the two latest results is sufficient.
-                ("vless://older-pass@example.com:443", [12.0, 45.0], ["PASS", "FAIL"], True),
+                # Only a PASS verdict at or above 40 KB/s among the two latest results qualifies.
+                ("vless://older-pass@example.com:443", [12.0, 45.0], ["PASS", "FAIL"], False),
                 ("vless://latest-pass@example.com:443", [55.0, 8.0], ["FAIL", "PASS"], True),
                 ("vless://threshold@example.com:443", [40.0, 0.0], ["PASS", "FAIL"], True),
                 # Failed/inconclusive partial throughput must never qualify.
