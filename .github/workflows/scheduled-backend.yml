@@ -52,7 +52,7 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 60
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -171,7 +171,9 @@ jobs:
         working-directory: src
         env:
           SQLITE_PATH: ../state/backend.sqlite3
-        run: python database_diagnostics.py
+        run: |
+          set -o pipefail
+          python database_diagnostics.py | tee "database-diagnostics-${GITHUB_RUN_ID}-before.json"
 
       - name: Install Python dependencies
         if: steps.due.outputs.due == 'true'
@@ -212,11 +214,14 @@ jobs:
           PYTHONPATH: ../engine/reference/python
           TEST_WORKERS: "1"
           PROXY_TEST_WORKERS: "1"
-          PROXY_TEST_HARD_TIMEOUT: "120"
+          PROXY_TEST_HARD_TIMEOUT: "60"
+          PROXY_TEST_START_TIMEOUT: "10"
+          BACKEND_MAX_RUN_SECONDS: "2700"
           LOG_LEVEL: DEBUG
           TESTER_DEBUG: "1"
           PYTHONUNBUFFERED: "1"
         run: |
+          set -o pipefail
           if [ "${{ inputs.force || false }}" = "true" ]; then
             if [ -n "$REQUEST_CREATED_AT" ]; then
               python run_scheduled.py --force --request-created-at "$REQUEST_CREATED_AT"
@@ -225,7 +230,7 @@ jobs:
             fi
           else
             python run_scheduled.py
-          fi
+          fi 2>&1 | tee "backend-run-${GITHUB_RUN_ID}.log"
 
       - name: Diagnose SQLite storage after backend run
         if: always() && steps.python_setup.outcome == 'success'
@@ -240,7 +245,8 @@ jobs:
         with:
           name: backend-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            src/*.log
+            src/backend-run-*.log
+            src/database-diagnostics-*.json
             src/*diagnostic*.jsonl
           if-no-files-found: warn
           retention-days: 14
