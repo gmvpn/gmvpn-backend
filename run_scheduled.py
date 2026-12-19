@@ -262,7 +262,7 @@ async def run_operation(settings: Settings, database: Database):
 
     if tester.internet_monitor.confirm_online():
         while tester.internet_monitor.confirm_online():
-            if __import__("time").monotonic() >= run_deadline:
+            if time.monotonic() >= run_deadline:
                 print(
                     "⏸️ Backend run budget reached before next batch; "
                     "remaining configs are checkpointed for the next scheduled run",
@@ -346,7 +346,7 @@ async def run_operation(settings: Settings, database: Database):
                     flush=True,
                 )
 
-            if __import__("time").monotonic() >= run_deadline:
+            if time.monotonic() >= run_deadline:
                 print(
                     "⏸️ Backend run budget reached after completed batch; "
                     "remaining configs are checkpointed for the next scheduled run",
