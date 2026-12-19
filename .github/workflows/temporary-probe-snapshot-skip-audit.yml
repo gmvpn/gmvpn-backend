@@ -139,6 +139,7 @@ jobs:
                   f.write("\\n## SKIPPED overall status\\n")
                   for k,v in overall_counts.most_common(): f.write(f"- {k}: {v}\\n")
               print(json.dumps({"snapshot_diff":summary,"skipped":skip_summary},indent=2,default=str))
+          finally:
               a.close(); b.close(); latest.close()
           PY
           cat audit-summary.md >> "$GITHUB_STEP_SUMMARY"
