@@ -21,15 +21,18 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
 
             now = datetime.now(timezone.utc)
             cases = [
-                # Any Speed PASS among the two latest results qualifies, regardless of measured throughput.
-                ("vless://older-pass@example.com:443", [12.0, 45.0], ["PASS", "FAIL"], True),
-                ("vless://latest-pass@example.com:443", [8.0, 55.0], ["FAIL", "PASS"], True),
-                ("vless://threshold@example.com:443", [40.0, 0.0], ["PASS", "FAIL"], True),
-                # Failed/inconclusive partial throughput must never qualify.
+                # Both independent conditions must hold within the two latest results:
+                # at least one Speed PASS, and at least one measured speed strictly above 20 KB/s.
+                ("vless://pass-and-over-threshold@example.com:443", [12.0, 45.0], ["PASS", "FAIL"], True),
+                ("vless://latest-pass-and-over-threshold@example.com:443", [8.0, 55.0], ["FAIL", "PASS"], True),
+                # The PASS and >20 KB/s conditions may be satisfied by different recent results.
+                ("vless://separate-results-qualify@example.com:443", [5.0, 25.0], ["PASS", "FAIL"], True),
+                ("vless://speed-exactly-20@example.com:443", [20.0, 20.0], ["PASS", "FAIL"], False),
+                ("vless://speed-below-20@example.com:443", [19.9, 0.0], ["PASS", "FAIL"], False),
+                # A high speed without any Speed PASS must not qualify.
                 ("vless://failed-high-speed@example.com:443", [150.0, 90.0], ["FAIL", "INCONCLUSIVE"], False),
                 ("vless://inconclusive-high-speed@example.com:443", [180.0, 0.0], ["INCONCLUSIVE", "FAIL"], False),
-                ("vless://below-threshold-pass@example.com:443", [0.1, 20.0], ["PASS", "FAIL"], True),
-                ("vless://pass-without-speed@example.com:443", [0.0, 0.0], ["PASS", "FAIL"], True),
+                ("vless://pass-without-speed@example.com:443", [0.0, 0.0], ["PASS", "FAIL"], False),
             ]
 
             for case_index, (link, speeds, speed_statuses, expected) in enumerate(cases):
