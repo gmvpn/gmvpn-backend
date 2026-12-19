@@ -25,10 +25,15 @@ def main():
                     UPDATE scheduler_state
                     SET run_status='failed',
                         last_test_finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                        next_run_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 hour')
+                        next_run_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
                     WHERE id=1
                 """)
                 conn.commit()
+                print(
+                    "Recovered interrupted backend lease; allowing the queued "
+                    "invocation to resume immediately",
+                    flush=True,
+                )
                 changed = True
                 row = conn.execute("SELECT * FROM scheduler_state WHERE id=1").fetchone()
             if not force:
