@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import os
 import subprocess
+import time
 from pathlib import Path
 
 from app.config import Settings
@@ -251,7 +252,7 @@ async def run_operation(settings: Settings, database: Database):
     except (TypeError, ValueError):
         max_run_seconds = 2700.0
     max_run_seconds = min(3600.0, max(300.0, max_run_seconds))
-    run_deadline = __import__("time").monotonic() + max_run_seconds
+    run_deadline = time.monotonic() + max_run_seconds
     print(
         f"⏱️ Backend test budget: {max_run_seconds:.0f}s; "
         f"batch_limit={BATCH_SIZE}; per_config_timeout="
