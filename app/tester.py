@@ -69,7 +69,7 @@ def _config_result_reason(details):
         ("HOP_INTERVAL", ("hop_interval", "hop interval")),
         ("CORE_CONFIG_REJECTED", ("rejected config", "rejected the final prepared config")),
         ("CORE_STARTUP", ("exited before opening", "process startup", "core binary")),
-        ("HEALTH_ENDPOINT", ("both independent endpoint", "https 204", "small 8 kib")),
+        ("HEALTH_ENDPOINT", ("both independent endpoint", "either independent endpoint", "https 204", "small 8 kib")),
         ("UNSUPPORTED_FEATURE", ("unsupported", "not supported")),
         ("INVALID_CONFIG", ("invalid_config", "incomplete ", "invalid config")),
     )
