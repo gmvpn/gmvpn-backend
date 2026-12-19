@@ -58,6 +58,28 @@ def _configured_proxy_test_timeout():
         value = 60.0
     return min(120.0, max(15.0, value))
 
+def _config_result_reason(details):
+    """Collapse verbose failure details into actionable, non-secret categories."""
+    value = str(details or "").lower()
+    categories = (
+        ("DNS_RESOLVER", ("dns resolver infrastructure failed", "unable to pin")),
+        ("INVALID_BASE64", ("invalid base64", "invalid utf-8")),
+        ("INVALID_ENDPOINT", ("missing server or port", "invalid server endpoint")),
+        ("INVALID_PORT", ("port could not be cast", "invalid server port", "port is out of range")),
+        ("HOP_INTERVAL", ("hop_interval", "hop interval")),
+        ("CORE_CONFIG_REJECTED", ("rejected config", "rejected the final prepared config")),
+        ("CORE_STARTUP", ("exited before opening", "process startup", "core binary")),
+        ("HEALTH_ENDPOINT", ("both independent endpoint", "https 204", "small 8 kib")),
+        ("UNSUPPORTED_FEATURE", ("unsupported", "not supported")),
+        ("INVALID_CONFIG", ("invalid_config", "incomplete ", "invalid config")),
+    )
+    for category, needles in categories:
+        if any(needle in value for needle in needles):
+            return category
+    prefix = value.split(":", 1)[0].strip()
+    return prefix.upper()[:48] if prefix else "OTHER"
+
+
 def _isolated_config_test_worker(link, stage, result_connection):
     """Run one config test in a killable process boundary."""
     tester = None
@@ -2204,8 +2226,7 @@ class ConfigTester:
                 }
                 reason_counts = {}
                 for _item, result, _elapsed in health_results.values():
-                    detail = str(result.get("details") or "")
-                    reason = detail.split(":", 1)[0].strip() if ":" in detail else "OTHER"
+                    reason = _config_result_reason(result.get("details"))
                     reason_counts[reason] = reason_counts.get(reason, 0) + 1
                 top_reasons = sorted(
                     reason_counts.items(), key=lambda pair: (-pair[1], pair[0])
