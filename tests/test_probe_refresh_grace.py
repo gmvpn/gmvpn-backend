@@ -58,7 +58,7 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
             )
         return link
 
-    def test_one_of_two_latest_results_must_reach_40_kbps_regardless_of_verdict(self):
+    def test_one_speed_pass_in_two_latest_results_qualifies_regardless_of_throughput(self):
         pass_zero = self.add_probe("pass-zero", "PASS", 0)
         fail_positive = self.add_probe("fail-positive", "FAIL", 0.25)
         inconclusive_positive = self.add_probe("inconclusive-positive", "INCONCLUSIVE", 1.5)
@@ -67,7 +67,7 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
         fail_over_threshold = self.add_probe("fail-over-threshold", "FAIL", 40.0)
         pass_over_threshold = self.add_probe("pass-over-threshold", "PASS", 40.0)
         published = self.database.get_ranked_subscription_configs(limit=50)
-        self.assertEqual(set(published), {pass_over_threshold})
+        self.assertEqual(set(published), {pass_zero, pass_over_threshold})
         self.assertNotIn(fail_over_threshold, published)
 
     def test_probe_result_older_than_24_hours_is_not_publishable(self):

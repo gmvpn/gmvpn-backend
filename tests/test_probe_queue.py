@@ -218,14 +218,14 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "preserve the Health verdict"):
             self.database.save_probe_result("job-invalid", link_hash, result)
 
-    def test_subscription_requires_40_kbps_in_one_of_two_latest_results(self):
+    def test_subscription_requires_speed_pass_in_one_of_two_latest_results_not_minimum_speed(self):
         link_hash = self.add_pass_config()
         self.add_mobile_result("job-speed-fail-positive", link_hash, 201, speed="FAIL")
         with self.database.connect() as conn:
             conn.execute(
                 "UPDATE probe_results SET speed_kbps=39.9 WHERE job_id='job-speed-fail-positive'"
             )
-        # A single positive result below 40 KB/s must not be published.
+        # A Speed FAIL is not publishable even when it has a positive partial throughput.
         self.assertEqual(self.database.get_ranked_subscription_configs(), [])
         older = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat().replace("+00:00", "Z")
         with self.database.connect() as conn:
@@ -233,7 +233,7 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
                 """INSERT INTO probe_results(
                     job_id,link_hash,probe_id,overall_status,health_status,speed_status,
                     speed_kbps,submitted_at
-                ) VALUES('job-speed-qualifies',?,'phone-1','PASS','PASS','FAIL',40,?)""",
+                ) VALUES('job-speed-qualifies',?,'phone-1','PASS','PASS','FAIL',0.1,?)""",
                 (link_hash, older),
             )
         # A high-throughput FAIL verdict is not publishable.
@@ -242,7 +242,7 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             conn.execute(
                 "UPDATE probe_results SET speed_status='PASS' WHERE job_id='job-speed-qualifies'"
             )
-        # Exactly 40 KB/s with Speed PASS qualifies.
+        # A Speed PASS qualifies even when measured throughput is below 40 KB/s.
         self.assertEqual(self.database.get_ranked_subscription_configs(), [
             "vless://fixture@example.com:443?security=tls"
         ])

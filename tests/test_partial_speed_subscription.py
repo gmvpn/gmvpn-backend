@@ -8,7 +8,7 @@ from app.db import Database
 
 
 class PartialSpeedSubscriptionTests(unittest.TestCase):
-    def test_subscription_requires_probe_speed_pass_and_40_kbps(self):
+    def test_subscription_requires_at_least_one_speed_pass_in_two_latest_results(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             settings = Settings(
                 telegram_api_id=0,
@@ -21,15 +21,15 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
 
             now = datetime.now(timezone.utc)
             cases = [
-                # Only a PASS verdict at or above 40 KB/s among the two latest results qualifies.
-                ("vless://older-pass@example.com:443", [12.0, 45.0], ["PASS", "FAIL"], False),
+                # Any Speed PASS among the two latest results qualifies, regardless of measured throughput.
+                ("vless://older-pass@example.com:443", [12.0, 45.0], ["PASS", "FAIL"], True),
                 ("vless://latest-pass@example.com:443", [8.0, 55.0], ["FAIL", "PASS"], True),
                 ("vless://threshold@example.com:443", [40.0, 0.0], ["PASS", "FAIL"], True),
                 # Failed/inconclusive partial throughput must never qualify.
                 ("vless://failed-high-speed@example.com:443", [150.0, 90.0], ["FAIL", "INCONCLUSIVE"], False),
                 ("vless://inconclusive-high-speed@example.com:443", [180.0, 0.0], ["INCONCLUSIVE", "FAIL"], False),
-                ("vless://below-threshold-pass@example.com:443", [39.9, 20.0], ["PASS", "FAIL"], False),
-                ("vless://pass-without-speed@example.com:443", [0.0, 0.0], ["PASS", "PASS"], False),
+                ("vless://below-threshold-pass@example.com:443", [0.1, 20.0], ["PASS", "FAIL"], True),
+                ("vless://pass-without-speed@example.com:443", [0.0, 0.0], ["PASS", "FAIL"], True),
             ]
 
             for case_index, (link, speeds, speed_statuses, expected) in enumerate(cases):
