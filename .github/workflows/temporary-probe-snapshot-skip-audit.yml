@@ -3,8 +3,6 @@ name: Temporary read-only Probe snapshot and SKIPPED audit
 on:
   push:
     branches: [main]
-    paths:
-      - .github/workflows/temporary-probe-snapshot-skip-audit.yml
   workflow_dispatch:
 
 permissions:
