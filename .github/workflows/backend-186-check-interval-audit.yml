@@ -1,0 +1,157 @@
+name: Backend 186 config check interval audit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/backend-186-check-interval-audit.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout persistent SQLite database (read-only audit)
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: main
+          path: state
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          sparse-checkout: backend.sqlite3
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Extract two latest Backend checks for the published 186 configs
+        run: |
+          python - <<'PY'
+          import csv, hashlib, json, sqlite3, statistics, urllib.request
+          from pathlib import Path
+          from datetime import datetime, timezone
+
+          SUBSCRIPTION_COMMIT = "8f5625a5be91e0a8436e768ac7fdb800535d0965"
+          subscription_url = f"https://raw.githubusercontent.com/gmvpn/gmvpn-subscription/{SUBSCRIPTION_COMMIT}/subscription.txt"
+          req = urllib.request.Request(subscription_url, headers={"User-Agent": "gmvpn-readonly-backend-audit"})
+          with urllib.request.urlopen(req, timeout=30) as response:
+              links = list(dict.fromkeys(
+                  line.strip() for line in response.read().decode("utf-8-sig").splitlines()
+                  if line.strip()
+              ))
+          if len(links) != 186:
+              raise SystemExit(f"Expected exactly 186 unique published configs; got {len(links)}")
+
+          hashes = [hashlib.md5(link.encode("utf-8", "ignore")).hexdigest() for link in links]
+          db_path = Path("state/backend.sqlite3").resolve()
+          conn = sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)
+          conn.row_factory = sqlite3.Row
+          rows = []
+          try:
+              integrity = conn.execute("PRAGMA quick_check").fetchone()[0]
+              if integrity != "ok":
+                  raise SystemExit(f"SQLite integrity check failed: {integrity}")
+              placeholders = ",".join("?" for _ in hashes)
+              found = conn.execute(
+                  f"SELECT link_hash, id, protocol FROM raw_configs WHERE link_hash IN ({placeholders})",
+                  hashes
+              ).fetchall()
+              configs = {r["link_hash"]: r for r in found}
+              for index, (link_hash, link) in enumerate(zip(hashes, links), 1):
+                  cfg = configs.get(link_hash)
+                  checks = conn.execute("""
+                      SELECT id, checked_at, status, test_core, latency_ms,
+                             probe_latency_ms, download_speed_kbps, test_duration_ms
+                      FROM config_checks
+                      WHERE link_hash=?
+                      ORDER BY checked_at DESC, id DESC
+                      LIMIT 2
+                  """, (link_hash,)).fetchall()
+                  latest = checks[0] if checks else None
+                  previous = checks[1] if len(checks) > 1 else None
+                  interval_hours = None
+                  if latest and previous:
+                      def parse_dt(value):
+                          return datetime.fromisoformat(value.replace("Z", "+00:00"))
+                      interval_hours = (parse_dt(latest["checked_at"]) - parse_dt(previous["checked_at"])).total_seconds() / 3600
+                  row = {
+                      "subscription_index": index,
+                      "matched_raw_config": bool(cfg),
+                      "raw_config_id": cfg["id"] if cfg else "",
+                      "protocol": cfg["protocol"] if cfg else "",
+                      "link_hash": link_hash,
+                      "backend_check_count": conn.execute(
+                          "SELECT COUNT(*) FROM config_checks WHERE link_hash=?", (link_hash,)
+                      ).fetchone()[0],
+                      "interval_hours": round(interval_hours, 6) if interval_hours is not None else "",
+                  }
+                  for rank, record in ((1, latest), (2, previous)):
+                      for field in ("id", "checked_at", "status", "test_core", "latency_ms",
+                                    "probe_latency_ms", "download_speed_kbps", "test_duration_ms"):
+                          row[f"check_{rank}_{field}"] = record[field] if record else ""
+                  rows.append(row)
+          finally:
+              conn.close()
+
+          fields = list(rows[0].keys())
+          with open("backend-186-check-intervals.csv", "w", newline="", encoding="utf-8") as f:
+              writer = csv.DictWriter(f, fieldnames=fields)
+              writer.writeheader()
+              writer.writerows(rows)
+
+          intervals = [float(r["interval_hours"]) for r in rows if r["interval_hours"] != ""]
+          buckets = {
+              "under_1h": sum(x < 1 for x in intervals),
+              "1_to_6h": sum(1 <= x < 6 for x in intervals),
+              "6_to_12h": sum(6 <= x < 12 for x in intervals),
+              "12_to_24h": sum(12 <= x < 24 for x in intervals),
+              "24_to_48h": sum(24 <= x < 48 for x in intervals),
+              "48_to_72h": sum(48 <= x < 72 for x in intervals),
+              "72h_or_more": sum(x >= 72 for x in intervals),
+          }
+          ordered = sorted(intervals)
+          summary = {
+              "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+              "database": "gmvpn/gmvpn-backend-data/backend.sqlite3",
+              "sqlite_integrity_check": integrity,
+              "subscription_commit": SUBSCRIPTION_COMMIT,
+              "published_configs": len(rows),
+              "matched_raw_configs": sum(bool(r["matched_raw_config"]) for r in rows),
+              "with_at_least_one_backend_check": sum(r["backend_check_count"] >= 1 for r in rows),
+              "with_two_or_more_backend_checks": len(intervals),
+              "with_fewer_than_two_backend_checks": len(rows) - len(intervals),
+              "total_backend_check_rows_for_these_configs": sum(r["backend_check_count"] for r in rows),
+              "interval_hours_mean": round(statistics.mean(intervals), 3) if intervals else None,
+              "interval_hours_median": round(statistics.median(intervals), 3) if intervals else None,
+              "interval_hours_min": round(min(intervals), 3) if intervals else None,
+              "interval_hours_max": round(max(intervals), 3) if intervals else None,
+              "interval_hours_p90": round(ordered[int((len(ordered)-1)*0.9)], 3) if ordered else None,
+              "interval_buckets": buckets,
+              "definition": "Difference between the two latest config_checks.checked_at timestamps per link_hash, ordered by checked_at DESC then id DESC. This is Backend config_checks, not Probe results."
+          }
+          with open("backend-186-check-interval-summary.json", "w", encoding="utf-8") as f:
+              json.dump(summary, f, ensure_ascii=False, indent=2)
+          with open("backend-186-check-interval-summary.md", "w", encoding="utf-8") as f:
+              f.write("# Backend check intervals — published 186 configs\\n\\n")
+              for key, value in summary.items():
+                  if key != "interval_buckets":
+                      f.write(f"- {key}: **{value}**\\n")
+              f.write("\\n## Interval distribution (hours)\\n")
+              for key, value in buckets.items():
+                  f.write(f"- {key}: **{value}**\\n")
+          print(json.dumps(summary, ensure_ascii=False, indent=2))
+          PY
+          cat backend-186-check-interval-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload raw audit and summary
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-186-check-interval-audit
+          path: |
+            backend-186-check-intervals.csv
+            backend-186-check-interval-summary.json
+            backend-186-check-interval-summary.md
+          if-no-files-found: error
+          retention-days: 7
