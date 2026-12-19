@@ -1028,8 +1028,8 @@ class Database:
                 ),
                 recent_probe AS (
                     SELECT link_hash,
-                           MAX(CASE WHEN rn <= 2
-                                    THEN COALESCE(speed_kbps,0) ELSE 0 END) AS best_recent_speed,
+                           MAX(CASE WHEN rn <= 2 AND speed_status='PASS'
+                                    THEN COALESCE(speed_kbps,0) ELSE 0 END) AS best_recent_pass_speed,
                            MAX(CASE WHEN rn = 1 THEN submitted_at END) AS latest_submitted_at,
                            MAX(CASE WHEN rn = 1 THEN speed_kbps END) AS latest_speed,
                            MAX(CASE WHEN rn = 1 THEN health_status END) AS latest_health_status
@@ -1055,9 +1055,9 @@ class Database:
                   AND b.checked_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.latest_submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.latest_health_status='PASS'
-                  AND p.best_recent_speed >= 40
+                  AND p.best_recent_pass_speed >= 40
                 ORDER BY COALESCE(p.latest_speed,0) DESC,
-                         p.best_recent_speed DESC,
+                         p.best_recent_pass_speed DESC,
                          r.id ASC
                 LIMIT ?
             """, (max(0, int(limit)),)).fetchall()

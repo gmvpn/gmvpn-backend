@@ -95,6 +95,19 @@ class RetentionPolicyTests(unittest.TestCase):
             ).fetchone()
         self.assertIsNone(row)
 
+    def test_three_latest_probe_results_without_any_speed_pass_delete_config(self):
+        link_hash = self.add_config(
+            "vless://mixed-nonpass@example.com:443?security=tls"
+        )
+        self.add_probe_result(link_hash, 1, speed_status="FAIL")
+        self.add_probe_result(link_hash, 2, speed_status="INCONCLUSIVE")
+        self.add_probe_result(link_hash, 3, speed_status="FAIL")
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+        self.assertIsNone(row)
+
     def test_one_proxy_download_pass_in_latest_three_probe_results_keeps_config(self):
         link_hash = self.add_config()
         self.add_probe_result(link_hash, 1, speed_status="PASS")
