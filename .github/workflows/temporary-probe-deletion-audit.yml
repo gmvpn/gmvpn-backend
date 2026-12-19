@@ -1,0 +1,106 @@
+name: Temporary Probe deletion audit
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/temporary-probe-deletion-audit.yml
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout backend database history
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: main
+          path: state
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read-only SQLite audit
+        run: |
+          python - <<'PY'
+          import sqlite3, json, csv, subprocess
+          from pathlib import Path
+          from datetime import datetime, timezone
+          root=Path("state")
+          current=root/"backend.sqlite3"
+          previous=root/"previous.sqlite3"
+          subprocess.run(["git","-C",str(root),"show","HEAD^:backend.sqlite3"],check=True,stdout=previous.open("wb"))
+          def connect(path):
+              c=sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)
+              c.row_factory=sqlite3.Row
+              return c
+          cur=connect(current); prev=connect(previous)
+          try:
+              integrity=cur.execute("PRAGMA quick_check").fetchone()[0]
+              if integrity!="ok": raise SystemExit("SQLite integrity check failed: "+str(integrity))
+              total=cur.execute("SELECT COUNT(*) FROM raw_configs").fetchone()[0]
+              old={r[0] for r in prev.execute("SELECT link_hash FROM raw_configs")}
+              now={r[0] for r in cur.execute("SELECT link_hash FROM raw_configs")}
+              deleted=old-now
+              rows=cur.execute("""
+                WITH ranked AS (
+                  SELECT link_hash, speed_status, speed_kbps, submitted_at, received_at, failure_reason,
+                    ROW_NUMBER() OVER(PARTITION BY link_hash ORDER BY submitted_at DESC, received_at DESC, id DESC) rn
+                  FROM probe_results
+                )
+                SELECT r.link_hash,r.protocol,r.channel,r.first_seen,r.last_seen,
+                  MAX(CASE WHEN p.rn=1 THEN p.speed_status END) AS s1,
+                  MAX(CASE WHEN p.rn=2 THEN p.speed_status END) AS s2,
+                  MAX(CASE WHEN p.rn=3 THEN p.speed_status END) AS s3,
+                  MAX(CASE WHEN p.rn=1 THEN p.speed_kbps END) AS v1,
+                  MAX(CASE WHEN p.rn=2 THEN p.speed_kbps END) AS v2,
+                  MAX(CASE WHEN p.rn=3 THEN p.speed_kbps END) AS v3,
+                  MAX(CASE WHEN p.rn=1 THEN p.submitted_at END) AS t1,
+                  MAX(CASE WHEN p.rn=2 THEN p.submitted_at END) AS t2,
+                  MAX(CASE WHEN p.rn=3 THEN p.submitted_at END) AS t3,
+                  COUNT(p.rn) AS n
+                FROM raw_configs r LEFT JOIN ranked p ON p.link_hash=r.link_hash AND p.rn<=3
+                GROUP BY r.link_hash
+              """).fetchall()
+              two_bad=[r for r in rows if r["n"]>=2 and r["s1"]!="PASS" and r["s2"]!="PASS"]
+              three_bad=[r for r in rows if r["n"]>=3 and all(r[k]!="PASS" for k in ("s1","s2","s3"))]
+              no_pass_two=[r for r in rows if r["n"]>=2 and r["s1"]!="PASS" and r["s2"]!="PASS"]
+              with_two=sum(r["n"]>=2 for r in rows)
+              one=sum(r["n"]==1 for r in rows)
+              zero=sum(r["n"]==0 for r in rows)
+              summary={
+                "generated_at_utc":datetime.now(timezone.utc).isoformat(),
+                "database_commit":subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD"],text=True).strip(),
+                "previous_database_commit":subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD^"],text=True).strip(),
+                "integrity_check":integrity,
+                "current_raw_configs":total,
+                "previous_raw_configs":len(old),
+                "removed_since_previous_database_checkpoint":len(deleted),
+                "added_since_previous_database_checkpoint":len(now-old),
+                "configs_with_2plus_probe_results":with_two,
+                "configs_with_1_probe_result":one,
+                "configs_with_0_probe_results":zero,
+                "latest_2_probe_speed_verdicts_not_pass":len(two_bad),
+                "latest_3_probe_speed_verdicts_not_pass_deletion_rule_met":len(three_bad),
+                "two_latest_not_pass_but_third_is_pass":sum(r["n"]>=3 and r["s3"]=="PASS" for r in two_bad),
+                "two_latest_not_pass_and_less_than_3_results":sum(r["n"]==2 for r in two_bad)
+              }
+              Path("probe-deletion-summary.json").write_text(json.dumps(summary,ensure_ascii=False,indent=2))
+              fields=["link_hash","protocol","channel","first_seen","last_seen","n","s1","v1","t1","s2","v2","t2","s3","v3","t3"]
+              with open("probe-deletion-candidates.csv","w",newline="",encoding="utf-8") as f:
+                w=csv.DictWriter(f,fieldnames=fields);w.writeheader()
+                for r in two_bad: w.writerow({k:r[k] for k in fields})
+              Path("deleted-since-checkpoint.txt").write_text("\n".join(sorted(deleted)))
+              print(json.dumps(summary,ensure_ascii=False,indent=2))
+          finally:
+              cur.close();prev.close()
+          PY
+      - name: Upload audit
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-deletion-audit
+          path: |
+            probe-deletion-summary.json
+            probe-deletion-candidates.csv
+            deleted-since-checkpoint.txt
+          retention-days: 7
