@@ -66,17 +66,18 @@ class ConfigStatsTests(unittest.TestCase):
         self.assertIn(unknown_hash, hashes)
         self.assertEqual(pending[0]["last_status"], "unknown")
 
-    def test_cycle_queue_preserves_one_hour_floor(self):
+    def test_cycle_queue_ignores_hourly_floor_for_configs_not_yet_tested_in_cycle(self):
         link_hash = self.add_config(status="pass")
+        cycle_started = datetime.now(timezone.utc) - timedelta(hours=2)
         with self.database.connect() as conn:
             conn.execute(
                 "UPDATE config_checks SET checked_at=? WHERE link_hash=?",
-                ((datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat(), link_hash),
+                ((cycle_started - timedelta(minutes=20)).isoformat(), link_hash),
             )
-        self.assertEqual(
-            self.database.fetch_pending_configs(limit=10, cycle_started_at="cycle-marker"),
-            [],
+        pending = self.database.fetch_pending_configs(
+            limit=10, cycle_started_at=cycle_started.isoformat()
         )
+        self.assertEqual([item["link_hash"] for item in pending], [link_hash])
 
     def test_cycle_queue_excludes_configs_already_tested_in_current_cycle(self):
         older_hash = self.add_config("fixture://before-cycle", "pass")
