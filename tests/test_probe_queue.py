@@ -282,7 +282,31 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         self.database.mark_config_result(link_hash, "pass", details="new backend pass")
         self.assertEqual([x["link_hash"] for x in self.database.get_probe_candidates()], [link_hash])
 
-    def test_mobile_result_requires_verified_process_bound_irancell(self):
+    def test_probe_accepts_wifi_and_multiple_cellular_carriers(self):
+        link_hash = self.add_pass_config()
+        for index, transport in enumerate(("WIFI", "CELLULAR", "CELLULAR"), start=1):
+            job_id = f"job-direct-network-{index}"
+            self.database.save_probe_job(job_id, link_hash, 220 + index)
+            self.database.update_probe_job(job_id, "claimed", "phone-1")
+            result = {
+                "schema_version": 1,
+                "job_id": job_id,
+                "link_hash": link_hash,
+                "probe_id": "phone-1",
+                "status": "PASS",
+                "health_status": "PASS",
+                "speed_status": "PASS",
+                "network": {
+                    "transport": transport,
+                    "process_bound": True,
+                    "vpn_bypassed": True,
+                    "internet_validated": True,
+                },
+                "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            }
+            self.assertTrue(self.database.save_probe_result(job_id, link_hash, result))
+
+    def test_probe_rejects_vpn_or_unbound_network_evidence(self):
         link_hash = self.add_pass_config()
         self.database.save_probe_job("job-unverified", link_hash, 203)
         self.database.update_probe_job("job-unverified", "claimed", "phone-1")
@@ -294,10 +318,15 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             "status": "PASS",
             "health_status": "PASS",
             "speed_status": "PASS",
-            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": False},
+            "network": {
+                "transport": "WIFI",
+                "process_bound": True,
+                "vpn_bypassed": False,
+                "internet_validated": True,
+            },
             "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
-        with self.assertRaisesRegex(ValueError, "verified process-bound IranCell"):
+        with self.assertRaisesRegex(ValueError, "direct Wi-Fi/cellular"):
             self.database.save_probe_result("job-unverified", link_hash, result)
 
     def test_probe_result_is_persisted_separately_and_is_idempotent(self):
