@@ -247,14 +247,8 @@ async def run_operation(settings: Settings, database: Database):
     published_sha = None
     publish_attempted = False
 
-    try:
-        max_run_seconds = float(os.getenv("BACKEND_MAX_RUN_SECONDS", "2700"))
-    except (TypeError, ValueError):
-        max_run_seconds = 2700.0
-    max_run_seconds = min(3600.0, max(300.0, max_run_seconds))
-    run_deadline = time.monotonic() + max_run_seconds
     print(
-        f"⏱️ Backend test budget: {max_run_seconds:.0f}s; "
+        "⏱️ Backend run has no application-level time budget; "
         f"batch_limit={BATCH_SIZE}; per_config_timeout="
         f"{os.getenv('PROXY_TEST_HARD_TIMEOUT', '60')}s",
         flush=True,
@@ -262,13 +256,6 @@ async def run_operation(settings: Settings, database: Database):
 
     if tester.internet_monitor.confirm_online():
         while tester.internet_monitor.confirm_online():
-            if time.monotonic() >= run_deadline:
-                print(
-                    "⏸️ Backend run budget reached before next batch; "
-                    "remaining configs are checkpointed for the next scheduled run",
-                    flush=True,
-                )
-                break
             tested = tester.run_pending_tests(
                 limit=BATCH_SIZE,
                 cycle_started_at=cycle_started_at,
@@ -345,14 +332,6 @@ async def run_operation(settings: Settings, database: Database):
                     "direct internet was lost",
                     flush=True,
                 )
-
-            if time.monotonic() >= run_deadline:
-                print(
-                    "⏸️ Backend run budget reached after completed batch; "
-                    "remaining configs are checkpointed for the next scheduled run",
-                    flush=True,
-                )
-                break
 
             if tested < BATCH_SIZE:
                 break
