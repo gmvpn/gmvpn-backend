@@ -78,6 +78,50 @@ class SchedulerStatusPublisherTests(unittest.TestCase):
         self.assertEqual(payload["last_test_finished_at"], "2026-12-06T10:30:00.000Z")
 
 
+    def test_publishes_live_probe_batch_counts_and_oldest_wait_age(self):
+        labels = []
+        created = []
+
+        def fake_api(method, url, token, payload=None):
+            if method == "GET" and url.endswith("/labels?per_page=100"):
+                return list(labels)
+            if method == "POST" and url.endswith("/labels"):
+                labels.append({"name": payload["name"]})
+                return {"name": payload["name"]}
+            if method == "GET" and "/issues?" in url:
+                if "probe%3Aqueued" in url:
+                    return [
+                        {"number": 1, "created_at": "2026-12-06T09:00:00Z"},
+                        {"number": 2, "created_at": "2026-12-06T10:00:00Z"},
+                    ]
+                if "probe%3Aclaimed" in url:
+                    return [{"number": 3, "created_at": "2026-12-06T10:30:00Z"}]
+                return []
+            if method == "POST" and url.endswith("/issues"):
+                created.append(payload)
+                return {"number": 123}
+            raise AssertionError(f"Unexpected API call: {method} {url}")
+
+        with patch.dict(os.environ, {
+            "GITHUB_TOKEN": "test-token",
+            "GITHUB_REPOSITORY": "gmvpn/gmvpn-backend",
+            "SQLITE_PATH": str(self.db_path),
+        }):
+            with patch("publish_scheduler_status._api", side_effect=fake_api):
+                self.assertTrue(publish_scheduler_status())
+
+        payload = json.loads(
+            created[0]["body"].split(
+                "<!-- GMVPN_SCHEDULER_STATUS ", 1
+            )[1].split(" -->", 1)[0]
+        )
+        queue = payload["probe_queue"]
+        self.assertTrue(queue["available"])
+        self.assertEqual(queue["queued_batches"], 2)
+        self.assertEqual(queue["claimed_batches"], 1)
+        self.assertEqual(queue["oldest_queued_at"], "2026-12-06T09:00:00Z")
+        self.assertGreaterEqual(queue["oldest_queued_age_seconds"], 0)
+
     def test_closes_only_probe_requests_already_satisfied_by_last_completed_cycle(self):
         labels = []
         closed = []
