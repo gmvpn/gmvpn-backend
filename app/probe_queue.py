@@ -630,6 +630,8 @@ class ProbeGitHubQueue:
         self._ensure_labels()
         active = self._list_issues([JOB_LABEL], state="open")
         active_hashes = set()
+        queued_issue_configs = 0
+        claimed_issue_configs = 0
         for issue in active:
             labels = {item.get("name") for item in issue.get("labels", []) if isinstance(item, dict)}
             if QUEUE_LABEL not in labels and CLAIMED_LABEL not in labels:
@@ -638,6 +640,10 @@ class ProbeGitHubQueue:
             if payload:
                 items = payload.get("items", [payload])
                 active_hashes.update(item["link_hash"] for item in items)
+                if CLAIMED_LABEL in labels:
+                    claimed_issue_configs += len(items)
+                else:
+                    queued_issue_configs += len(items)
 
         # A previous process may have died after pre-registering jobs but
         # before creating their GitHub Issue. Active Issues were recovered
@@ -651,15 +657,41 @@ class ProbeGitHubQueue:
         # The mobile Probe is a finite-capacity consumer. Bound the total
         # active backlog so one backend cycle cannot create thousands of Issues
         # faster than the phone can process them.
+        # One mobile device is a finite-capacity consumer. The default is
+        # deliberately bounded to roughly one hour at the observed sequential
+        # Probe throughput; deployments with additional consumers can override it.
         try:
-            max_active_configs = int(os.getenv("PROBE_MAX_ACTIVE_CONFIGS", "1000"))
+            max_active_configs = int(os.getenv("PROBE_MAX_ACTIVE_CONFIGS", "200"))
         except (TypeError, ValueError):
-            max_active_configs = 1000
+            max_active_configs = 200
         max_active_configs = max(20, min(max_active_configs, 10000))
         get_active_jobs = getattr(self.database, "get_active_probe_jobs", None)
-        active_job_count = (
-            len(get_active_jobs()) if get_active_jobs
-            else len(active_hashes)
+        active_job_rows = list(get_active_jobs() or []) if get_active_jobs else []
+        active_job_count = len(active_job_rows) if get_active_jobs else len(active_hashes)
+        oldest_created = min(
+            (
+                self._parse_iso(item.get("created_at"))
+                for item in active_job_rows
+                if isinstance(item, dict) and self._parse_iso(item.get("created_at")) is not None
+            ),
+            default=None,
+        )
+        oldest_active_age_seconds = (
+            max(0, int((datetime.now(timezone.utc) - oldest_created).total_seconds()))
+            if oldest_created is not None else None
+        )
+        status_counts = {
+            status: sum(1 for item in active_job_rows if item.get("status") == status)
+            for status in ("pending_publish", "queued", "claimed")
+        }
+        LOG.info(
+            "Probe backlog snapshot issue_queued_configs=%s issue_claimed_configs=%s "
+            "db_pending_publish=%s db_queued=%s db_claimed=%s db_active=%s "
+            "oldest_active_age_seconds=%s cap=%s",
+            queued_issue_configs, claimed_issue_configs,
+            status_counts["pending_publish"], status_counts["queued"],
+            status_counts["claimed"], active_job_count,
+            oldest_active_age_seconds, max_active_configs,
         )
         available_slots = max_active_configs - max(active_job_count, len(active_hashes))
         if available_slots <= 0:

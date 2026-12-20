@@ -2,6 +2,7 @@ import unittest
 
 from app.extended_protocols import (
     parse_extended_config,
+    UnsupportedConfigFormatError,
     _ensure_probe_singbox_dns,
     prepare_singbox_config,
     prepare_xray_config,
@@ -30,6 +31,26 @@ class ExtendedProtocolAdapterTests(unittest.TestCase):
                 self.assertEqual(parsed["config"]["outbounds"][0]["type"], expected)
                 if expected == "hysteria2":
                     self.assertEqual(parsed["config"]["outbounds"][0]["server_ports"], ["443:443", "8443:8443"])
+
+    def test_hysteria2_accepts_neutral_generic_transport_placeholders(self):
+        parsed = parse_extended_config(
+            "hysteria2://user:pass@example.com:443?type=udp&path=%2F&sni=example.com"
+        )
+        outbound = parsed["config"]["outbounds"][0]
+        self.assertEqual(outbound["type"], "hysteria2")
+        self.assertNotIn("path", outbound)
+
+    def test_hysteria2_rejects_non_quic_transport_type(self):
+        with self.assertRaisesRegex(UnsupportedConfigFormatError, "transport type must be udp or quic"):
+            parse_extended_config(
+                "hysteria2://user:pass@example.com:443?type=tcp"
+            )
+
+    def test_hysteria2_rejects_non_root_transport_path(self):
+        with self.assertRaisesRegex(UnsupportedConfigFormatError, "non-empty transport path"):
+            parse_extended_config(
+                "hysteria2://user:pass@example.com:443?path=%2Fws"
+            )
 
     def test_hysteria_hop_interval_without_unit_is_normalized_to_seconds(self):
         parsed = parse_extended_config(

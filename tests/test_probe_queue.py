@@ -890,6 +890,37 @@ class ProbeGitHubQueueTests(unittest.TestCase):
             temp.cleanup()
 
 
+    def test_enqueue_stops_at_conservative_default_capacity(self):
+        database = SimpleNamespace(
+            get_active_probe_jobs=lambda: [
+                {"job_id": f"job-{i}", "status": "queued",
+                 "created_at": "2026-12-20T00:00:00Z"}
+                for i in range(200)
+            ],
+            get_probe_candidates=lambda limit: self.fail(
+                "candidate query must not run when the default backlog cap is full"
+            ),
+        )
+        queue = ProbeGitHubQueue(
+            database=database,
+            repository="gmvpn/gmvpn-backend",
+            token="test-token",
+        )
+
+        def fake_request(method, path, **kwargs):
+            if method == "GET" and path == "/labels":
+                return [
+                    {"name": QUEUE_LABEL}, {"name": CLAIMED_LABEL},
+                    {"name": COMPLETED_LABEL}, {"name": JOB_LABEL},
+                ]
+            if method == "GET" and path == "/issues":
+                return []
+            return None
+
+        with patch("app.probe_queue.os.getenv", side_effect=lambda _key, default=None: default):
+            with patch.object(queue, "_request", side_effect=fake_request):
+                self.assertEqual(queue.enqueue(limit=50), 0)
+
     def test_enqueue_stops_when_active_probe_backlog_reaches_capacity(self):
         database = SimpleNamespace(
             get_active_probe_jobs=lambda: [{"job_id": f"job-{i}"} for i in range(1000)],

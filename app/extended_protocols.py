@@ -343,8 +343,22 @@ def parse_extended_config(raw: str):
     outbound = {"tag": "gm-backend-proxy", "server": host, "server_port": port}
 
     if scheme in {"hysteria2", "hy2"}:
+        # Some share-link exporters append generic transport fields to every
+        # protocol. Hysteria2 is QUIC/UDP and has no URI path transport; accept
+        # only neutral placeholders rather than silently discarding real data.
+        generic_type = _pick(q, "type")
+        if generic_type and generic_type.lower() not in {"udp", "quic"}:
+            raise UnsupportedConfigFormatError(
+                "Hysteria2 transport type must be udp or quic"
+            )
+        generic_path = _pick(q, "path")
+        if generic_path and generic_path.strip() not in {"", "/"}:
+            raise UnsupportedConfigFormatError(
+                "Hysteria2 does not support a non-empty transport path"
+            )
         allowed = {
             "auth", "password", "security", "sni", "servername", "hostname", "peer",
+            "type", "path",
             "alpn", "fp", "fingerprint", "pcs", "pinnedpeercertificatesha256",
             "vcn", "verifypeercertificatebyname", "insecure", "allowinsecure",
             "pinsha256", "ech", "obfs", "obfspassword", "up", "upmbps", "down",
