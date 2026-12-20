@@ -25,13 +25,12 @@ def main():
                     UPDATE scheduler_state
                     SET run_status='failed',
                         last_test_finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                        next_run_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                        next_run_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 hour')
                     WHERE id=1
                 """)
                 conn.commit()
                 print(
-                    "Recovered interrupted backend lease; allowing the queued "
-                    "invocation to resume immediately",
+                    "Recovered interrupted backend lease; enforcing one-hour rest before retry",
                     flush=True,
                 )
                 changed = True
