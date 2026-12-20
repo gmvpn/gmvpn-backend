@@ -448,16 +448,20 @@ class Database:
             return bool(row["pending"])
 
     def fetch_pending_configs(self, limit=100, status=None, max_age_seconds=None, cycle_started_at=None) -> List[dict]:
-        # A config becomes eligible only after at least 60 minutes since its
-        # latest check. Among eligible configs, PASS results are refreshed
-        # first, followed by new/unknown configs and then failures. During an
-        # unfinished refresh cycle, each config is tested at most once per cycle.
+        # Outside a refresh cycle, avoid retesting configs checked within
+        # the previous hour. Inside a cycle, however, every active config must
+        # be tested once regardless of its previous check age; the cycle
+        # timestamp prevents duplicate tests when a run resumes after failure.
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        params = [cutoff]
+        params = []
+        age_filter = ""
         cycle_filter = ""
         if cycle_started_at:
             cycle_filter = " AND (l.checked_at IS NULL OR l.checked_at < ?)"
             params.append(_db_timestamp(cycle_started_at))
+        else:
+            age_filter = " AND (l.checked_at IS NULL OR l.checked_at<=?)"
+            params.append(cutoff)
         params.append(max(0, min(int(limit), 100)))
         with self.connect() as conn:
             rows = conn.execute("""
@@ -472,8 +476,8 @@ class Database:
                        r.last_status,COALESCE(r.fail_streak,0) AS fail_streak,
                        l.checked_at AS last_test_at
                 FROM raw_configs r LEFT JOIN latest l ON l.link_hash=r.link_hash
-                WHERE r.is_active=1 AND (l.checked_at IS NULL OR l.checked_at<=?)
-                """ + cycle_filter + """
+                WHERE r.is_active=1
+                """ + age_filter + cycle_filter + """
                 ORDER BY CASE
                     WHEN l.status='pass' THEN 1
                     WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 2
