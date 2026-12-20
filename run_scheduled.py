@@ -211,33 +211,53 @@ async def run_operation(settings: Settings, database: Database):
         and database.has_configs_pending_since(cycle_started_at)
     )
 
-    if cycle_pending:
-        print("⏸️ Previous refresh cycle is incomplete; ingestion is paused")
-    else:
+    if cycle_started_at is None:
         cycle_started_at = database.start_config_refresh_cycle()
+        print(f"🆕 Started config refresh cycle: {cycle_started_at}", flush=True)
+    elif cycle_pending:
+        print(
+            f"🔄 Resuming config refresh cycle: {cycle_started_at}; "
+            "ingestion will continue incrementally while pending configs are tested",
+            flush=True,
+        )
+    else:
+        # The previous cycle is complete. Start a fresh marker before ingestion
+        # so every newly discovered config is eligible for this cycle's test pass.
+        cycle_started_at = database.start_config_refresh_cycle()
+        print(f"🆕 Started config refresh cycle: {cycle_started_at}", flush=True)
 
-        # The existing 13-channel scraper runs first and fully disconnects its
-        # Telethon client before global discovery reuses the same StringSession.
-        # This avoids concurrent use of one Telegram authorization session.
-        if settings.telegram_api_id and settings.telegram_api_hash and settings.telegram_session_string:
-            scraper = TelegramScraper(settings, database)
-            await scraper.run_once()
-        else:
-            print("ℹ️ Telegram ingestion skipped; TG_API_ID, TG_API_HASH and TG_SESSION_STRING are required")
+    # Ingestion is deliberately not gated by cycle_pending. A partially completed
+    # test cycle must not permanently starve all collectors: each source is
+    # incremental/idempotent, and newly discovered configs join the same cycle.
+    # Keep Telegram clients strictly sequential because both workers may reuse
+    # the same StringSession.
+    if settings.telegram_api_id and settings.telegram_api_hash and settings.telegram_session_string:
+        print("📥 Collector start: Telegram 13-channel scraper", flush=True)
+        scraper = TelegramScraper(settings, database)
+        await scraper.run_once()
+        print("📥 Collector complete: Telegram 13-channel scraper", flush=True)
+    else:
+        print("ℹ️ Telegram ingestion skipped; TG_API_ID, TG_API_HASH and TG_SESSION_STRING are required")
 
-        # Bounded new-only global discovery reuses the existing Telegram secrets.
-        # It runs sequentially after the 13-channel scraper and before sing-box testing.
-        run_telegram_discovery(database, cycle_started_at)
+    print("📥 Collector start: Telegram global discovery", flush=True)
+    run_telegram_discovery(database, cycle_started_at)
+    print("📥 Collector complete: Telegram global discovery", flush=True)
 
-        if settings.github_token:
-            await __import__("asyncio").to_thread(GitHubCollector(settings, database).run_once)
-        else:
-            print("ℹ️ GitHub code search collector skipped; GITHUB_TOKEN is not configured")
+    if settings.github_token:
+        print("📥 Collector start: GitHub code search", flush=True)
+        await __import__("asyncio").to_thread(GitHubCollector(settings, database).run_once)
+        print("📥 Collector complete: GitHub code search", flush=True)
+    else:
+        print("ℹ️ GitHub code search collector skipped; GITHUB_TOKEN is not configured")
 
-        if settings.github_subscription_urls:
-            await __import__("asyncio").to_thread(
-                GitHubSubscriptionCollector(settings, database).run_once
-            )
+    if settings.github_subscription_urls:
+        print("📥 Collector start: GitHub subscription sources", flush=True)
+        await __import__("asyncio").to_thread(
+            GitHubSubscriptionCollector(settings, database).run_once
+        )
+        print("📥 Collector complete: GitHub subscription sources", flush=True)
+    else:
+        print("ℹ️ GitHub subscription collector skipped; GITHUB_SUBSCRIPTION_URLS is empty")
 
     database.delete_expired_configs(max_age_hours=24)
     tester = ConfigTester(database)
