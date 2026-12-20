@@ -121,6 +121,10 @@ def publish_after_probe_sync(probe_queue, publisher, limit):
         try:
             synced = probe_queue.sync_claims_and_results()
             print(f"📱 Probe results synchronized immediately before publish: {synced}", flush=True)
+            try:
+                publish_scheduler_status()
+            except Exception as exc:
+                print(f"⚠️ Probe queue status refresh after sync failed: {type(exc).__name__}: {exc}", flush=True)
         except Exception as exc:
             # A transient GitHub/API failure must never be interpreted as an
             # empty Probe result set: leave the currently published feed intact.
@@ -305,6 +309,10 @@ async def run_operation(settings: Settings, database: Database):
                         f"{queued_total}; queue dispatch complete",
                         flush=True,
                     )
+                    try:
+                        publish_scheduler_status()
+                    except Exception as exc:
+                        print(f"⚠️ Probe queue status refresh after enqueue failed: {type(exc).__name__}: {exc}", flush=True)
                 except Exception as exc:
                     # Do not start the next backend batch until every currently
                     # eligible candidate has been safely published to the Probe queue.
@@ -370,6 +378,10 @@ async def run_operation(settings: Settings, database: Database):
                 f"📱 Final Probe queue drain complete; issue batches queued={queued}",
                 flush=True,
             )
+            try:
+                publish_scheduler_status()
+            except Exception as exc:
+                print(f"⚠️ Probe queue status refresh after final enqueue failed: {type(exc).__name__}: {exc}", flush=True)
         except Exception as exc:
             # This final pass is best-effort (all completed batches already
             # performed a mandatory queue dispatch before advancing).
