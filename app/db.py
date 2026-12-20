@@ -801,16 +801,34 @@ class Database:
 
         network=result.get("network")
         if not isinstance(network,dict):
-            raise ValueError("Probe result is missing cellular network metadata")
-        network_verified=(
-            network.get("transport") == "CELLULAR" and
-            str(network.get("plmn")) == "43235" and
-            network.get("process_bound") is True
-        )
-        # An INCONCLUSIVE report may describe a lost/unverified route, but it
-        # can never authorize publication. PASS/FAIL require direct IranCell proof.
+            raise ValueError("Probe result is missing network metadata")
+
+        transport=str(network.get("transport") or "").upper()
+        process_bound=network.get("process_bound") is True
+        # New Probe builds explicitly attest that the selected Network is
+        # validated Internet and NOT_VPN. Accept both Wi-Fi and cellular,
+        # without requiring a carrier/PLMN. Keep the former strict IranCell
+        # tuple as a backwards-compatible path for already-installed builds.
+        if transport in {"WIFI","CELLULAR"} and process_bound:
+            if "vpn_bypassed" in network or "internet_validated" in network:
+                network_verified=(
+                    network.get("vpn_bypassed") is True and
+                    network.get("internet_validated") is True
+                )
+            else:
+                network_verified=(
+                    transport == "CELLULAR" and str(network.get("plmn")) == "43235"
+                )
+        else:
+            network_verified=False
+
+        # INCONCLUSIVE may describe a lost/unverified route, but it can never
+        # authorize publication. PASS/FAIL require a process-bound direct route.
         if overall != "INCONCLUSIVE" and not network_verified:
-            raise ValueError("Probe result lacks verified process-bound IranCell cellular evidence")
+            raise ValueError(
+                "Probe result lacks verified process-bound direct Wi-Fi/cellular "
+                "Internet evidence with VPN bypass"
+            )
 
         try:
             submitted=datetime.fromisoformat(str(result["submitted_at"]).replace("Z","+00:00"))
