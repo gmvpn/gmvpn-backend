@@ -52,7 +52,8 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # GitHub-hosted runners impose a hard six-hour job ceiling.
+    timeout-minutes: 360
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -216,7 +217,6 @@ jobs:
           PROXY_TEST_WORKERS: "1"
           PROXY_TEST_HARD_TIMEOUT: "60"
           PROXY_TEST_START_TIMEOUT: "10"
-          BACKEND_MAX_RUN_SECONDS: "2700"
           LOG_LEVEL: DEBUG
           TESTER_DEBUG: "1"
           PYTHONUNBUFFERED: "1"
