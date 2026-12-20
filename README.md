@@ -4,6 +4,17 @@ Independent backend repository for collecting, testing, ranking and publishing V
 
 The source repository `mahdishouryabi/codespaces-blank` is only the import origin. This repository has its own source history, SQLite database branch and scheduled workflows. No runtime dependency on the source repository remains.
 
+## Live Probe queue status
+
+The open issue labeled `gmvpn:scheduler-status` publishes a `probe_queue` snapshot
+inside the `GMVPN_SCHEDULER_STATUS` marker. It reports the number of open
+`probe:queued` batch issues, the number of open `probe:claimed` batch issues,
+the oldest queued issue timestamp and its age, and the observation timestamp.
+The snapshot is refreshed by the scheduled workflow (every five minutes) and
+after Probe queue dispatch/result synchronization during a backend run. If the
+GitHub queue read fails, `available` is false; a failed read is never reported
+as an empty queue.
+
 ## Repository layout
 
 - `main`: Python source, tests and GitHub Actions workflows.
