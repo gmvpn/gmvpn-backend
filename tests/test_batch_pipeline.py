@@ -106,7 +106,7 @@ class BatchPipelineTests(unittest.TestCase):
         self.assertEqual([stage for stage, _ in events[40:]], ["health", "speed"])
         self.assertTrue(all(status == "pass" for _, status in database.marked))
 
-    def test_database_cycle_queue_keeps_one_hour_retest_floor(self):
+    def test_refresh_cycle_tests_each_config_once_even_if_checked_within_last_hour(self):
         import tempfile
         from datetime import datetime, timedelta, timezone
         from pathlib import Path
@@ -122,21 +122,27 @@ class BatchPipelineTests(unittest.TestCase):
                 "fixture://queue", "fixture", "fixture-source", 1, None
             )
             database.mark_config_result(link_hash, "pass")
+            cycle_started_at = (
+                datetime.now(timezone.utc) - timedelta(minutes=60)
+            ).isoformat().replace("+00:00", "Z")
             with database.connect() as conn:
                 conn.execute(
                     "UPDATE config_checks SET checked_at=? WHERE link_hash=?",
-                    ((datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat(), link_hash),
+                    ((datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat().replace("+00:00", "Z"), link_hash),
                 )
+            # A config already checked after this cycle began is not retested.
             self.assertEqual(
-                database.fetch_pending_configs(limit=100, cycle_started_at="cycle-marker"),
+                database.fetch_pending_configs(limit=100, cycle_started_at=cycle_started_at),
                 [],
             )
             with database.connect() as conn:
                 conn.execute(
                     "UPDATE config_checks SET checked_at=? WHERE link_hash=?",
-                    ((datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(), link_hash),
+                    ((datetime.now(timezone.utc) - timedelta(hours=2)).isoformat().replace("+00:00", "Z"), link_hash),
                 )
-            pending = database.fetch_pending_configs(limit=100, cycle_started_at="cycle-marker")
+            # The cycle intentionally ignores the one-hour interval: every
+            # active config not yet checked in this cycle gets one attempt.
+            pending = database.fetch_pending_configs(limit=100, cycle_started_at=cycle_started_at)
             self.assertEqual(len(pending), 1)
             self.assertEqual(pending[0]["link_hash"], link_hash)
 
