@@ -12,7 +12,7 @@ from check_schedule import main
 
 
 class StaleSchedulerRecoveryTests(unittest.TestCase):
-    def test_interrupted_lease_is_recovered_and_queued_run_is_due_immediately(self):
+    def test_interrupted_lease_is_recovered_with_one_hour_cooldown(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             db_path = root / "backend.sqlite3"
@@ -38,8 +38,8 @@ class StaleSchedulerRecoveryTests(unittest.TestCase):
                     main()
 
             self.assertIn("Recovered interrupted backend lease", stdout.getvalue())
-            self.assertIn("Backend operation due: True", stdout.getvalue())
-            self.assertIn("due=true", output_path.read_text(encoding="utf-8"))
+            self.assertIn("Backend operation due: False", stdout.getvalue())
+            self.assertIn("due=false", output_path.read_text(encoding="utf-8"))
 
             with sqlite3.connect(db_path) as conn:
                 status, next_run = conn.execute(
@@ -47,7 +47,7 @@ class StaleSchedulerRecoveryTests(unittest.TestCase):
                 ).fetchone()
             self.assertEqual(status, "failed")
             next_run_at = datetime.fromisoformat(next_run.replace("Z", "+00:00"))
-            self.assertLessEqual(next_run_at, datetime.now(timezone.utc))
+            self.assertGreaterEqual(next_run_at, datetime.now(timezone.utc) + __import__('datetime').timedelta(minutes=59))
 
 
 if __name__ == "__main__":
