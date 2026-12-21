@@ -811,6 +811,7 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
             prepare_singbox_config(source, 23456)
 
     def test_native_json_and_yaml_reject_mixed_engine_outbound_arrays(self):
+        import json
         mixed_json = json.dumps({
             "outbounds": [
                 {"type": "vless", "tag": "singbox"},
