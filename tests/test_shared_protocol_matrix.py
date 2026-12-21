@@ -28,6 +28,10 @@ class SharedProtocolMatrixTests(unittest.TestCase):
                         parsed = {"engine": "xray", "config": render_xray_config(descriptor, 2080)}
                 self.assertEqual(fixture["engine"], parsed["engine"])
                 config = parsed["config"]
+                if fixture["id"] == "native-singbox-policy-json":
+                    self.assertIn("dns", config)
+                    self.assertEqual("proxy", config["route"]["final"])
+                    self.assertEqual("example.org", config["route"]["rules"][0]["domain_suffix"][0])
                 if fixture["kind"] == "endpoint":
                     endpoints = config.get("endpoints") or []
                     self.assertTrue(endpoints, "WireGuard fixture did not produce an endpoint")
