@@ -43,8 +43,9 @@ by the native core validator.
 - Full Xray JSON/YAML, a single outbound object, and outbound arrays.
 - Clash / Clash.Meta YAML common proxy subset: VLESS, VMess, Trojan,
   Shadowsocks, Hysteria, Hysteria2, TUIC, WireGuard, SOCKS5, HTTP and SSH.
-- Clash proxy groups are represented as a sing-box selector when their
-  members are present in the converted config.
+- Multiple nested Clash `select` groups are represented as a selector graph. The root group is chosen deterministically (`GLOBAL` when present, otherwise the first unreferenced group).
+- Ordered `DOMAIN`, `DOMAIN-SUFFIX`, `DOMAIN-KEYWORD`, `IP-CIDR`, `IP-CIDR6`, `SRC-IP-CIDR`, `NETWORK`, `DST-PORT`, `SRC-PORT`, and final `MATCH/FINAL` rules are converted to sing-box route rules.
+- Unsupported group types and rule types (including GEOIP/GEOSITE/RULE-SET), providers, DNS, TUN, listeners, scripts and sub-rules are rejected rather than silently dropped.
 
 For native sing-box configs, supplied DNS, route, rule-set and endpoint
 sections are preserved. The backend replaces inbounds with its local SOCKS
