@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: gmvpn/gmvpn-engine
-          ref: 9241adaec68fe571d9c0f513796369a632031098
+          ref: 2cd5ce591668f5b00399a5550d7076263b5a2a72
           path: engine
           fetch-depth: 1
 
@@ -150,6 +150,49 @@ jobs:
           if checked < 3:
               raise SystemExit(f"Expected at least three Xray vectors, validated {checked}")
           print(f"Validated {checked} shared Xray protocol configs")
+          PY
+
+      - name: Verify shared extended protocol fixture parity
+        run: |
+          set -euo pipefail
+          cmp engine/fixtures/extended-protocol-matrix.json tests/fixtures/extended-protocol-matrix.json
+
+      - name: Validate extended protocol matrix with pinned native cores
+        env:
+          PYTHONPATH: engine/reference/python
+        run: |
+          set -euo pipefail
+          python - "$SINGBOX_BIN" "$XRAY_BIN" <<'PY'
+          import json
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+          from app.extended_protocols import parse_extended_config, prepare_singbox_config, prepare_xray_config
+
+          singbox, xray = sys.argv[1:3]
+          fixtures = json.loads(Path("tests/fixtures/extended-protocol-matrix.json").read_text())
+          checked = {"sing-box": 0, "xray": 0}
+          with tempfile.TemporaryDirectory(prefix="gmvpn-extended-matrix-") as directory:
+              for index, fixture in enumerate(fixtures):
+                  parsed = parse_extended_config(fixture["input"])
+                  engine = parsed["engine"]
+                  if engine != fixture["engine"]:
+                      raise SystemExit(f'{fixture["id"]}: expected {fixture["engine"]}, got {engine}')
+                  if engine == "sing-box":
+                      config = prepare_singbox_config(parsed["config"], 23000 + index)
+                      path = Path(directory) / f'{fixture["id"]}.singbox.json'
+                      path.write_text(json.dumps(config))
+                      subprocess.run([singbox, "check", "-c", str(path)], check=True,
+                                     capture_output=True, text=True, timeout=30)
+                  else:
+                      config = prepare_xray_config(parsed["config"], 24000 + index)
+                      path = Path(directory) / f'{fixture["id"]}.xray.json'
+                      path.write_text(json.dumps(config))
+                      subprocess.run([xray, "run", "-test", "-config", str(path)], check=True,
+                                     capture_output=True, text=True, timeout=30)
+                  checked[engine] += 1
+          print(f'Native core matrix passed: {checked}')
           PY
 
       - name: Compile Python modules
