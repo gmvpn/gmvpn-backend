@@ -1751,11 +1751,15 @@ def _parse_yaml_config(text):
         )
 
     groups = value.get("proxy-groups") or []
+    if not isinstance(groups, list):
+        raise UnsupportedConfigFormatError("Clash proxy-groups must be a list")
     if len(groups) > 1:
         raise UnsupportedConfigFormatError(
             "Multiple Clash proxy-groups require a lossless group graph conversion"
         )
     if groups:
+        if not isinstance(groups[0], dict):
+            raise UnsupportedConfigFormatError("Invalid Clash proxy-group entry")
         group_type = str(groups[0].get("type") or "").lower()
         if group_type not in {"select", "selector"}:
             raise UnsupportedConfigFormatError(
