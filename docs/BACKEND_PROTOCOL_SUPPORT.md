@@ -61,6 +61,10 @@ WireGuard wg-quick documents (including DNS routing) are retained as one candida
 into individual strings. Base64 and URL-safe Base64 subscription bodies are
 decoded before candidate extraction.
 
+## Xray transport fallback
+
+The legacy VLESS descriptor adapter preserves XHTTP and KCP header/seed parameters. Sing-box 1.14.9 rejects these transport representations, so the backend routes them to the Xray 26.10.31 renderer when the exact descriptor is supported. KCP header types are allow-listed; unsupported header types fail closed. The shared native-core matrix validates XHTTP and KCP configs with the pinned Xray executable.
+
 ## Explicit exclusions and caveats
 
 - SSR is not converted to Shadowsocks and remains unsupported by the pinned
