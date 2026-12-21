@@ -1874,7 +1874,11 @@ def _parse_yaml_config(text):
             continue
         if len(parts) < 3:
             raise UnsupportedConfigFormatError(f"Invalid Clash rule at index {rule_index}")
-        target = resolve_member(parts[-1])
+        ip_rule = kind in {"IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR"}
+        if not ip_rule and len(parts) != 3:
+            raise UnsupportedConfigFormatError(f"Unsupported Clash rule option: {raw_rule}")
+        target_index = 2 if ip_rule else len(parts) - 1
+        target = resolve_member(parts[target_index])
         value_part = parts[1]
         field_map = {
             "DOMAIN": "domain",
@@ -1894,8 +1898,8 @@ def _parse_yaml_config(text):
             values = [int(port)]
         elif field:
             values = [value_part]
-            if kind in {"IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR"}:
-                extra_flags = [flag.lower() for flag in parts[2:-1]]
+            if ip_rule:
+                extra_flags = [flag.lower() for flag in parts[3:]]
                 if any(flag != "no-resolve" for flag in extra_flags):
                     raise UnsupportedConfigFormatError(f"Unsupported Clash IP rule option: {raw_rule}")
         else:
