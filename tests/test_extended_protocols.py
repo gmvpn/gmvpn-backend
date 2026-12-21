@@ -809,5 +809,72 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
         self.assertIsNone(parse_extended_config("unknown://user@example.com:443"))
 
 
+
+    def test_clash_yaml_rejects_unmapped_policy_sections(self):
+        base = """proxies:
+  - name: node
+    type: socks5
+    server: example.com
+    port: 1080
+"""
+        sections = {
+            "rules": "rules:\n  - MATCH,node\n",
+            "dns": "dns:\n  enable: true\n",
+            "tun": "tun:\n  enable: true\n",
+            "listeners": "listeners:\n  - name: inbound\n    type: socks\n",
+            "rule-providers": "rule-providers:\n  ads:\n    type: http\n",
+            "proxy-providers": "proxy-providers:\n  nodes:\n    type: http\n",
+            "script": "script:\n  shortcuts: {}\n",
+            "sub-rules": "sub-rules:\n  ads: []\n",
+        }
+        for _name, section in sections.items():
+            with self.subTest(section=_name):
+                with self.assertRaises(UnsupportedConfigFormatError):
+                    parse_extended_config(base + section)
+
+    def test_clash_yaml_rejects_multiple_or_non_selector_groups(self):
+        multiple = """proxies:
+  - name: node
+    type: socks5
+    server: example.com
+    port: 1080
+proxy-groups:
+  - name: first
+    type: select
+    proxies: [node]
+  - name: second
+    type: select
+    proxies: [node]
+"""
+        with self.assertRaisesRegex(UnsupportedConfigFormatError, "Multiple Clash proxy-groups"):
+            parse_extended_config(multiple)
+
+        fallback = """proxies:
+  - name: node
+    type: socks5
+    server: example.com
+    port: 1080
+proxy-groups:
+  - name: auto
+    type: fallback
+    proxies: [node]
+"""
+        with self.assertRaisesRegex(UnsupportedConfigFormatError, "proxy-group type"):
+            parse_extended_config(fallback)
+
+    def test_clash_yaml_rejects_unresolved_group_members(self):
+        raw = """proxies:
+  - name: node
+    type: socks5
+    server: example.com
+    port: 1080
+proxy-groups:
+  - name: selected
+    type: select
+    proxies: [node, missing-node]
+"""
+        with self.assertRaisesRegex(UnsupportedConfigFormatError, "unresolved members"):
+            parse_extended_config(raw)
+
 if __name__ == "__main__":
     unittest.main()
