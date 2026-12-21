@@ -126,6 +126,13 @@
     "input": "proxies:\n  - name: sample-socks\n    type: socks5\n    server: example.com\n    port: 1080\n"
   },
   {
+    "id": "clash-multigroup-rules",
+    "engine": "sing-box",
+    "kind": "outbound",
+    "type": "selector",
+    "input": "proxies:\n  - name: node\n    type: socks5\n    server: example.com\n    port: 1080\nproxy-groups:\n  - name: base\n    type: select\n    proxies: [node]\n  - name: GLOBAL\n    type: select\n    proxies: [base, DIRECT]\nrules:\n  - DOMAIN-SUFFIX,example.com,base\n  - IP-CIDR,192.0.2.0/24,DIRECT,no-resolve\n  - MATCH,GLOBAL\n"
+  },
+  {
     "id": "native-singbox-json",
     "engine": "sing-box",
     "kind": "outbound",
