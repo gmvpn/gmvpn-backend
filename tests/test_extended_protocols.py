@@ -958,8 +958,8 @@ proxy-groups:
     port: 1080
 """
         for suffix, message in (
-            ("proxy-groups: {}\\n", "proxy-groups must be a list"),
-            ("rules: {}\\n", "rules must be a list"),
+            ("proxy-groups: {}\n", "proxy-groups must be a list"),
+            ("rules: {}\n", "rules must be a list"),
         ):
             with self.subTest(suffix=suffix):
                 with self.assertRaisesRegex(UnsupportedConfigFormatError, message):
