@@ -1820,7 +1820,7 @@ def _parse_yaml_config(text):
         if name.upper() == "DIRECT":
             direct_needed = True
             return direct_tag
-        if name.upper() in {"REJECT", "REJECT-DROP", "BLOCK"}:
+        if name.upper() in {"REJECT", "BLOCK"}:
             block_needed = True
             return block_tag
         raise UnsupportedConfigFormatError(
