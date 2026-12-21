@@ -269,19 +269,15 @@ def parse_extended_config(raw: str):
         value = None
     if isinstance(value, (dict, list)):
         if isinstance(value, list):
-            first = next((x for x in value if isinstance(x, dict)), None)
-            if first and first.get("type"):
-                return {"engine": "sing-box", "config": {"outbounds": value}}
-            if first and first.get("protocol"):
-                return {"engine": "xray", "config": {"outbounds": value}}
+            engine = _native_outbound_engine(value)
+            if engine:
+                return {"engine": engine, "config": {"outbounds": value}}
         elif isinstance(value, dict):
             outbounds = value.get("outbounds")
             if isinstance(outbounds, list):
-                first = next((x for x in outbounds if isinstance(x, dict)), None)
-                if first and first.get("type"):
-                    return {"engine": "sing-box", "config": value}
-                if first and first.get("protocol"):
-                    return {"engine": "xray", "config": value}
+                engine = _native_outbound_engine(outbounds)
+                if engine:
+                    return {"engine": engine, "config": value}
             if value.get("type"):
                 return {"engine": "sing-box", "config": {"outbounds": [value]}}
             if value.get("protocol"):
@@ -1700,6 +1696,31 @@ def _clash_proxy(proxy, index):
     raise ValueError(f"Unsupported Clash proxy type: {kind or 'missing'}")
 
 
+def _native_outbound_engine(outbounds):
+    """Classify every native outbound; mixed Sing-box/Xray arrays are ambiguous."""
+    if not isinstance(outbounds, list):
+        return None
+    kinds = set()
+    for outbound in outbounds:
+        if not isinstance(outbound, dict):
+            continue
+        has_type = bool(outbound.get("type"))
+        has_protocol = bool(outbound.get("protocol"))
+        if has_type and has_protocol:
+            raise UnsupportedConfigFormatError(
+                "Native outbound mixes sing-box type and Xray protocol fields"
+            )
+        if has_type:
+            kinds.add("sing-box")
+        if has_protocol:
+            kinds.add("xray")
+    if len(kinds) > 1:
+        raise UnsupportedConfigFormatError(
+            "Native outbound array mixes sing-box and Xray schemas"
+        )
+    return next(iter(kinds), None)
+
+
 def _parse_yaml_config(text):
     try:
         import yaml
@@ -1709,20 +1730,16 @@ def _parse_yaml_config(text):
     if isinstance(value, list):
         if not value:
             return None
-        first = next((x for x in value if isinstance(x, dict)), None)
-        if first and first.get("type"):
-            return {"engine": "sing-box", "config": {"outbounds": value}}
-        if first and first.get("protocol"):
-            return {"engine": "xray", "config": {"outbounds": value}}
+        engine = _native_outbound_engine(value)
+        if engine:
+            return {"engine": engine, "config": {"outbounds": value}}
         return None
     if not isinstance(value, dict):
         return None
     if isinstance(value.get("outbounds"), list):
-        first = next((x for x in value["outbounds"] if isinstance(x, dict)), {})
-        if first.get("protocol"):
-            return {"engine": "xray", "config": value}
-        if first.get("type"):
-            return {"engine": "sing-box", "config": value}
+        engine = _native_outbound_engine(value["outbounds"])
+        if engine:
+            return {"engine": engine, "config": value}
     if isinstance(value.get("endpoints"), list):
         return {"engine": "sing-box", "config": value}
     if value.get("type"):
