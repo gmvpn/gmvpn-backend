@@ -72,8 +72,9 @@ class GitHubSubscriptionPublisher:
             verify = requests.get(url, headers=headers, timeout=20)
             verify.raise_for_status()
 
-    def publish(self) -> Optional[str]:
-        links = self.database.get_ranked_subscription_configs()
+    def publish(self, limit: Optional[int] = None) -> Optional[str]:
+        # `limit` remains accepted for compatibility but is intentionally ignored.
+        links = self.database.get_ranked_subscription_configs(limit=limit)
         if links:
             payload = self.encode_subscription(links)
             decoded = base64.b64decode(payload).decode("utf-8").splitlines()
