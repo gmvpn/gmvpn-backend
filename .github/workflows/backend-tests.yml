@@ -171,6 +171,8 @@ jobs:
           from app.extended_protocols import parse_extended_config, prepare_singbox_config, prepare_xray_config
           from app.config_parser import parse_config
           from gm_engine.singbox import normalize_legacy_identity, render_config
+          from gm_engine.singbox import ConversionError
+          from gm_engine.xray import render_config as render_xray_config
 
           singbox, xray = sys.argv[1:3]
           fixtures = json.loads(Path("tests/fixtures/extended-protocol-matrix.json").read_text())
@@ -186,9 +188,14 @@ jobs:
                       try:
                           identity = parse_config(raw_input)
                           descriptor = normalize_legacy_identity(identity)
-                          parsed = {"engine": "sing-box", "config": render_config(descriptor)}
+                          try:
+                              parsed = {"engine": "sing-box", "config": render_config(descriptor)}
+                          except ConversionError as exc:
+                              if exc.code not in {"UNSUPPORTED_FEATURE", "UNSUPPORTED_PROTOCOL"}:
+                                  raise
+                              parsed = {"engine": "xray", "config": render_xray_config(descriptor, 25000 + index)}
                       except Exception as exc:
-                          raise SystemExit(f"{fixture_id}: no parser could normalize the input: {type(exc).__name__}: {exc}") from exc
+                          raise SystemExit(f"{fixture_id}: no parser/core adapter could normalize the input: {type(exc).__name__}: {exc}") from exc
                   if not isinstance(parsed, dict) or not isinstance(parsed.get("config"), dict):
                       raise SystemExit(f"{fixture_id}: parser returned an invalid engine/config result")
                   engine = parsed.get("engine")
