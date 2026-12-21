@@ -917,6 +917,54 @@ rules:
         with self.assertRaisesRegex(UnsupportedConfigFormatError, "Unsupported Clash rule type"):
             parse_extended_config(unsupported_rule)
 
+    def test_clash_yaml_rejects_cyclic_or_ambiguous_selector_graphs(self):
+        cyclic = """proxies:
+  - name: node
+    type: socks5
+    server: example.com
+    port: 1080
+proxy-groups:
+  - name: first
+    type: select
+    proxies: [second]
+  - name: second
+    type: select
+    proxies: [first]
+"""
+        with self.assertRaisesRegex(UnsupportedConfigFormatError, "cycle detected"):
+            parse_extended_config(cyclic)
+
+        ambiguous = """proxies:
+  - name: node
+    type: socks5
+    server: example.com
+    port: 1080
+proxy-groups:
+  - name: first
+    type: select
+    proxies: [node]
+  - name: second
+    type: select
+    proxies: [node]
+"""
+        with self.assertRaisesRegex(UnsupportedConfigFormatError, "one rooted selector graph"):
+            parse_extended_config(ambiguous)
+
+    def test_clash_yaml_rejects_wrong_empty_container_types(self):
+        base = """proxies:
+  - name: node
+    type: socks5
+    server: example.com
+    port: 1080
+"""
+        for suffix, message in (
+            ("proxy-groups: {}\\n", "proxy-groups must be a list"),
+            ("rules: {}\\n", "rules must be a list"),
+        ):
+            with self.subTest(suffix=suffix):
+                with self.assertRaisesRegex(UnsupportedConfigFormatError, message):
+                    parse_extended_config(base + suffix)
+
     def test_clash_yaml_rejects_unresolved_group_members(self):
         raw = """proxies:
   - name: node
