@@ -1046,7 +1046,7 @@ class Database:
             """)
 
 
-    def get_ranked_subscription_configs(self) -> List[str]:
+    def get_ranked_subscription_configs(self, limit: Optional[int] = None) -> List[str]:
         """Return configs whose latest Probe and latest Backend results both meet publication policy.
 
         Every Probe requirement is checked against the same newest row:
@@ -1054,6 +1054,8 @@ class Database:
         proxy speed strictly above 40 KB/s, and age <=24 hours. The newest
         Backend check must independently be PASS and age <=24 hours.
         Direct-network diagnostic speed is never used for publication.
+        The optional limit parameter is accepted for older callers but ignored:
+        publication is intentionally unbounded.
         """
         with self.connect() as conn:
             rows = conn.execute("""
