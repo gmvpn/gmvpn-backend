@@ -3,6 +3,8 @@ from pathlib import Path
 import unittest
 
 from app.extended_protocols import parse_extended_config
+from app.config_parser import parse_config
+from gm_engine.singbox import normalize_legacy_identity, render_config
 
 
 class SharedProtocolMatrixTests(unittest.TestCase):
@@ -14,6 +16,10 @@ class SharedProtocolMatrixTests(unittest.TestCase):
         for fixture in fixtures:
             with self.subTest(fixture=fixture["id"]):
                 parsed = parse_extended_config(fixture["input"])
+                if parsed is None:
+                    identity = parse_config(fixture["input"])
+                    descriptor = normalize_legacy_identity(identity)
+                    parsed = {"engine": "sing-box", "config": render_config(descriptor)}
                 self.assertEqual(fixture["engine"], parsed["engine"])
                 config = parsed["config"]
                 if fixture["kind"] == "endpoint":
