@@ -215,6 +215,31 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "verified process-bound direct Wi-Fi/cellular"):
             self.database.save_probe_result("wifi-unverified-job", link_hash, result)
 
+    def test_speed_pass_without_exact_proxy_byte_count_is_rejected(self):
+        link_hash = self.add_pass_config("vless://missing-bytes@example.com:443")
+        self.database.save_probe_job("missing-bytes-job", link_hash, 105)
+        self.database.update_probe_job("missing-bytes-job", "claimed", "phone-1")
+        result = {
+            "schema_version": 1,
+            "job_id": "missing-bytes-job",
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": "PASS",
+            "health_status": "PASS",
+            "speed_status": "PASS",
+            "speed_kbps": 250.5,
+            "speed_bytes": None,
+            "network": {
+                "transport": "WIFI",
+                "process_bound": True,
+                "vpn_bypassed": True,
+                "internet_validated": True,
+            },
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        with self.assertRaisesRegex(ValueError, "exactly 256 KiB"):
+            self.database.save_probe_result("missing-bytes-job", link_hash, result)
+
     def test_health_pass_is_overall_pass_even_when_speed_fails(self):
         link_hash = self.add_pass_config()
         self.database.save_probe_job("job-health-pass", link_hash, 102)
