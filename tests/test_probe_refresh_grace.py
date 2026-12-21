@@ -52,8 +52,8 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
                 """INSERT INTO probe_results(
                     job_id,link_hash,probe_id,overall_status,health_status,speed_status,
                     speed_kbps,speed_bytes,network_json,submitted_at
-                ) VALUES(?,?,?,'FAIL',?,?,?,?,?,?)""",
-                (job_id, link_hash, "probe-test", health_status, speed_status,
+                ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (job_id, link_hash, "probe-test", "FAIL", health_status, speed_status,
                  speed_kbps, 262144 if speed_status == "PASS" else 0, network_json, submitted),
             )
         return link
