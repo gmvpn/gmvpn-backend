@@ -1842,11 +1842,6 @@ def _parse_yaml_config(text):
             "type": "selector", "tag": tag, "outbounds": members, "default": default,
         })
 
-    if direct_needed:
-        outbounds.append({"type": "direct", "tag": direct_tag})
-    if block_needed:
-        outbounds.append({"type": "block", "tag": block_tag})
-
     if group_definitions:
         root_candidates = [
             item for item in group_definitions if item[0] not in referenced_groups
@@ -1906,6 +1901,11 @@ def _parse_yaml_config(text):
         else:
             raise UnsupportedConfigFormatError(f"Unsupported Clash rule type: {kind}")
         route_rules.append({"action": "route", "outbound": target, field: values})
+
+    if direct_needed:
+        outbounds.append({"type": "direct", "tag": direct_tag})
+    if block_needed:
+        outbounds.append({"type": "block", "tag": block_tag})
 
     outbounds = group_outbounds + outbounds
     config = {"log": {"disabled": False, "level": "warn"},
