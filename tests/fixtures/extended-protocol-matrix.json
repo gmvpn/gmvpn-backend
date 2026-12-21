@@ -147,6 +147,13 @@
     "input": "{\"outbounds\":[{\"protocol\":\"vless\",\"tag\":\"proxy\",\"settings\":{\"vnext\":[{\"address\":\"example.com\",\"port\":443,\"users\":[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"encryption\":\"none\"}]}]},\"streamSettings\":{\"network\":\"tcp\",\"security\":\"tls\",\"tlsSettings\":{\"serverName\":\"example.com\"}}}]}"
   },
   {
+    "id": "native-singbox-policy-json",
+    "engine": "sing-box",
+    "kind": "outbound",
+    "type": "vless",
+    "input": "{\"dns\":{\"servers\":[{\"type\":\"udp\",\"tag\":\"dns-remote\",\"server\":\"1.1.1.1\"}],\"final\":\"dns-remote\"},\"outbounds\":[{\"type\":\"vless\",\"tag\":\"proxy\",\"server\":\"example.com\",\"server_port\":443,\"uuid\":\"11111111-1111-4111-8111-111111111111\"},{\"type\":\"direct\",\"tag\":\"direct\"}],\"route\":{\"rules\":[{\"domain_suffix\":[\"example.org\"],\"action\":\"route\",\"outbound\":\"proxy\"}],\"final\":\"proxy\"}}"
+  },
+  {
     "id": "vless-reality-vision",
     "engine": "xray",
     "kind": "outbound",
