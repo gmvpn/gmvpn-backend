@@ -115,7 +115,7 @@ def enqueue_probe_jobs_until_empty(probe_queue, limit):
         total_issue_batches += created
 
 
-def publish_after_probe_sync(probe_queue, publisher):
+def publish_after_probe_sync(probe_queue, publisher, limit=None):
     """Import the latest mobile results immediately before reading publish candidates."""
     if probe_queue.enabled:
         try:
@@ -135,7 +135,7 @@ def publish_after_probe_sync(probe_queue, publisher):
             )
             return False, None
 
-    commit_sha = publisher.publish()
+    commit_sha = publisher.publish(limit=limit)
     return True, commit_sha
 
 
