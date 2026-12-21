@@ -102,7 +102,7 @@
     "engine": "xray",
     "kind": "outbound",
     "type": "masque",
-    "input": "masque://my-secret-key@masque.example.com:443/?publickey=my-public-key&address=172.16.0.2%2F32&alpn=h3&host=masque.example.com&path=%2Fmasque-path"
+    "input": "masque://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D@masque.example.com:443/?publickey=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE%3D&address=172.16.0.2%2F32&alpn=h3&host=masque.example.com&path=%2Fmasque-path"
   },
   {
     "id": "clash-socks5",
