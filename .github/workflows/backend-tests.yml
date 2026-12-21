@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: gmvpn/gmvpn-engine
-          ref: 64bda111da383d0bd2679397b008d9f32d88ede7
+          ref: 1c340a308aa59b714e1ede230df6dcf693a87359
           path: engine
           fetch-depth: 1
 
