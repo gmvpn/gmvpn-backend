@@ -115,5 +115,5 @@ class GitHubSubscriptionPublisher:
         response.raise_for_status()
         commit_sha = response.json()["commit"]["sha"]
         action = "Published" if decoded else "Cleared"
-        print(f"{action} subscription ({len(decoded)} Xray and IranCell Probe-verified configs) at {self.repository}/{self.branch}/{self.path}")
+        print(f"{action} subscription ({len(decoded)} Xray and direct-network Probe-verified configs) at {self.repository}/{self.branch}/{self.path}")
         return commit_sha
