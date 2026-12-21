@@ -190,14 +190,20 @@ jobs:
                       config = prepare_singbox_config(parsed["config"], 23000 + index)
                       path = Path(directory) / f'{fixture["id"]}.singbox.json'
                       path.write_text(json.dumps(config))
-                      subprocess.run([singbox, "check", "-c", str(path)], check=True,
-                                     capture_output=True, text=True, timeout=30)
+                      try:
+                          subprocess.run([singbox, "check", "-c", str(path)], check=True,
+                                         capture_output=True, text=True, timeout=30)
+                      except subprocess.CalledProcessError as exc:
+                          raise SystemExit(f'{fixture["id"]}: sing-box rejected config: {exc.stderr or exc.stdout}') from exc
                   else:
                       config = prepare_xray_config(parsed["config"], 24000 + index)
                       path = Path(directory) / f'{fixture["id"]}.xray.json'
                       path.write_text(json.dumps(config))
-                      subprocess.run([xray, "run", "-test", "-config", str(path)], check=True,
-                                     capture_output=True, text=True, timeout=30)
+                      try:
+                          subprocess.run([xray, "run", "-test", "-config", str(path)], check=True,
+                                         capture_output=True, text=True, timeout=30)
+                      except subprocess.CalledProcessError as exc:
+                          raise SystemExit(f'{fixture["id"]}: Xray rejected config: {exc.stderr or exc.stdout}') from exc
                   checked[engine] += 1
           print(f'Native core matrix passed: {checked}')
           PY
