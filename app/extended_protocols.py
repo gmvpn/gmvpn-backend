@@ -1732,6 +1732,36 @@ def _parse_yaml_config(text):
     proxies = value.get("proxies")
     if not isinstance(proxies, list) or not proxies:
         return None
+
+    # Do not silently throw away Clash/Mihomo policy sections. This adapter
+    # currently converts proxy nodes and a single selector group; routing,
+    # DNS, TUN/listeners, providers and script policies need dedicated
+    # lossless mappings before they can be accepted.
+    unsupported_sections = {
+        key for key in (
+            "rules", "rule-providers", "proxy-providers", "dns", "tun",
+            "listeners", "script", "sub-rules",
+        )
+        if value.get(key) not in (None, [], {})
+    }
+    if unsupported_sections:
+        raise UnsupportedConfigFormatError(
+            "Clash sections are not yet losslessly mapped: "
+            + ", ".join(sorted(unsupported_sections))
+        )
+
+    groups = value.get("proxy-groups") or []
+    if len(groups) > 1:
+        raise UnsupportedConfigFormatError(
+            "Multiple Clash proxy-groups require a lossless group graph conversion"
+        )
+    if groups:
+        group_type = str(groups[0].get("type") or "").lower()
+        if group_type not in {"select", "selector"}:
+            raise UnsupportedConfigFormatError(
+                f"Unsupported Clash proxy-group type: {group_type or 'missing'}"
+            )
+
     outbounds, endpoints, name_to_tag = [], [], {}
     for index, proxy in enumerate(proxies):
         try:
@@ -1749,9 +1779,17 @@ def _parse_yaml_config(text):
                   if isinstance(item, dict) and item.get("proxies")), None)
     group_members = []
     if group:
+        unresolved = [
+            str(name) for name in group.get("proxies", [])
+            if str(name) not in name_to_tag
+        ]
+        if unresolved:
+            raise UnsupportedConfigFormatError(
+                "Clash proxy-group contains unresolved members: "
+                + ", ".join(unresolved[:5])
+            )
         group_members = list(dict.fromkeys(
             name_to_tag[str(name)] for name in group.get("proxies", [])
-            if str(name) in name_to_tag
         ))
     members = group_members or tags
     if not members:
