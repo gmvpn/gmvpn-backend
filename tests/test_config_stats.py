@@ -41,6 +41,7 @@ class ConfigStatsTests(unittest.TestCase):
             "health_status": "PASS",
             "speed_status": "PASS",
             "speed_kbps": 250.0,
+            "speed_bytes": 262144,
             "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
             "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
