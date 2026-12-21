@@ -12,7 +12,7 @@ PROTOCOL_FIELDS = {
     "vless": [
         "protocol", "uuid", "server", "port", "security",
         "pbk", "sid", "spx", "sni", "flow", "type", "host",
-        "path", "serviceName", "alpn", "fp",
+        "path", "serviceName", "alpn", "fp", "headerType", "seed",
     ],
     "vmess": [
         "protocol", "uuid", "server", "port", "aid",
@@ -314,6 +314,8 @@ def _parse_standard_link(link, protocol):
             "serviceName": _first(query, "serviceName", "service_name"),
             "alpn": _normalize_alpn(_first(query, "alpn")),
             "fp": _first(query, "fp"),
+            "headerType": _first(query, "headerType", "header_type"),
+            "seed": _first(query, "seed"),
         }
 
     if protocol == "trojan":
