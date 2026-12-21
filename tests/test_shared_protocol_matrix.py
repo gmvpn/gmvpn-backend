@@ -9,7 +9,7 @@ from gm_engine.singbox import normalize_legacy_identity, render_config
 
 class SharedProtocolMatrixTests(unittest.TestCase):
     def test_shared_fixture_matrix_selects_the_expected_core_and_protocol(self):
-        fixture_path = Path(__file__).parent / "fixtures" / "extended-protocol-matrix.json"
+        fixture_path = Path(__file__).parents[1] / "engine" / "fixtures" / "extended-protocol-matrix.json"
         fixtures = json.loads(fixture_path.read_text(encoding="utf-8"))
         self.assertEqual(18, len(fixtures), "Fixture count changed; update all three consumers together")
 
