@@ -810,6 +810,31 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
         with self.assertRaisesRegex(ValueError, "Duplicate/colliding sing-box endpoint tag"):
             prepare_singbox_config(source, 23456)
 
+    def test_native_json_and_yaml_reject_mixed_engine_outbound_arrays(self):
+        mixed_json = json.dumps({
+            "outbounds": [
+                {"type": "vless", "tag": "singbox"},
+                {"protocol": "vless", "tag": "xray", "settings": {}},
+            ]
+        })
+        with self.assertRaisesRegex(UnsupportedConfigFormatError, "mixes sing-box and Xray"):
+            parse_extended_config(mixed_json)
+
+        mixed_yaml = """- type: socks
+  tag: singbox
+- protocol: vless
+  tag: xray
+  settings: {}
+"""
+        with self.assertRaisesRegex(UnsupportedConfigFormatError, "mixes sing-box and Xray"):
+            parse_extended_config(mixed_yaml)
+
+        mixed_single = json.dumps({
+            "outbounds": [{"type": "vless", "protocol": "vless", "tag": "ambiguous"}]
+        })
+        with self.assertRaisesRegex(UnsupportedConfigFormatError, "mixes sing-box type and Xray protocol"):
+            parse_extended_config(mixed_single)
+
     def test_unknown_scheme_is_not_claimed(self):
         self.assertIsNone(parse_extended_config("unknown://user@example.com:443"))
 
