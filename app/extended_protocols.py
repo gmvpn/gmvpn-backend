@@ -1766,7 +1766,9 @@ def _parse_yaml_config(text):
             + ", ".join(sorted(unsupported_sections))
         )
 
-    groups = value.get("proxy-groups") or []
+    groups = value.get("proxy-groups", [])
+    if groups is None:
+        groups = []
     if not isinstance(groups, list):
         raise UnsupportedConfigFormatError("Clash proxy-groups must be a list")
 
@@ -1843,12 +1845,37 @@ def _parse_yaml_config(text):
         })
 
     if group_definitions:
+        group_members_by_name = {
+            name: raw_members for name, _tag, _group, raw_members in group_definitions
+        }
+        visiting, visited = set(), set()
+
+        def visit_group(name):
+            if name in visiting:
+                raise UnsupportedConfigFormatError(
+                    f"Clash proxy-group cycle detected at: {name}"
+                )
+            if name in visited:
+                return
+            visiting.add(name)
+            for member in group_members_by_name[name]:
+                nested = str(member)
+                if nested in group_members_by_name:
+                    visit_group(nested)
+            visiting.remove(name)
+            visited.add(name)
+
+        for group_name in group_members_by_name:
+            visit_group(group_name)
+
         root_candidates = [
             item for item in group_definitions if item[0] not in referenced_groups
         ]
-        root = next((item for item in root_candidates if item[0].upper() == "GLOBAL"),
-                    root_candidates[0] if root_candidates else group_definitions[0])
-        selected = root[1]
+        if len(root_candidates) != 1:
+            raise UnsupportedConfigFormatError(
+                "Clash proxy-groups must form one rooted selector graph"
+            )
+        selected = root_candidates[0][1]
     else:
         members = list(name_to_tag.values())
         if not members:
@@ -1859,7 +1886,9 @@ def _parse_yaml_config(text):
         })
 
     route_rules = []
-    raw_rules = value.get("rules") or []
+    raw_rules = value.get("rules", [])
+    if raw_rules is None:
+        raw_rules = []
     if not isinstance(raw_rules, list):
         raise UnsupportedConfigFormatError("Clash rules must be a list")
     for rule_index, raw_rule in enumerate(raw_rules):
