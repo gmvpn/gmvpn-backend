@@ -72,8 +72,8 @@ class GitHubSubscriptionPublisher:
             verify = requests.get(url, headers=headers, timeout=20)
             verify.raise_for_status()
 
-    def publish(self, limit: int = 500) -> Optional[str]:
-        links = self.database.get_ranked_subscription_configs(limit=limit)
+    def publish(self) -> Optional[str]:
+        links = self.database.get_ranked_subscription_configs()
         if links:
             payload = self.encode_subscription(links)
             decoded = base64.b64decode(payload).decode("utf-8").splitlines()

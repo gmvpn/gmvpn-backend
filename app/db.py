@@ -216,6 +216,7 @@ class Database:
                         health_status TEXT,
                         speed_status TEXT,
                         speed_kbps REAL,
+                        speed_bytes INTEGER,
                         direct_speed_kbps REAL,
                         health_ttfb_ms INTEGER,
                         speed_ttfb_ms INTEGER,
@@ -229,6 +230,7 @@ class Database:
                 # Additive migration for databases created before partial-speed
                 # publication started relying on the diagnostic failure reason.
                 self._add_column(cur, "probe_results", "failure_reason", "TEXT")
+                self._add_column(cur, "probe_results", "speed_bytes", "INTEGER")
                 cur.execute("""
                     CREATE INDEX IF NOT EXISTS idx_probe_results_link_time
                     ON probe_results(link_hash, received_at DESC)
@@ -792,6 +794,14 @@ class Database:
                 or not math.isfinite(float(value)) or value < 0
             ):
                 raise ValueError(f"Probe result field {key} must be a finite non-negative number or null")
+
+        speed_bytes=result.get("speed_bytes")
+        if speed_bytes is not None and (
+            isinstance(speed_bytes,bool) or not isinstance(speed_bytes,int) or speed_bytes < 0
+        ):
+            raise ValueError("Probe result field speed_bytes must be a non-negative integer or null")
+        if speed == "PASS" and speed_bytes not in (None, 262144):
+            raise ValueError("A passing Probe speed test must record exactly 256 KiB of proxy bytes")
         for key in ("health_ttfb_ms","speed_ttfb_ms","duration_ms"):
             value=result.get(key)
             if value is not None and (
@@ -863,12 +873,12 @@ class Database:
             conn.execute("""
                 INSERT INTO probe_results(
                     job_id,link_hash,probe_id,overall_status,health_status,speed_status,
-                    speed_kbps,direct_speed_kbps,health_ttfb_ms,speed_ttfb_ms,
+                    speed_kbps,speed_bytes,direct_speed_kbps,health_ttfb_ms,speed_ttfb_ms,
                     duration_ms,failure_reason,network_json,submitted_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,(
                 job_id,link_hash,result["probe_id"],overall,health,speed,
-                result.get("speed_kbps"),result.get("direct_speed_kbps"),
+                result.get("speed_kbps"),speed_bytes,result.get("direct_speed_kbps"),
                 result.get("health_ttfb_ms"),result.get("speed_ttfb_ms"),
                 result.get("duration_ms"),result.get("failure_reason"),
                 __import__("json").dumps(network,ensure_ascii=False),
@@ -1036,58 +1046,58 @@ class Database:
             """)
 
 
-    def get_ranked_subscription_configs(self, limit: int = 500) -> List[str]:
-        """Return configs with a Speed PASS and >20 KB/s across their two latest Probe results; latest result must be within 24 hours."""
+    def get_ranked_subscription_configs(self) -> List[str]:
+        """Return configs whose latest Probe and latest Backend results both meet publication policy.
+
+        Every Probe requirement is checked against the same newest row:
+        Health PASS, Speed PASS, exactly 256 KiB completed through the proxy,
+        proxy speed strictly above 40 KB/s, and age <=24 hours. The newest
+        Backend check must independently be PASS and age <=24 hours.
+        Direct-network diagnostic speed is never used for publication.
+        """
         with self.connect() as conn:
             rows = conn.execute("""
                 WITH ranked_probe AS (
-                    SELECT link_hash,speed_kbps,speed_status,health_status,submitted_at,
+                    SELECT link_hash,speed_kbps,speed_bytes,speed_status,
+                           health_status,submitted_at,
                            ROW_NUMBER() OVER (
                                PARTITION BY link_hash
                                ORDER BY submitted_at DESC,received_at DESC,id DESC
                            ) AS rn
                     FROM probe_results
                 ),
-                recent_probe AS (
-                    SELECT link_hash,
-                           MAX(CASE WHEN rn <= 2 AND speed_status='PASS'
-                                    THEN 1 ELSE 0 END) AS has_recent_speed_pass,
-                           MAX(CASE WHEN rn <= 2 AND speed_status='PASS'
-                                    THEN COALESCE(speed_kbps,0) ELSE 0 END) AS best_recent_pass_speed,
-                           MAX(CASE WHEN rn <= 2 AND COALESCE(speed_kbps,0) > 20
-                                    THEN 1 ELSE 0 END) AS has_recent_speed_over_20,
-                           MAX(CASE WHEN rn = 1 THEN submitted_at END) AS latest_submitted_at,
-                           MAX(CASE WHEN rn = 1 THEN speed_kbps END) AS latest_speed,
-                           MAX(CASE WHEN rn = 1 THEN health_status END) AS latest_health_status
-                    FROM ranked_probe
-                    WHERE rn <= 2
-                    GROUP BY link_hash
+                latest_probe AS (
+                    SELECT link_hash,speed_kbps,speed_bytes,speed_status,
+                           health_status,submitted_at
+                    FROM ranked_probe WHERE rn=1
                 ),
-                latest_backend AS (
+                ranked_backend AS (
                     SELECT link_hash,status,checked_at,test_core,
                            ROW_NUMBER() OVER (
                                PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
                            ) AS rn
                     FROM config_checks
-                    WHERE status IN ('pass','fail')
+                ),
+                latest_backend AS (
+                    SELECT link_hash,status,checked_at,test_core
+                    FROM ranked_backend WHERE rn=1
                 )
                 SELECT r.link
                 FROM raw_configs r
-                JOIN recent_probe p ON p.link_hash=r.link_hash
-                JOIN latest_backend b ON b.link_hash=r.link_hash AND b.rn=1
-                WHERE r.is_active=1 AND r.last_status='pass'
+                JOIN latest_probe p ON p.link_hash=r.link_hash
+                JOIN latest_backend b ON b.link_hash=r.link_hash
+                WHERE r.is_active=1
+                  AND r.last_status='pass'
                   AND b.status='pass'
                   AND b.test_core IN ('sing-box','xray')
                   AND b.checked_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
-                  AND p.latest_submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
-                  AND p.latest_health_status='PASS'
-                  AND p.has_recent_speed_pass=1
-                  AND p.has_recent_speed_over_20=1
-                ORDER BY COALESCE(p.latest_speed,0) DESC,
-                         p.best_recent_pass_speed DESC,
-                         r.id ASC
-                LIMIT ?
-            """, (max(0, int(limit)),)).fetchall()
+                  AND p.submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
+                  AND p.health_status='PASS'
+                  AND p.speed_status='PASS'
+                  AND p.speed_bytes=262144
+                  AND p.speed_kbps > 40
+                ORDER BY p.speed_kbps DESC,r.id ASC
+            """).fetchall()
             return [row["link"] for row in rows]
 
     def get_scheduler_state(self) -> dict:

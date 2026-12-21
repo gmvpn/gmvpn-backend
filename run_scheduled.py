@@ -115,7 +115,7 @@ def enqueue_probe_jobs_until_empty(probe_queue, limit):
         total_issue_batches += created
 
 
-def publish_after_probe_sync(probe_queue, publisher, limit):
+def publish_after_probe_sync(probe_queue, publisher)
     """Import the latest mobile results immediately before reading publish candidates."""
     if probe_queue.enabled:
         try:
@@ -135,7 +135,7 @@ def publish_after_probe_sync(probe_queue, publisher, limit):
             )
             return False, None
 
-    commit_sha = publisher.publish(limit=limit)
+    commit_sha = publisher.publish()
     return True, commit_sha
 
 
@@ -331,7 +331,6 @@ async def run_operation(settings: Settings, database: Database):
                 sync_ok, batch_publish_sha = publish_after_probe_sync(
                     probe_queue,
                     publisher,
-                    limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500")),
                 )
                 if sync_ok:
                     published_sha = batch_publish_sha
@@ -398,7 +397,6 @@ async def run_operation(settings: Settings, database: Database):
         sync_ok, published_sha = publish_after_probe_sync(
             probe_queue,
             publisher,
-            limit=int(os.getenv("SUBSCRIPTION_LIMIT", "500")),
         )
         if not sync_ok:
             print("⏸️ Final subscription publish skipped; Probe sync failed")
