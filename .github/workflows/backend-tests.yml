@@ -177,15 +177,23 @@ jobs:
           checked = {"sing-box": 0, "xray": 0}
           with tempfile.TemporaryDirectory(prefix="gmvpn-extended-matrix-") as directory:
               for index, fixture in enumerate(fixtures):
-                  parsed = parse_extended_config(fixture["input"])
+                  fixture_id = fixture.get("id", f"fixture-{index}")
+                  raw_input = fixture.get("input")
+                  if not isinstance(raw_input, str) or not raw_input.strip():
+                      raise SystemExit(f"{fixture_id}: fixture input is missing or invalid")
+                  parsed = parse_extended_config(raw_input)
                   if parsed is None:
-                      descriptor = normalize_legacy_identity(parse_config(fixture["input"]))
-                      parsed = {"engine": "sing-box", "config": render_config(descriptor)}
-                  if parsed is None:
-                      raise SystemExit(f'{fixture["id"]}: no parser accepted the fixture')
-                  engine = parsed["engine"]
-                  if engine != fixture["engine"]:
-                      raise SystemExit(f'{fixture["id"]}: expected {fixture["engine"]}, got {engine}')
+                      try:
+                          identity = parse_config(raw_input)
+                          descriptor = normalize_legacy_identity(identity)
+                          parsed = {"engine": "sing-box", "config": render_config(descriptor)}
+                      except Exception as exc:
+                          raise SystemExit(f"{fixture_id}: no parser could normalize the input: {type(exc).__name__}: {exc}") from exc
+                  if not isinstance(parsed, dict) or not isinstance(parsed.get("config"), dict):
+                      raise SystemExit(f"{fixture_id}: parser returned an invalid engine/config result")
+                  engine = parsed.get("engine")
+                  if engine != fixture.get("engine"):
+                      raise SystemExit(f'{fixture_id}: expected {fixture.get("engine")}, got {engine}')
                   if engine == "sing-box":
                       config = prepare_singbox_config(parsed["config"], 23000 + index)
                       path = Path(directory) / f'{fixture["id"]}.singbox.json'
