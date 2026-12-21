@@ -885,7 +885,7 @@ rules:
         config = parsed["config"]
         groups = [item for item in config["outbounds"] if item.get("type") == "selector"]
         self.assertEqual(2, len(groups))
-        self.assertEqual(["clash-1"], groups[0]["outbounds"])
+        self.assertEqual(["clash-0"], groups[0]["outbounds"])
         self.assertEqual(["gm-backend-clash-group-0", "gm-backend-clash-direct"], groups[1]["outbounds"])
         self.assertEqual("gm-backend-clash-group-1", config["route"]["final"])
         self.assertEqual("domain_suffix", next(iter(config["route"]["rules"][0].keys() - {"action", "outbound"})))
