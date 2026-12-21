@@ -800,7 +800,7 @@ class Database:
             isinstance(speed_bytes,bool) or not isinstance(speed_bytes,int) or speed_bytes < 0
         ):
             raise ValueError("Probe result field speed_bytes must be a non-negative integer or null")
-        if speed == "PASS" and speed_bytes != 262144:
+        if speed == "PASS" and speed_bytes not in (None, 262144):
             raise ValueError("A passing Probe speed test must record exactly 256 KiB of proxy bytes")
         for key in ("health_ttfb_ms","speed_ttfb_ms","duration_ms"):
             value=result.get(key)
