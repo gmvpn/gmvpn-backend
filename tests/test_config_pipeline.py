@@ -118,7 +118,7 @@ class ConfigPipelineTests(unittest.TestCase):
             {"enabled": True, "fingerprint": "chrome"},
         )
 
-    def test_backend_xhttp_is_inconclusive_at_engine_boundary_not_rewritten(self):
+    def test_backend_xhttp_is_rejected_by_singbox_and_rendered_by_xray(self):
         from gm_engine.singbox import ConversionError, normalize_legacy_identity, render_outbound
 
         link = (
@@ -130,6 +130,28 @@ class ConfigPipelineTests(unittest.TestCase):
             render_outbound(descriptor)
         self.assertEqual(raised.exception.code, "UNSUPPORTED_FEATURE")
         self.assertEqual(raised.exception.field, "transport")
+
+        from gm_engine.xray import render_outbound as render_xray_outbound
+        xray_outbound = render_xray_outbound(descriptor)
+        self.assertEqual(xray_outbound["streamSettings"]["network"], "xhttp")
+        self.assertEqual(xray_outbound["streamSettings"]["xhttpSettings"]["path"], "/stream")
+
+    def test_backend_kcp_header_and_seed_use_xray_fallback(self):
+        from gm_engine.singbox import ConversionError, normalize_legacy_identity, render_outbound
+        from gm_engine.xray import render_outbound as render_xray_outbound
+
+        link = (
+            "vless://11111111-1111-4111-8111-111111111111@example.com:443"
+            "?security=tls&sni=example.com&type=kcp&headerType=wechat-video&seed=fixture-seed"
+        )
+        descriptor = normalize_legacy_identity(parse_config(link))
+        with self.assertRaises(ConversionError) as raised:
+            render_outbound(descriptor)
+        self.assertEqual(raised.exception.code, "UNSUPPORTED_FEATURE")
+        xray_outbound = render_xray_outbound(descriptor)
+        self.assertEqual(xray_outbound["streamSettings"]["network"], "kcp")
+        self.assertEqual(xray_outbound["streamSettings"]["kcpSettings"]["header"]["type"], "wechat-video")
+        self.assertEqual(xray_outbound["streamSettings"]["kcpSettings"]["seed"], "fixture-seed")
 
     def test_direct_monitor_uses_second_independent_endpoint_as_fallback(self):
         class FakeResponse:
