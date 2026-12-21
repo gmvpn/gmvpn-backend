@@ -1750,13 +1750,12 @@ def _parse_yaml_config(text):
     if not isinstance(proxies, list) or not proxies:
         return None
 
-    # Do not silently throw away Clash/Mihomo policy sections. This adapter
-    # currently converts proxy nodes and a single selector group; routing,
-    # DNS, TUN/listeners, providers and script policies need dedicated
-    # lossless mappings before they can be accepted.
+    # Policy sections are accepted only when this adapter can map them
+    # without changing rule order or proxy selection. DNS/TUN/providers and
+    # script policies remain fail-closed until dedicated converters exist.
     unsupported_sections = {
         key for key in (
-            "rules", "rule-providers", "proxy-providers", "dns", "tun",
+            "rule-providers", "proxy-providers", "dns", "tun",
             "listeners", "script", "sub-rules",
         )
         if value.get(key) not in (None, [], {})
@@ -1770,18 +1769,6 @@ def _parse_yaml_config(text):
     groups = value.get("proxy-groups") or []
     if not isinstance(groups, list):
         raise UnsupportedConfigFormatError("Clash proxy-groups must be a list")
-    if len(groups) > 1:
-        raise UnsupportedConfigFormatError(
-            "Multiple Clash proxy-groups require a lossless group graph conversion"
-        )
-    if groups:
-        if not isinstance(groups[0], dict):
-            raise UnsupportedConfigFormatError("Invalid Clash proxy-group entry")
-        group_type = str(groups[0].get("type") or "").lower()
-        if group_type not in {"select", "selector"}:
-            raise UnsupportedConfigFormatError(
-                f"Unsupported Clash proxy-group type: {group_type or 'missing'}"
-            )
 
     outbounds, endpoints, name_to_tag = [], [], {}
     for index, proxy in enumerate(proxies):
@@ -1792,37 +1779,140 @@ def _parse_yaml_config(text):
                 raise UnsupportedConfigFormatError(str(exc)) from exc
             raise
         item = built["value"]
-        name_to_tag[str(proxy.get("name") or f"clash-{index}")] = item["tag"]
+        name = str(proxy.get("name") or f"clash-{index}")
+        if name in name_to_tag:
+            raise UnsupportedConfigFormatError(f"Duplicate Clash proxy name: {name}")
+        name_to_tag[name] = item["tag"]
         (endpoints if built["endpoint"] else outbounds).append(item)
-    tags = list(name_to_tag.values())
-    groups = value.get("proxy-groups") or []
-    group = next((item for item in groups
-                  if isinstance(item, dict) and item.get("proxies")), None)
-    group_members = []
-    if group:
-        unresolved = [
-            str(name) for name in group.get("proxies", [])
-            if str(name) not in name_to_tag
-        ]
-        if unresolved:
+
+    group_definitions = []
+    group_tags = {}
+    for index, group in enumerate(groups):
+        if not isinstance(group, dict):
+            raise UnsupportedConfigFormatError("Invalid Clash proxy-group entry")
+        name = str(group.get("name") or f"group-{index}")
+        if name in name_to_tag or name in group_tags:
+            raise UnsupportedConfigFormatError(f"Duplicate Clash proxy-group name: {name}")
+        group_type = str(group.get("type") or "").lower()
+        if group_type not in {"select", "selector"}:
             raise UnsupportedConfigFormatError(
-                "Clash proxy-group contains unresolved members: "
-                + ", ".join(unresolved[:5])
+                f"Unsupported Clash proxy-group type: {group_type or 'missing'}"
             )
-        group_members = list(dict.fromkeys(
-            name_to_tag[str(name)] for name in group.get("proxies", [])
-        ))
-    members = group_members or tags
-    if not members:
-        raise UnsupportedConfigFormatError("Clash config has no supported proxy entries")
-    selected = "gm-backend-clash-selector"
-    outbounds.insert(0, {
-        "type": "selector", "tag": selected,
-        "outbounds": members, "default": members[0],
-    })
+        raw_members = group.get("proxies")
+        if not isinstance(raw_members, list) or not raw_members:
+            raise UnsupportedConfigFormatError(f"Clash proxy-group '{name}' has no members")
+        tag = f"gm-backend-clash-group-{index}"
+        group_tags[name] = tag
+        group_definitions.append((name, tag, group, raw_members))
+
+    direct_tag, block_tag = "gm-backend-clash-direct", "gm-backend-clash-block"
+    direct_needed = block_needed = False
+
+    def resolve_member(member):
+        nonlocal direct_needed, block_needed
+        name = str(member)
+        if name in name_to_tag:
+            return name_to_tag[name]
+        if name in group_tags:
+            return group_tags[name]
+        if name.upper() == "DIRECT":
+            direct_needed = True
+            return direct_tag
+        if name.upper() in {"REJECT", "REJECT-DROP", "BLOCK"}:
+            block_needed = True
+            return block_tag
+        raise UnsupportedConfigFormatError(
+            f"Clash proxy-group contains unresolved members: {name}"
+        )
+
+    group_outbounds = []
+    referenced_groups = set()
+    for name, tag, group, raw_members in group_definitions:
+        members = list(dict.fromkeys(resolve_member(member) for member in raw_members))
+        referenced_groups.update(
+            str(member) for member in raw_members if str(member) in group_tags
+        )
+        selected = group.get("selected")
+        default = resolve_member(selected) if selected is not None else members[0]
+        if default not in members:
+            raise UnsupportedConfigFormatError(
+                f"Clash proxy-group '{name}' selected member is not in its member list"
+            )
+        group_outbounds.append({
+            "type": "selector", "tag": tag, "outbounds": members, "default": default,
+        })
+
+    if direct_needed:
+        outbounds.append({"type": "direct", "tag": direct_tag})
+    if block_needed:
+        outbounds.append({"type": "block", "tag": block_tag})
+
+    if group_definitions:
+        root_candidates = [
+            item for item in group_definitions if item[0] not in referenced_groups
+        ]
+        root = next((item for item in root_candidates if item[0].upper() == "GLOBAL"),
+                    root_candidates[0] if root_candidates else group_definitions[0])
+        selected = root[1]
+    else:
+        members = list(name_to_tag.values())
+        if not members:
+            raise UnsupportedConfigFormatError("Clash config has no supported proxy entries")
+        selected = "gm-backend-clash-selector"
+        group_outbounds.append({
+            "type": "selector", "tag": selected, "outbounds": members, "default": members[0],
+        })
+
+    route_rules = []
+    raw_rules = value.get("rules") or []
+    if not isinstance(raw_rules, list):
+        raise UnsupportedConfigFormatError("Clash rules must be a list")
+    for rule_index, raw_rule in enumerate(raw_rules):
+        if not isinstance(raw_rule, str):
+            raise UnsupportedConfigFormatError(f"Invalid Clash rule at index {rule_index}")
+        parts = [part.strip() for part in raw_rule.split(",")]
+        kind = parts[0].upper() if parts else ""
+        if kind in {"MATCH", "FINAL"}:
+            if len(parts) != 2 or rule_index != len(raw_rules) - 1:
+                raise UnsupportedConfigFormatError("Clash MATCH/FINAL must be the final two-field rule")
+            selected = resolve_member(parts[1])
+            continue
+        if len(parts) < 3:
+            raise UnsupportedConfigFormatError(f"Invalid Clash rule at index {rule_index}")
+        target = resolve_member(parts[-1])
+        value_part = parts[1]
+        field_map = {
+            "DOMAIN": "domain",
+            "DOMAIN-SUFFIX": "domain_suffix",
+            "DOMAIN-KEYWORD": "domain_keyword",
+            "IP-CIDR": "ip_cidr",
+            "IP-CIDR6": "ip_cidr",
+            "SRC-IP-CIDR": "source_ip_cidr",
+            "NETWORK": "network",
+        }
+        field = field_map.get(kind)
+        if kind in {"DST-PORT", "SRC-PORT"}:
+            port = value_part
+            if not port.isdigit() or not 1 <= int(port) <= 65535:
+                raise UnsupportedConfigFormatError(f"Unsupported Clash port rule: {raw_rule}")
+            field = "port" if kind == "DST-PORT" else "source_port"
+            values = [int(port)]
+        elif field:
+            values = [value_part]
+            if kind in {"IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR"}:
+                extra_flags = [flag.lower() for flag in parts[2:-1]]
+                if any(flag != "no-resolve" for flag in extra_flags):
+                    raise UnsupportedConfigFormatError(f"Unsupported Clash IP rule option: {raw_rule}")
+        else:
+            raise UnsupportedConfigFormatError(f"Unsupported Clash rule type: {kind}")
+        route_rules.append({"action": "route", "outbound": target, field: values})
+
+    outbounds = group_outbounds + outbounds
     config = {"log": {"disabled": False, "level": "warn"},
               "outbounds": outbounds,
               "route": {"final": selected}}
+    if route_rules:
+        config["route"]["rules"] = route_rules
     if endpoints:
         config["endpoints"] = endpoints
     return {"engine": "sing-box", "config": config}
