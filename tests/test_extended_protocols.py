@@ -32,6 +32,22 @@ class ExtendedProtocolAdapterTests(unittest.TestCase):
                 if expected == "hysteria2":
                     self.assertEqual(parsed["config"]["outbounds"][0]["server_ports"], ["443:443", "8443:8443"])
 
+    def test_shared_extended_uri_fixture_matrix_matches_backend_adapter(self):
+        import json
+        from pathlib import Path
+
+        fixture_path = Path(__file__).parents[1] / "engine" / "fixtures" / "protocol-uris.json"
+        fixtures = json.loads(fixture_path.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(fixtures), 8)
+        for fixture in fixtures:
+            with self.subTest(fixture=fixture["id"]):
+                parsed = parse_extended_config(fixture["uri"])
+                self.assertEqual(fixture["engine"], parsed["engine"])
+                self.assertEqual(
+                    fixture["type"],
+                    parsed["config"]["outbounds"][0]["type"],
+                )
+
     def test_hysteria2_accepts_neutral_generic_transport_placeholders(self):
         parsed = parse_extended_config(
             "hysteria2://user:pass@example.com:443?type=udp&path=%2F&sni=example.com"
