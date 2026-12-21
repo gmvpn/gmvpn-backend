@@ -917,6 +917,17 @@ rules:
         with self.assertRaisesRegex(UnsupportedConfigFormatError, "Unsupported Clash rule type"):
             parse_extended_config(unsupported_rule)
 
+        reject_drop = """proxies:
+  - name: node
+    type: socks5
+    server: example.com
+    port: 1080
+rules:
+  - MATCH,REJECT-DROP
+"""
+        with self.assertRaisesRegex(UnsupportedConfigFormatError, "unresolved members"):
+            parse_extended_config(reject_drop)
+
     def test_clash_yaml_rejects_cyclic_or_ambiguous_selector_graphs(self):
         cyclic = """proxies:
   - name: node
