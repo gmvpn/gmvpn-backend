@@ -263,32 +263,21 @@ route:
         import tempfile
         from pathlib import Path
 
-        links = [
-            "tuic://00000000-0000-0000-0000-000000000001:secret@example.com:443?congestion_control=bbr",
-            "anytls://secret@example.com:443?sni=example.com",
-            "hysteria2://user:pass@example.com?sni=example.com&obfs=gecko&obfs-password=secret&obfsMinPacketSize=512&obfsMaxPacketSize=1200&serverPorts=443,8443&hopInterval=30s",
-            "shadowtls://secret@example.com:443?version=3",
-            "hysteria://secret@example.com:443?upmbps=20&downmbps=100",
-            "socks5://user:pass@example.com:1080",
-            "socks4://user@example.com:1080",
-            "http://user:pass@example.com:8080",
-            "https://user:pass@example.com:443",
-            "ssh://user:pass@example.com:22",
-            "naive://user:pass@example.com:443",
-            "wg://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D@example.com:51820?publickey=AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D&local_address=10.0.0.2%2F32",
-        ]
+        fixture_path = Path(__file__).parents[1] / "engine" / "fixtures" / "protocol-uris.json"
+        fixtures = json.loads(fixture_path.read_text(encoding="utf-8"))
         binary = os.environ["SINGBOX_BIN"]
         with tempfile.TemporaryDirectory(prefix="gmvpn-extended-singbox-") as directory:
-            for index, link in enumerate(links):
-                with self.subTest(link=link.split(":", 1)[0]):
-                    parsed = parse_extended_config(link)
+            for index, fixture in enumerate(fixtures):
+                with self.subTest(fixture=fixture["id"]):
+                    parsed = parse_extended_config(fixture["uri"])
+                    self.assertEqual("sing-box", parsed["engine"])
                     config = prepare_singbox_config(parsed["config"], 23000 + index)
                     path = Path(directory) / f"{index}.json"
                     path.write_text(json.dumps(config))
                     checked = subprocess.run([binary, "check", "-c", str(path)],
                                              capture_output=True, text=True, timeout=25)
                     if checked.returncode:
-                        self.fail(f"sing-box rejected {link.split(':', 1)[0]}: {checked.stdout} {checked.stderr}")
+                        self.fail(f"sing-box rejected {fixture['id']}: {checked.stdout} {checked.stderr}")
 
             clash_yaml = """proxies:
   - name: clash-vless
