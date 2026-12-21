@@ -109,7 +109,7 @@
     "engine": "xray",
     "kind": "outbound",
     "type": "vless",
-    "input": "vless://11111111-1111-4111-8111-111111111111@example.com:443?security=none&type=kcp&headerType=wechat-video&seed=fixture-seed"
+    "input": "vless://11111111-1111-4111-8111-111111111111@example.com:443?security=tls&sni=example.com&type=kcp&headerType=wechat-video&seed=fixture-seed"
   },
   {
     "id": "masque-xray",
