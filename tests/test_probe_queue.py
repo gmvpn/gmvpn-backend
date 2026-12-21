@@ -176,6 +176,45 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         # download results, never by GitHub-side health/test verdicts.
         self.assertIsNotNone(row)
 
+    def test_verified_wifi_probe_result_is_accepted_without_carrier_identity(self):
+        link_hash = self.add_pass_config("vless://wifi-probe@example.com:443")
+        accepted = self.add_mobile_result(
+            "wifi-job", link_hash, 103,
+            network={
+                "transport": "WIFI",
+                "process_bound": True,
+                "vpn_bypassed": True,
+                "internet_validated": True,
+                "interface_name": "wlan0",
+            },
+        )
+        self.assertTrue(accepted)
+
+    def test_wifi_probe_result_without_full_network_attestation_is_rejected(self):
+        link_hash = self.add_pass_config("vless://wifi-unverified@example.com:443")
+        self.database.save_probe_job("wifi-unverified-job", link_hash, 104)
+        self.database.update_probe_job("wifi-unverified-job", "claimed", "phone-1")
+        result = {
+            "schema_version": 1,
+            "job_id": "wifi-unverified-job",
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": "PASS",
+            "health_status": "PASS",
+            "speed_status": "PASS",
+            "speed_kbps": 250.5,
+            "speed_bytes": 262144,
+            "network": {
+                "transport": "WIFI",
+                "process_bound": True,
+                "vpn_bypassed": True,
+                "internet_validated": False,
+            },
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        with self.assertRaisesRegex(ValueError, "verified process-bound direct Wi-Fi/cellular"):
+            self.database.save_probe_result("wifi-unverified-job", link_hash, result)
+
     def test_health_pass_is_overall_pass_even_when_speed_fails(self):
         link_hash = self.add_pass_config()
         self.database.save_probe_job("job-health-pass", link_hash, 102)
