@@ -95,7 +95,7 @@
     "engine": "sing-box",
     "kind": "endpoint",
     "type": "wireguard",
-    "input": "wg://privateKey@example.com:51820?publickey=peerPublicKey&local_address=10.0.0.2%2F32&allowed_ips=0.0.0.0%2F0&reserved=1,2,3"
+    "input": "wg://AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D@example.com:51820?publickey=AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D&local_address=10.0.0.2%2F32&allowed_ips=0.0.0.0%2F0&reserved=1,2,3"
   },
   {
     "id": "masque-xray",
