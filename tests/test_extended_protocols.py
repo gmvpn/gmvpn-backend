@@ -849,7 +849,6 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
     port: 1080
 """
         sections = {
-            "rules": "rules:\n  - MATCH,node\n",
             "dns": "dns:\n  enable: true\n",
             "tun": "tun:\n  enable: true\n",
             "listeners": "listeners:\n  - name: inbound\n    type: socks\n",
@@ -863,23 +862,37 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEUWFOUfF1rM0rmEkZJBrYzx7os+n/
                 with self.assertRaises(UnsupportedConfigFormatError):
                     parse_extended_config(base + section)
 
-    def test_clash_yaml_rejects_multiple_or_non_selector_groups(self):
+    def test_clash_yaml_supports_multiple_nested_selectors_and_common_rules(self):
         multiple = """proxies:
   - name: node
     type: socks5
     server: example.com
     port: 1080
 proxy-groups:
-  - name: first
+  - name: base
     type: select
     proxies: [node]
-  - name: second
+  - name: GLOBAL
     type: select
-    proxies: [node]
+    proxies: [base, DIRECT]
+rules:
+  - DOMAIN-SUFFIX,example.com,base
+  - IP-CIDR,192.0.2.0/24,DIRECT,no-resolve
+  - MATCH,GLOBAL
 """
-        with self.assertRaisesRegex(UnsupportedConfigFormatError, "Multiple Clash proxy-groups"):
-            parse_extended_config(multiple)
+        parsed = parse_extended_config(multiple)
+        self.assertEqual("sing-box", parsed["engine"])
+        config = parsed["config"]
+        groups = [item for item in config["outbounds"] if item.get("type") == "selector"]
+        self.assertEqual(2, len(groups))
+        self.assertEqual(["clash-1"], groups[0]["outbounds"])
+        self.assertEqual(["gm-backend-clash-group-0", "gm-backend-clash-direct"], groups[1]["outbounds"])
+        self.assertEqual("gm-backend-clash-group-1", config["route"]["final"])
+        self.assertEqual("domain_suffix", next(iter(config["route"]["rules"][0].keys() - {"action", "outbound"})))
+        self.assertEqual("ip_cidr", next(iter(config["route"]["rules"][1].keys() - {"action", "outbound"})))
+        self.assertTrue(any(item.get("type") == "direct" for item in config["outbounds"]))
 
+    def test_clash_yaml_rejects_unsupported_group_types_and_rule_types(self):
         fallback = """proxies:
   - name: node
     type: socks5
@@ -892,6 +905,17 @@ proxy-groups:
 """
         with self.assertRaisesRegex(UnsupportedConfigFormatError, "proxy-group type"):
             parse_extended_config(fallback)
+
+        unsupported_rule = """proxies:
+  - name: node
+    type: socks5
+    server: example.com
+    port: 1080
+rules:
+  - GEOIP,CN,DIRECT
+"""
+        with self.assertRaisesRegex(UnsupportedConfigFormatError, "Unsupported Clash rule type"):
+            parse_extended_config(unsupported_rule)
 
     def test_clash_yaml_rejects_unresolved_group_members(self):
         raw = """proxies:
