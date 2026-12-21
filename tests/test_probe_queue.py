@@ -83,6 +83,7 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             "health_status": health,
             "speed_status": speed if health == "PASS" else "SKIPPED",
             "speed_kbps": 250.5 if speed == "PASS" else None,
+            "speed_bytes": 262144 if speed == "PASS" else 0,
             "direct_speed_kbps": 1200.0,
             "health_ttfb_ms": 180,
             "speed_ttfb_ms": 210 if health == "PASS" else None,
@@ -232,17 +233,18 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             conn.execute(
                 """INSERT INTO probe_results(
                     job_id,link_hash,probe_id,overall_status,health_status,speed_status,
-                    speed_kbps,submitted_at
-                ) VALUES('job-speed-qualifies',?,'phone-1','PASS','PASS','FAIL',0.1,?)""",
+                    speed_kbps,speed_bytes,submitted_at
+                ) VALUES('job-speed-qualifies',?,'phone-1','PASS','PASS','PASS',55,262144,?)""",
                 (link_hash, older),
             )
-        # A high-throughput FAIL verdict is not publishable.
+        # An older PASS cannot combine with the latest failed Speed result.
         self.assertEqual(self.database.get_ranked_subscription_configs(), [])
         with self.database.connect() as conn:
             conn.execute(
-                "UPDATE probe_results SET speed_status='PASS' WHERE job_id='job-speed-qualifies'"
+                """UPDATE probe_results SET speed_status='PASS',speed_kbps=50,
+                   speed_bytes=262144 WHERE job_id='job-speed-fail-positive'"""
             )
-        # A Speed PASS qualifies even when measured throughput is below 40 KB/s.
+        # Publication succeeds only after the latest single result itself meets every gate.
         self.assertEqual(self.database.get_ranked_subscription_configs(), [
             "vless://fixture@example.com:443?security=tls"
         ])
