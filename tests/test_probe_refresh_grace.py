@@ -52,7 +52,7 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
                 """INSERT INTO probe_results(
                     job_id,link_hash,probe_id,overall_status,health_status,speed_status,
                     speed_kbps,speed_bytes,network_json,submitted_at
-                ) VALUES(?,?,?,'FAIL',?,?,?,?,?)""",
+                ) VALUES(?,?,?,'FAIL',?,?,?,?,?,?)""",
                 (job_id, link_hash, "probe-test", health_status, speed_status,
                  speed_kbps, 262144 if speed_status == "PASS" else 0, network_json, submitted),
             )
@@ -75,8 +75,8 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
             conn.execute(
                 """INSERT INTO probe_results(
                     job_id,link_hash,probe_id,overall_status,health_status,speed_status,
-                    speed_kbps,submitted_at
-                ) VALUES('newest-fast-fail',?,'probe-test','FAIL','PASS','FAIL',25,?)""",
+                    speed_kbps,speed_bytes,submitted_at
+                ) VALUES('newest-fast-fail',?,'probe-test','FAIL','PASS','FAIL',25,0,?)""",
                 (pass_low_hash, newer),
             )
 
