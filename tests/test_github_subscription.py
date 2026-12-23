@@ -95,7 +95,7 @@ class GitHubSubscriptionCollectorTests(unittest.TestCase):
         )
         self.assertIn(url, DEFAULT_SUBSCRIPTION_URLS)
 
-        payload = b"\\n".join([
+        payload = b"\n".join([
             b"//profile-title: base64:QW5vbnltb3Vz",
             b"//profile-update-interval: 1",
             b"hysteria2://secret@example.com:443?sni=example.com",
@@ -127,7 +127,7 @@ class GitHubSubscriptionCollectorTests(unittest.TestCase):
             for i in range(305)
         ]
         self.settings.github_subscription_urls = [url]
-        count = self.collect("\\n".join(links).encode())
+        count = self.collect("\n".join(links).encode())
 
         self.assertEqual(count, 305)
         self.assertEqual(len(self.database.rows), 305)
