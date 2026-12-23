@@ -69,12 +69,26 @@ class GitHubSubscriptionCollector:
                             # MCI/MTN folders are transport variants, not separate
                             # discovery categories in the backend.
                             source = "mahsa-free-config"
+                        elif (
+                            source_url.netloc.lower() == "raw.githubusercontent.com"
+                            and source_url.path.lower() == (
+                                "/4n0nymou3/multi-proxy-config-fetcher/"
+                                "refs/heads/main/configs/proxy_configs.txt"
+                            )
+                        ):
+                            source = "anonymous-proxy-fetcher"
                         else:
                             source = (
                                 f"github-subscription:"
                                 f"{source_url.netloc}{source_url.path}"
                             )
 
+                        # Anonymous currently publishes ~1.7k share links.
+                        # Preserve the existing safety cap for all other feeds.
+                        max_configs = (
+                            5000 if source == "anonymous-proxy-fetcher"
+                            else MAX_CONFIGS_PER_SUBSCRIPTION
+                        )
                         subscription_seen = set()
                         subscription_count = 0
 
@@ -100,7 +114,7 @@ class GitHubSubscriptionCollector:
                             for link in extract_config_candidates(candidate_text)
                         )
                         for link in candidates:
-                            if subscription_count >= MAX_CONFIGS_PER_SUBSCRIPTION:
+                            if subscription_count >= max_configs:
                                 break
 
 
