@@ -1,0 +1,122 @@
+name: Latest Probe download status for every config
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/latest-probe-download-report.yml
+
+permissions:
+  contents: read
+
+jobs:
+  latest-probe-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout persistent SQLite database
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: main
+          path: state
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          sparse-checkout: backend.sqlite3
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Query latest Probe download result per config (read-only)
+        run: |
+          python - <<'PY'
+          import csv, json, sqlite3
+          from pathlib import Path
+          from datetime import datetime, timezone
+
+          db = Path("state/backend.sqlite3").resolve()
+          if not db.is_file():
+              raise SystemExit(f"Database not found: {db}")
+          conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=30)
+          conn.row_factory = sqlite3.Row
+          try:
+              conn.execute("PRAGMA query_only=ON")
+              integrity = conn.execute("PRAGMA quick_check").fetchone()[0]
+              if integrity != "ok":
+                  raise SystemExit(f"SQLite integrity check failed: {integrity}")
+
+              rows = conn.execute("""
+                  WITH ranked AS (
+                      SELECT p.link_hash, p.speed_status, p.speed_kbps, p.speed_bytes,
+                             p.health_status, p.overall_status, p.submitted_at,
+                             p.received_at, p.failure_reason, p.probe_id,
+                             ROW_NUMBER() OVER (
+                                 PARTITION BY p.link_hash
+                                 ORDER BY p.submitted_at DESC, p.received_at DESC, p.id DESC
+                             ) AS rn
+                      FROM probe_results p
+                  )
+                  SELECT r.id AS raw_config_id, r.protocol, r.is_active,
+                         r.link_hash, x.speed_status, x.speed_kbps, x.speed_bytes,
+                         x.health_status, x.overall_status, x.submitted_at,
+                         x.received_at, x.failure_reason, x.probe_id
+                  FROM raw_configs r
+                  LEFT JOIN ranked x ON x.link_hash=r.link_hash AND x.rn=1
+                  ORDER BY r.id
+              """).fetchall()
+
+              counts = {"PASS": 0, "FAIL": 0, "INCONCLUSIVE": 0, "NO_RESULT": 0, "OTHER": 0}
+              for row in rows:
+                  status = (row["speed_status"] or "").upper()
+                  if status in ("PASS", "FAIL", "INCONCLUSIVE"):
+                      counts[status] += 1
+                  elif status == "":
+                      counts["NO_RESULT"] += 1
+                  else:
+                      counts["OTHER"] += 1
+
+              summary = {
+                  "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                  "database": "gmvpn/gmvpn-backend-data/backend.sqlite3",
+                  "integrity_check": integrity,
+                  "raw_configs_total": len(rows),
+                  "configs_with_probe_result": len(rows) - counts["NO_RESULT"],
+                  "latest_speed_status_per_config": counts,
+                  "latest_download_pass_configs": counts["PASS"],
+                  "definition": "Exactly one newest probe_results row per link_hash, ordered by submitted_at DESC, received_at DESC, id DESC; status is speed_status.",
+              }
+              fields = ["raw_config_id","protocol","is_active","link_hash","speed_status","speed_kbps","speed_bytes","health_status","overall_status","submitted_at","received_at","failure_reason","probe_id"]
+              with open("latest-probe-per-config.csv", "w", newline="", encoding="utf-8") as f:
+                  writer = csv.DictWriter(f, fieldnames=fields)
+                  writer.writeheader()
+                  for row in rows:
+                      writer.writerow({k: row[k] for k in fields})
+
+              with open("latest-probe-summary.json", "w", encoding="utf-8") as f:
+                  json.dump(summary, f, ensure_ascii=False, indent=2)
+              with open("latest-probe-summary.md", "w", encoding="utf-8") as f:
+                  f.write("# Latest Probe download status per config\\n\\n")
+                  f.write(f"- Generated UTC: {summary['generated_at_utc']}\\n")
+                  f.write(f"- SQLite integrity: **{integrity}**\\n")
+                  f.write(f"- Total configs: **{len(rows):,}**\\n")
+                  f.write(f"- Configs with at least one Probe result: **{summary['configs_with_probe_result']:,}**\\n")
+                  f.write(f"- **Latest download PASS: {counts['PASS']:,}**\\n")
+                  for status, n in counts.items():
+                      f.write(f"- Latest {status}: {n:,}\\n")
+                  f.write("\\nEach config is counted once, using its latest Probe result. CSV includes hashes and latest result fields; raw proxy links are excluded.\\n")
+              print(json.dumps(summary, ensure_ascii=False, indent=2))
+              Path("summary-line.txt").write_text(f"Latest Probe download PASS configs: {counts['PASS']:,} / {len(rows):,}", encoding="utf-8")
+          finally:
+              conn.close()
+          PY
+          cat latest-probe-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload full report
+        uses: actions/upload-artifact@v4
+        with:
+          name: latest-probe-per-config
+          path: |
+            latest-probe-per-config.csv
+            latest-probe-summary.json
+            latest-probe-summary.md
+          if-no-files-found: error
+          retention-days: 14
