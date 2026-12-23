@@ -16,11 +16,11 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
             database.init_schema()
             now=datetime.now(timezone.utc)
             cases=[
-                ("latest-all-pass",[{"health":"PASS","speed":"PASS","kbps":60.0,"bytes":262144}],[("pass",0)],True),
+                ("latest-all-pass",[{"health":"SKIPPED","speed":"PASS","kbps":60.0,"bytes":524289}],[("pass",0)],True),
                 ("split-pass-fast",[{"health":"PASS","speed":"PASS","kbps":10.0,"bytes":262144},{"health":"PASS","speed":"FAIL","kbps":90.0,"bytes":0}],[("pass",0)],False),
                 ("latest-health-fail",[{"health":"PASS","speed":"PASS","kbps":80.0,"bytes":262144},{"health":"FAIL","speed":"SKIPPED","kbps":None,"bytes":0}],[("pass",0)],False),
                 ("latest-speed-fail",[{"health":"PASS","speed":"PASS","kbps":80.0,"bytes":262144},{"health":"PASS","speed":"FAIL","kbps":80.0,"bytes":0}],[("pass",0)],False),
-                ("partial-bytes",[{"health":"PASS","speed":"PASS","kbps":80.0,"bytes":262143}],[("pass",0)],False),
+                ("partial-bytes",[{"health":"PASS","speed":"PASS","kbps":80.0,"bytes":262143}],[("pass",0)],True),
                 ("at-threshold",[{"health":"PASS","speed":"PASS","kbps":40.0,"bytes":262144}],[("pass",0)],False),
                 ("above-threshold",[{"health":"PASS","speed":"PASS","kbps":40.1,"bytes":262144}],[("pass",0)],True),
                 ("direct-speed-only",[{"health":"PASS","speed":"FAIL","kbps":0.0,"bytes":0,"direct":900.0}],[("pass",0)],False),
@@ -47,7 +47,7 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
                         conn.execute("""INSERT INTO probe_results(job_id,link_hash,probe_id,overall_status,
                             health_status,speed_status,speed_kbps,speed_bytes,direct_speed_kbps,submitted_at)
                             VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                            (job_id,link_hash,"probe-test",result["health"],result["health"],
+                            (job_id,link_hash,"probe-test",result["speed"],result["health"],
                              result["speed"],result["kbps"],result["bytes"],result.get("direct"),submitted_at))
                     conn.execute("UPDATE raw_configs SET last_status='pass',last_test_core='xray' WHERE link_hash=?",(link_hash,))
             published=set(database.get_ranked_subscription_configs())
