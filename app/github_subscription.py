@@ -63,7 +63,7 @@ class GitHubSubscriptionCollector:
                         source_url = urlsplit(url)
                         if (
                             source_url.netloc.lower() == "raw.githubusercontent.com"
-                            and source_url.path.lower().startswith("/mahsanet/mah safreeconfig".replace(" ", ""))
+                            and source_url.path.lower().startswith("/mahsanet/mahsafreeconfig/")
                         ):
                             # Treat all eight provider feeds as one source. The
                             # MCI/MTN folders are transport variants, not separate
