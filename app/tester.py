@@ -2140,6 +2140,10 @@ class ConfigTester:
 
         def persist_result(item, result):
             nonlocal tested
+            # A failed proxy verdict is actionable only while the Backend's
+            # independent direct route is confirmed online. This prevents a
+            # server/network outage from purging otherwise healthy configs.
+            direct_online = self.internet_monitor.confirm_online()
             self.database.mark_config_result(
                 item["link_hash"],
                 status=result["status"],
@@ -2149,6 +2153,7 @@ class ConfigTester:
                 download_speed_kbps=result.get("download_speed_kbps"),
                 test_duration_ms=result.get("test_duration_ms"),
                 test_core=result.get("test_core", self.test_core),
+                direct_internet_online=direct_online,
             )
             tested += 1
 
