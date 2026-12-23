@@ -94,27 +94,6 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         }
         return self.database.save_probe_result(job_id, link_hash, result)
 
-    def test_speed_only_result_is_accepted_with_health_skipped_and_variable_bytes(self):
-        link_hash = self.add_pass_config("vless://speed-only@example.com:443")
-        self.database.save_probe_job("job-speed-only", link_hash, 301)
-        self.database.update_probe_job("job-speed-only", "claimed", "phone-1")
-        result = {
-            "schema_version": 1, "job_id": "job-speed-only", "link_hash": link_hash,
-            "probe_id": "phone-1", "status": "PASS", "health_status": "SKIPPED",
-            "speed_status": "PASS", "speed_kbps": 250.5, "speed_bytes": 524289,
-            "direct_speed_kbps": 900.0, "speed_ttfb_ms": 180, "duration_ms": 2400,
-            "network": {"transport": "WIFI", "process_bound": True,
-                        "vpn_bypassed": True, "internet_validated": True},
-            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        }
-        self.assertTrue(self.database.save_probe_result("job-speed-only", link_hash, result))
-        with self.database.connect() as conn:
-            row = conn.execute(
-                "SELECT overall_status,health_status,speed_status,speed_bytes FROM probe_results WHERE job_id=?",
-                ("job-speed-only",),
-            ).fetchone()
-        self.assertEqual(tuple(row), ("PASS", "SKIPPED", "PASS", 524289))
-
     def test_xray_only_pass_is_eligible_for_probe_queue(self):
         link_hash = self.database.insert_or_update_config(
             "vless://xray-only@example.com:443", "vless", "fixture", 9, None
@@ -261,18 +240,22 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(tuple(row), ("PASS", "PASS", "FAIL"))
 
-    def test_inconsistent_speed_only_overall_verdict_is_rejected(self):
+    def test_inconsistent_overall_verdict_is_rejected(self):
         link_hash = self.add_pass_config()
         self.database.save_probe_job("job-invalid", link_hash, 103)
         self.database.update_probe_job("job-invalid", "claimed", "phone-1")
         result = {
-            "schema_version": 1, "job_id": "job-invalid", "link_hash": link_hash,
-            "probe_id": "phone-1", "status": "PASS", "health_status": "SKIPPED",
+            "schema_version": 1,
+            "job_id": "job-invalid",
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": "FAIL",
+            "health_status": "PASS",
             "speed_status": "FAIL",
             "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
             "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
-        with self.assertRaisesRegex(ValueError, "match the Speed verdict"):
+        with self.assertRaisesRegex(ValueError, "preserve the Health verdict"):
             self.database.save_probe_result("job-invalid", link_hash, result)
 
     def test_subscription_requires_speed_pass_in_one_of_two_latest_results_not_minimum_speed(self):
