@@ -61,10 +61,19 @@ class GitHubSubscriptionCollector:
                         ).replace("\x00", "")
 
                         source_url = urlsplit(url)
-                        source = (
-                            f"github-subscription:"
-                            f"{source_url.netloc}{source_url.path}"
-                        )
+                        if (
+                            source_url.netloc.lower() == "raw.githubusercontent.com"
+                            and source_url.path.lower().startswith("/mahsanet/mah safreeconfig".replace(" ", ""))
+                        ):
+                            # Treat all eight provider feeds as one source. The
+                            # MCI/MTN folders are transport variants, not separate
+                            # discovery categories in the backend.
+                            source = "mahsa-free-config"
+                        else:
+                            source = (
+                                f"github-subscription:"
+                                f"{source_url.netloc}{source_url.path}"
+                            )
 
                         subscription_seen = set()
                         subscription_count = 0
