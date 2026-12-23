@@ -88,6 +88,51 @@ class GitHubSubscriptionCollectorTests(unittest.TestCase):
         self.assertEqual(len(self.database.rows), 1)
         self.assertEqual(self.database.rows[0][3], "mahsa-free-config")
 
+    def test_anonymous_fetcher_is_a_single_default_source(self):
+        url = (
+            "https://raw.githubusercontent.com/4n0nymou3/"
+            "multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt"
+        )
+        self.assertIn(url, DEFAULT_SUBSCRIPTION_URLS)
+
+        payload = b"\\n".join([
+            b"//profile-title: base64:QW5vbnltb3Vz",
+            b"//profile-update-interval: 1",
+            b"hysteria2://secret@example.com:443?sni=example.com",
+            b"vmess://secret@example.com:443?security=tls",
+            b"ss://YWVzLTI1Ni1nY206cGFzcw@example.com:8388",
+            b"vless://11111111-1111-4111-8111-111111111111@example.com:443?security=tls",
+            b"trojan://secret@example.com:443?sni=example.com",
+        ])
+        self.settings.github_subscription_urls = [url]
+        count = self.collect(payload)
+
+        self.assertEqual(count, 5)
+        self.assertEqual(
+            {row[2] for row in self.database.rows},
+            {"hysteria2", "vmess", "ss", "vless", "trojan"},
+        )
+        self.assertEqual(
+            {row[3] for row in self.database.rows},
+            {"anonymous-proxy-fetcher"},
+        )
+
+    def test_anonymous_fetcher_is_not_truncated_at_300_configs(self):
+        url = (
+            "https://raw.githubusercontent.com/4n0nymou3/"
+            "multi-proxy-config-fetcher/refs/heads/main/configs/proxy_configs.txt"
+        )
+        links = [
+            f"trojan://secret{i}@node{i}.example.com:443?sni=example.com"
+            for i in range(305)
+        ]
+        self.settings.github_subscription_urls = [url]
+        count = self.collect("\\n".join(links).encode())
+
+        self.assertEqual(count, 305)
+        self.assertEqual(len(self.database.rows), 305)
+        self.assertTrue(all(row[3] == "anonymous-proxy-fetcher" for row in self.database.rows))
+
     def test_deduplicates_links_within_feed(self):
         link = "trojan://secret@example.com:443?sni=example.com"
         count = self.collect((link + "\n" + link).encode())
