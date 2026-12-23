@@ -778,14 +778,24 @@ class Database:
         health = str(result["health_status"]).upper()
         speed = str(result["speed_status"]).upper()
         allowed = {"PASS","FAIL","INCONCLUSIVE"}
-        if overall not in allowed or health not in allowed:
-            raise ValueError("Unsupported overall or Health Probe verdict")
-        if speed not in allowed | {"SKIPPED"}:
-            raise ValueError("Unsupported Speed Probe verdict")
-        if overall != health:
-            raise ValueError("Overall Probe verdict must preserve the Health verdict")
-        if (health == "PASS" and speed == "SKIPPED") or (health != "PASS" and speed != "SKIPPED"):
-            raise ValueError("Speed must run only after Health PASS")
+        if overall not in allowed:
+            raise ValueError("Unsupported overall Probe verdict")
+        if health not in allowed | {"SKIPPED"}:
+            raise ValueError("Unsupported Health Probe verdict")
+        # New clients skip Health and report the overall verdict from Speed.
+        # Retain the former Health-led validation for older installed clients.
+        if health == "SKIPPED":
+            if speed not in allowed:
+                raise ValueError("Unsupported Speed Probe verdict when Health is skipped")
+            if overall != speed:
+                raise ValueError("Overall Probe verdict must match the Speed verdict when Health is skipped")
+        else:
+            if speed not in allowed | {"SKIPPED"}:
+                raise ValueError("Unsupported legacy Speed Probe verdict")
+            if overall != health:
+                raise ValueError("Legacy overall Probe verdict must preserve the Health verdict")
+            if (health == "PASS" and speed == "SKIPPED") or (health != "PASS" and speed != "SKIPPED"):
+                raise ValueError("Legacy Speed verdict must follow the Health-gated test contract")
 
         for key in ("speed_kbps","direct_speed_kbps"):
             value=result.get(key)
@@ -800,8 +810,8 @@ class Database:
             isinstance(speed_bytes,bool) or not isinstance(speed_bytes,int) or speed_bytes < 0
         ):
             raise ValueError("Probe result field speed_bytes must be a non-negative integer or null")
-        if speed == "PASS" and speed_bytes not in (None, 262144):
-            raise ValueError("A passing Probe speed test must record exactly 256 KiB of proxy bytes")
+        if speed == "PASS" and (speed_bytes is None or speed_bytes <= 0):
+            raise ValueError("A passing Probe speed test must record positive proxy download bytes")
         for key in ("health_ttfb_ms","speed_ttfb_ms","duration_ms"):
             value=result.get(key)
             if value is not None and (
@@ -1050,10 +1060,11 @@ class Database:
         """Return configs whose latest Probe and latest Backend results both meet publication policy.
 
         Every Probe requirement is checked against the same newest row:
-        Health PASS, Speed PASS, exactly 256 KiB completed through the proxy,
-        proxy speed strictly above 40 KB/s, and age <=24 hours. The newest
-        Backend check must independently be PASS and age <=24 hours.
-        Direct-network diagnostic speed is never used for publication.
+        Speed PASS, positive proxy download bytes, proxy speed strictly above
+        40 KB/s, and age <=24 hours. Health is not an acceptance criterion;
+        current Probe clients mark it SKIPPED. The newest Backend check must
+        independently be PASS and age <=24 hours. Direct-network diagnostic
+        speed is never used for publication.
         The optional limit parameter is accepted for older callers but ignored:
         publication is intentionally unbounded.
         """
@@ -1094,9 +1105,8 @@ class Database:
                   AND b.test_core IN ('sing-box','xray')
                   AND b.checked_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
-                  AND p.health_status='PASS'
                   AND p.speed_status='PASS'
-                  AND p.speed_bytes=262144
+                  AND p.speed_bytes > 0
                   AND p.speed_kbps > 40
                 ORDER BY p.speed_kbps DESC,r.id ASC
             """).fetchall()
