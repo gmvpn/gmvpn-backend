@@ -73,12 +73,46 @@ class RetentionPolicyTests(unittest.TestCase):
         self.assertIn("sample=4", rows[0]["details"])
         self.assertIn("sample=2", rows[-1]["details"])
 
-    def test_three_github_failures_do_not_delete_config(self):
+    def test_backend_health_fail_with_direct_internet_deletes_config(self):
         link_hash = self.add_config()
-        for _ in range(3):
-            self.database.mark_config_result(
-                link_hash, "fail", details="GitHub test failed"
-            )
+        self.database.mark_config_result(
+            link_hash, "fail", details="HEALTH=FAIL", direct_internet_online=True
+        )
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+        self.assertIsNone(row)
+
+    def test_backend_health_fail_without_direct_internet_keeps_config(self):
+        link_hash = self.add_config()
+        self.database.mark_config_result(
+            link_hash, "fail", details="HEALTH=FAIL", direct_internet_online=False
+        )
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+        self.assertIsNotNone(row)
+
+    def test_backend_speed_fail_after_health_pass_with_direct_internet_deletes_config(self):
+        link_hash = self.add_config()
+        self.database.mark_config_result(
+            link_hash, "pass", details="HEALTH=PASS; SPEED=FAIL",
+            direct_internet_online=True,
+        )
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
+            ).fetchone()
+        self.assertIsNone(row)
+
+    def test_backend_speed_inconclusive_does_not_delete_config(self):
+        link_hash = self.add_config()
+        self.database.mark_config_result(
+            link_hash, "pass", details="HEALTH=PASS; SPEED=INCONCLUSIVE",
+            direct_internet_online=True,
+        )
         with self.database.connect() as conn:
             row = conn.execute(
                 "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
