@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from app.github_subscription import GitHubSubscriptionCollector
+from app.config import DEFAULT_SUBSCRIPTION_URLS
 
 
 class FakeResponse:
@@ -65,6 +66,27 @@ class GitHubSubscriptionCollectorTests(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertEqual(self.database.rows[0][0], link)
         self.assertEqual(self.database.rows[0][2], "vmess")
+
+
+    def test_all_eight_mahsa_files_are_default_sources_and_one_category(self):
+        urls = [
+            url for url in DEFAULT_SUBSCRIPTION_URLS
+            if "/mahsanet/MahsaFreeConfig/" in url
+        ]
+        self.assertEqual(len(urls), 8)
+
+        link = "vless://11111111-1111-4111-8111-111111111111@example.com:443?security=tls"
+        self.settings.github_subscription_urls = urls
+        with patch(
+            "app.github_subscription.requests.get",
+            side_effect=[FakeResponse(link.encode()) for _ in urls],
+        ) as mocked_get:
+            count = GitHubSubscriptionCollector(self.settings, self.database).run_once()
+
+        self.assertEqual(mocked_get.call_count, 8)
+        self.assertEqual(count, 1)
+        self.assertEqual(len(self.database.rows), 1)
+        self.assertEqual(self.database.rows[0][3], "mahsa-free-config")
 
     def test_deduplicates_links_within_feed(self):
         link = "trojan://secret@example.com:443?sni=example.com"
