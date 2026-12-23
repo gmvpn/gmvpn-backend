@@ -1,0 +1,138 @@
+name: Subscription eligibility audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/subscription-eligibility-audit.yml
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout persistent SQLite database
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: main
+          path: state
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          sparse-checkout: backend.sqlite3
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Audit the exact publisher gates (read-only)
+        run: |
+          python - <<'PY'
+          import csv, json, sqlite3
+          from pathlib import Path
+          from datetime import datetime, timezone
+
+          db = Path("state/backend.sqlite3").resolve()
+          if not db.is_file():
+              raise SystemExit(f"Database not found: {db}")
+          conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=30)
+          conn.row_factory = sqlite3.Row
+          try:
+              conn.execute("PRAGMA query_only=ON")
+              integrity = conn.execute("PRAGMA quick_check").fetchone()[0]
+              if integrity != "ok":
+                  raise SystemExit(f"SQLite integrity check failed: {integrity}")
+              rows = conn.execute("""
+                  WITH rp AS (
+                    SELECT p.*,
+                      ROW_NUMBER() OVER (
+                        PARTITION BY p.link_hash
+                        ORDER BY p.submitted_at DESC,p.received_at DESC,p.id DESC
+                      ) rn
+                    FROM probe_results p
+                  ),
+                  rb AS (
+                    SELECT c.*,
+                      ROW_NUMBER() OVER (
+                        PARTITION BY c.link_hash
+                        ORDER BY c.checked_at DESC,c.id DESC
+                      ) rn
+                    FROM config_checks c
+                  )
+                  SELECT r.id raw_config_id,r.link_hash,r.protocol,r.is_active,
+                         p.speed_status,p.speed_kbps,p.speed_bytes,p.health_status,
+                         p.submitted_at probe_submitted_at,
+                         b.status backend_status,b.test_core backend_core,
+                         b.checked_at backend_checked_at,
+                         CASE WHEN p.link_hash IS NOT NULL
+                           AND p.speed_status='PASS' AND p.speed_kbps>40 THEN 1 ELSE 0 END probe_pass_gt40,
+                         CASE WHEN p.link_hash IS NOT NULL
+                           AND p.speed_status='PASS' AND p.speed_kbps>40
+                           AND p.speed_bytes>0 THEN 1 ELSE 0 END probe_bytes_gate,
+                         CASE WHEN p.link_hash IS NOT NULL
+                           AND p.submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours') THEN 1 ELSE 0 END probe_fresh,
+                         CASE WHEN b.status='pass' AND b.test_core IN ('sing-box','xray')
+                           AND b.checked_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
+                           THEN 1 ELSE 0 END backend_fresh_pass
+                  FROM raw_configs r
+                  LEFT JOIN rp p ON p.link_hash=r.link_hash AND p.rn=1
+                  LEFT JOIN rb b ON b.link_hash=r.link_hash AND b.rn=1
+                  ORDER BY r.id
+              """).fetchall()
+
+              probe_fast = [x for x in rows if x["probe_pass_gt40"]]
+              stages = {
+                "raw_configs_total": len(rows),
+                "active_configs": sum(bool(x["is_active"]) for x in rows),
+                "latest_probe_speed_PASS_and_gt40": len(probe_fast),
+                "of_those_positive_speed_bytes": sum(bool(x["probe_bytes_gate"]) for x in probe_fast),
+                "of_those_probe_result_within_24h": sum(bool(x["probe_fresh"]) for x in probe_fast),
+                "of_those_latest_backend_PASS_within_24h": sum(bool(x["backend_fresh_pass"]) for x in probe_fast),
+                "final_publisher_eligible": sum(
+                  bool(x["is_active"] and x["probe_bytes_gate"] and x["probe_fresh"] and x["backend_fresh_pass"])
+                  for x in rows
+                ),
+                "final_eligible_from_probe_fast_set": sum(
+                  bool(x["is_active"] and x["probe_bytes_gate"] and x["probe_fresh"] and x["backend_fresh_pass"])
+                  for x in probe_fast
+                )
+              }
+              fields = ["raw_config_id","link_hash","protocol","is_active","speed_status","speed_kbps","speed_bytes","health_status","probe_submitted_at","backend_status","backend_core","backend_checked_at","probe_pass_gt40","probe_bytes_gate","probe_fresh","backend_fresh_pass"]
+              with open("subscription-eligibility-audit.csv","w",newline="",encoding="utf-8") as f:
+                w=csv.DictWriter(f,fieldnames=fields); w.writeheader()
+                for x in rows: w.writerow({k:x[k] for k in fields})
+              summary = {
+                "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                "database": "gmvpn/gmvpn-backend-data/backend.sqlite3",
+                "integrity_check": integrity,
+                "publisher_sql_gates": {
+                  "active": "raw_configs.is_active=1",
+                  "latest_probe": "latest row by submitted_at DESC, received_at DESC, id DESC",
+                  "probe": "speed_status='PASS' AND speed_bytes>0 AND speed_kbps>40 AND submitted_at within 24h",
+                  "backend": "latest config_checks row is PASS, core sing-box or xray, checked_at within 24h"
+                },
+                "stage_counts": stages
+              }
+              Path("subscription-eligibility-summary.json").write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding="utf-8")
+              md=["# Subscription eligibility audit","",f"- Generated UTC: {summary['generated_at_utc']}",f"- SQLite integrity: {integrity}",""]
+              md += [f"- {k}: **{v:,}**" for k,v in stages.items()]
+              md += ["","Counts are cumulative/independent gate checks over the current database snapshot. Final eligibility uses the exact publisher predicates."]
+              Path("subscription-eligibility-summary.md").write_text("\n".join(md)+"\n",encoding="utf-8")
+              print(json.dumps(summary,ensure_ascii=False,indent=2))
+              print("\n".join(md))
+          finally:
+              conn.close()
+          PY
+          cat subscription-eligibility-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload audit
+        uses: actions/upload-artifact@v4
+        with:
+          name: subscription-eligibility-audit
+          path: |
+            subscription-eligibility-audit.csv
+            subscription-eligibility-summary.json
+            subscription-eligibility-summary.md
+          if-no-files-found: error
+          retention-days: 14
