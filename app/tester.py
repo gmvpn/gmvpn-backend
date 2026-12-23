@@ -2140,10 +2140,19 @@ class ConfigTester:
 
         def persist_result(item, result):
             nonlocal tested
-            # A failed proxy verdict is actionable only while the Backend's
-            # independent direct route is confirmed online. This prevents a
-            # server/network outage from purging otherwise healthy configs.
-            direct_online = self.internet_monitor.confirm_online()
+            # Health failures use the direct-route verdict captured immediately
+            # after that config's Health test. Speed failures get a fresh check
+            # after Speed, immediately before the deletion decision.
+            if str(result.get("status", "")).lower() == "fail":
+                direct_online = bool(result.pop("_direct_internet_after_health", False))
+            else:
+                direct_online = self.internet_monitor.confirm_online()
+            print(
+                f"🛡️ DELETE GUARD | hash={str(item['link_hash'])[:12]} "
+                f"| direct_internet_online={direct_online} "
+                f"| health={str(result.get('status', '')).upper()}",
+                flush=True,
+            )
             self.database.mark_config_result(
                 item["link_hash"],
                 status=result["status"],
@@ -2191,6 +2200,19 @@ class ConfigTester:
                             "test_duration_ms": None, "test_id": None,
                             "details": f"Tester health worker error: {type(exc).__name__}: {exc}",
                         }
+
+                    # Take an independent direct-Internet snapshot right after
+                    # this config's Health stage, before any other config's
+                    # Speed stage can delay the deletion decision.
+                    direct_after_health = self.internet_monitor.confirm_online()
+                    result["_direct_internet_after_health"] = direct_after_health
+                    print(
+                        f"🌐 DIRECT CHECK AFTER HEALTH | "
+                        f"hash={str(item['link_hash'])[:12]} "
+                        f"| online={direct_after_health} "
+                        f"| health={str(result.get('status', '')).upper()}",
+                        flush=True,
+                    )
                     return result, time.monotonic() - config_started
 
                 if self.test_workers <= 1:
