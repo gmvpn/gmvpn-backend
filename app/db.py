@@ -577,7 +577,8 @@ class Database:
 
     def mark_config_result(self, link_hash, status, latency_ms=None, details="",
                            probe_latency_ms=None, download_speed_kbps=None,
-                           test_duration_ms=None, test_core="sing-box"):
+                           test_duration_ms=None, test_core="sing-box",
+                           direct_internet_online=False):
         # Legacy infrastructure "error" is normalized into the tri-state model.
         if status == "error":
             status = "inconclusive"
@@ -615,10 +616,17 @@ class Database:
                 )
             """, (link_hash,))
 
-            # GitHub test outcomes never trigger config deletion. The removal
-            # policy is evaluated only when mobile Probe results are received.
-            # INCONCLUSIVE remains in immutable config_checks history and does
-            # not overwrite a definitive PASS/FAIL, its metrics, or either streak.
+            # Delete immediately only for a definitive Backend proxy failure
+            # while the independent direct Internet route is confirmed online.
+            # This covers Health FAIL and Health PASS + Proxy Download FAIL.
+            # INCONCLUSIVE results and failures during direct-route outages are
+            # retained because they cannot prove that the config itself is bad.
+            speed_failed = "SPEED=FAIL" in str(details or "").upper()
+            if direct_internet_online and (status == "fail" or speed_failed):
+                conn.execute(
+                    "DELETE FROM raw_configs WHERE link_hash=?",
+                    (link_hash,),
+                )
 
     def get_probe_candidates(self, limit: int = 10) -> List[dict]:
         """Select configs whose latest Backend attempt is PASS and which need a fresh mobile result."""
