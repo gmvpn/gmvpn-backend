@@ -181,7 +181,7 @@ class Database:
                     UPDATE config_checks
                     SET test_core=COALESCE((
                         SELECT CASE
-                            WHEN r.last_test_core IN ('sing-box','xray') THEN r.last_test_core
+                            WHEN r.last_test_core IN ('hiddify-core','sing-box','xray') THEN r.last_test_core
                             ELSE config_checks.test_core
                         END
                         FROM raw_configs r
@@ -1088,7 +1088,7 @@ class Database:
 
         Every Probe requirement is checked against the same newest row:
         Speed PASS, positive proxy download bytes, proxy speed strictly above
-        40 KB/s, and age <=24 hours. Health is not an acceptance criterion;
+        40 KB/s, at least 512 KiB transferred, and age <=24 hours. Health is diagnostic only;
         current Probe clients mark it SKIPPED. The newest Backend check must
         independently be PASS and age <=24 hours. Direct-network diagnostic
         speed is never used for publication.
@@ -1129,11 +1129,11 @@ class Database:
                 WHERE r.is_active=1
                   AND r.last_status='pass'
                   AND b.status='pass'
-                  AND b.test_core IN ('sing-box','xray')
+                  AND b.test_core IN ('hiddify-core','sing-box','xray')
                   AND b.checked_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.speed_status='PASS'
-                  AND p.speed_bytes > 0
+                  AND p.speed_bytes >= 524288
                   AND p.speed_kbps > 40
                 ORDER BY p.speed_kbps DESC,r.id ASC
             """).fetchall()
