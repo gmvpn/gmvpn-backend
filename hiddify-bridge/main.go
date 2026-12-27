@@ -137,6 +137,15 @@ func run(req request) (out result) {
 	defer conn.Close()
 	client := hcore.NewCoreClient(conn)
 
+	settingsCtx, settingsCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	settingsResponse, settingsErr := client.ChangeHiddifySettings(settingsCtx, &hcore.ChangeHiddifySettingsRequest{
+		HiddifySettingsJson: `{"enable_clash_api":false,"inbound_options":{"enable_tun":false,"set_system_proxy":false,"mixed_port":12334}}`,
+	})
+	settingsCancel()
+	if settingsErr != nil || settingsResponse == nil {
+		return failure("apply safe Backend Hiddify settings: "+fmt.Sprint(settingsErr), false)
+	}
+
 	parseCtx, parseCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	parsed, err := client.Parse(parseCtx, &hcore.ParseRequest{Content: req.Config})
 	parseCancel()
