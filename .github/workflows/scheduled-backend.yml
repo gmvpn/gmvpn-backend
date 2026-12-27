@@ -151,7 +151,6 @@ jobs:
           LINKNAME_FLAGS='-ldflags=-checklinkname=0'
           go build $LINKNAME_FLAGS -tags "$HIDDIFY_TAGS" -o "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge" ./cmd/gmvpn-bridge
           test -x "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge"
-          "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge" </dev/null >/dev/null 2>&1 || true
           echo "HIDDIFY_CORE_BRIDGE_BIN=$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge" >> "$GITHUB_ENV"
 
       - name: Install pinned sing-box core
