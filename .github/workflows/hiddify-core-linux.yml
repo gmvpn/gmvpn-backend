@@ -78,6 +78,34 @@ jobs:
           test -x "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge"
           file "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge"
 
+      - name: Smoke-test Core parser, lifecycle, SOCKS and DownloadTest RPCs
+        working-directory: hiddify-core
+        env:
+          BRIDGE_BIN: ${{ runner.temp }}/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge
+        run: |
+          set -euo pipefail
+          smoke_config='vless://b831381d-6324-4d53-ad4f-8cda48b30811@203.0.113.1:443?security=none&type=tcp#gmvpn-bridge-smoke'
+          printf '{"config":"%s","stage":"health"}' "$smoke_config" | "$BRIDGE_BIN" > "$RUNNER_TEMP/hiddify-health-smoke.json"
+          python - "$RUNNER_TEMP/hiddify-health-smoke.json" <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["core_revision"] == "aabc19ac44a7137f9f809ca781a1a086116dd999", result
+          assert result["test_core"] == "hiddify-core", result
+          assert result["status"] == "inconclusive", result
+          assert result["latency_ms"] is not None, result
+          assert "SOCKS5" in result["details"], result
+          print("Hiddify Core Parse/Start/OutboundsInfo and loopback SOCKS smoke test passed")
+          PY
+          printf '{"config":"%s","stage":"speed"}' "$smoke_config" | "$BRIDGE_BIN" > "$RUNNER_TEMP/hiddify-speed-smoke.json"
+          python - "$RUNNER_TEMP/hiddify-speed-smoke.json" <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["core_revision"] == "aabc19ac44a7137f9f809ca781a1a086116dd999", result
+          assert result["test_core"] == "hiddify-core", result
+          assert "DownloadTest" in result["details"] or "HIDDIFY_DOWNLOAD_TEST=" in result["details"], result
+          print("Hiddify Core official DownloadTest RPC smoke test passed")
+          PY
+
       - name: Upload the compiled Backend bridge
         uses: actions/upload-artifact@v4
         with:
