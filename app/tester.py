@@ -1674,38 +1674,102 @@ class ConfigTester:
             stage=stage,
             input_bytes=len(request_payload.encode("utf-8")),
         )
-        completed = subprocess.run(
-            [binary],
-            input=request_payload,
-            capture_output=True,
-            text=True,
-            timeout=_configured_proxy_test_timeout(),
-            check=False,
-        )
+        bridge_started = time.perf_counter()
+        bridge_timeout = _configured_proxy_test_timeout()
+        try:
+            completed = subprocess.run(
+                [binary],
+                input=request_payload,
+                capture_output=True,
+                text=True,
+                timeout=bridge_timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            self._ensure_direct_online()
+            stdout_bytes = len(exc.stdout or b"")
+            stderr_bytes = len(exc.stderr or b"")
+            return {
+                "status": "inconclusive",
+                "latency_ms": int((time.perf_counter() - bridge_started) * 1000),
+                "probe_latency_ms": None,
+                "download_speed_kbps": None,
+                "details": f"Hiddify Core bridge timed out after {bridge_timeout:.1f}s",
+                "test_core": "hiddify-core",
+                "diagnostics": {
+                    "bridge_process": {
+                        "timed_out": True,
+                        "timeout_seconds": bridge_timeout,
+                        "stdout_bytes": stdout_bytes,
+                        "stderr_bytes": stderr_bytes,
+                    }
+                },
+            }
         self._ensure_direct_online()
         stderr_bytes = len((completed.stderr or "").encode("utf-8", errors="replace"))
+        stdout_bytes = len((completed.stdout or "").encode("utf-8", errors="replace"))
+        bridge_meta = {
+            "timed_out": False,
+            "exit_code": completed.returncode,
+            "duration_ms": int((time.perf_counter() - bridge_started) * 1000),
+            "stdout_bytes": stdout_bytes,
+            "stderr_bytes": stderr_bytes,
+        }
         if completed.returncode != 0:
             _tester_debug(
                 "HIDDIFY_CORE_BRIDGE_EXIT",
                 test_id=test_id,
                 return_code=completed.returncode,
+                stdout_bytes=stdout_bytes,
                 stderr_bytes=stderr_bytes,
             )
         try:
             payload = json.loads((completed.stdout or "").strip().splitlines()[-1])
         except (json.JSONDecodeError, IndexError) as exc:
-            raise RuntimeError(
-                "Hiddify Core bridge returned no valid JSON result; "
-                f"exit={completed.returncode}; stderr_bytes={stderr_bytes}"
-            ) from exc
+            return {
+                "status": "inconclusive",
+                "latency_ms": bridge_meta["duration_ms"],
+                "probe_latency_ms": None,
+                "download_speed_kbps": None,
+                "details": (
+                    "Hiddify Core bridge returned no valid JSON result; "
+                    f"exit={completed.returncode}; stdout_bytes={stdout_bytes}; stderr_bytes={stderr_bytes}"
+                ),
+                "test_core": "hiddify-core",
+                "diagnostics": {"bridge_process": bridge_meta, "json_decode_error": str(exc)},
+            }
+        if not isinstance(payload, dict):
+            return {
+                "status": "inconclusive",
+                "latency_ms": bridge_meta["duration_ms"],
+                "probe_latency_ms": None,
+                "download_speed_kbps": None,
+                "details": f"Hiddify Core bridge returned unexpected JSON type: {type(payload).__name__}",
+                "test_core": "hiddify-core",
+                "diagnostics": {"bridge_process": bridge_meta},
+            }
 
         actual_revision = str(payload.get("core_revision") or "")
         expected_revision = "aabc19ac44a7137f9f809ca781a1a086116dd999"
         if actual_revision != expected_revision:
-            raise RuntimeError(
-                "Hiddify Core bridge revision mismatch: "
-                f"expected={expected_revision}, actual={actual_revision or '<missing>'}"
-            )
+            return {
+                "status": "inconclusive",
+                "latency_ms": bridge_meta["duration_ms"],
+                "probe_latency_ms": None,
+                "download_speed_kbps": None,
+                "details": (
+                    "Hiddify Core bridge revision mismatch: "
+                    f"expected={expected_revision}, actual={actual_revision or '<missing>'}"
+                ),
+                "test_core": "hiddify-core",
+                "diagnostics": {
+                    "bridge_process": bridge_meta,
+                    "expected_core_revision": expected_revision,
+                    "actual_core_revision": actual_revision or None,
+                },
+            }
+        payload.setdefault("diagnostics", {})
+        payload["diagnostics"]["bridge_process"] = bridge_meta
         # Capability/parser rejections are final Hiddify Core results.
         # This Backend deliberately has no alternate engine or fallback path.
         status = str(payload.get("status") or "inconclusive").lower()
