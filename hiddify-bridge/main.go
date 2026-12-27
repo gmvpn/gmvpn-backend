@@ -203,6 +203,18 @@ func run(req request) (out result) {
 	if err := waitTCP(proxyAddress, 12*time.Second); err != nil {
 		return failure("Hiddify Core mixed inbound did not become ready: "+err.Error(), false)
 	}
+	socksDetails := ""
+	if req.Stage != "speed" {
+		socksOK, details := verifySOCKS5(proxyAddress)
+		if !socksOK {
+			return result{
+				Status: "inconclusive", LatencyMS: int64Ptr(time.Since(started).Milliseconds()),
+				Details: "INCONCLUSIVE: Hiddify loopback mixed inbound failed SOCKS5 negotiation: " + details,
+				TestCore: "hiddify-core", CoreRevision: coreRevision,
+			}
+		}
+		socksDetails = details
+	}
 
 	stream, err := client.OutboundsInfo(startCtx, &hcommon.Empty{})
 	if err != nil {
@@ -225,7 +237,7 @@ func run(req request) (out result) {
 		if !ok {
 			return result{
 				Status: "inconclusive", LatencyMS: int64Ptr(time.Since(started).Milliseconds()),
-				Details: "INCONCLUSIVE: proxied HTTPS 204 was not confirmed. " + details,
+				Details: "INCONCLUSIVE: proxied HTTPS 204 was not confirmed. " + socksDetails + "; " + details,
 				TestCore: "hiddify-core", CoreRevision: coreRevision,
 			}
 		}
@@ -235,11 +247,11 @@ func run(req request) (out result) {
 			return result{
 				Status: "inconclusive", LatencyMS: int64Ptr(time.Since(started).Milliseconds()),
 				ProbeLatencyMS: probeLatency,
-				Details: "INCONCLUSIVE: HTTPS 204 succeeded but 8 KiB transfer failed. " + bodyDetails,
+				Details: "INCONCLUSIVE: HTTPS 204 succeeded but 8 KiB transfer failed. " + socksDetails + "; " + bodyDetails,
 				TestCore: "hiddify-core", CoreRevision: coreRevision,
 			}
 		}
-		healthDetails = details + "; " + bodyDetails
+		healthDetails = socksDetails + "; " + details + "; " + bodyDetails
 		if req.Stage == "health" {
 			return result{
 				Status: "pass", LatencyMS: int64Ptr(time.Since(started).Milliseconds()),
@@ -373,6 +385,22 @@ func proxyHTTPClient(address string) *http.Client {
 	}
 }
 
+func verifySOCKS5(proxyAddress string) (bool, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := dialSOCKS5(ctx, proxyAddress, "203.0.113.1:443")
+	if err == nil {
+		_ = conn.Close()
+		return true, "SOCKS5_HANDSHAKE=PASS"
+	}
+	if strings.Contains(err.Error(), "SOCKS5 CONNECT failed") {
+		// The SOCKS server accepted the greeting and returned a valid CONNECT
+		// failure for the reserved TEST-NET address; the local SOCKS protocol works.
+		return true, "SOCKS5_HANDSHAKE=PASS; remote CONNECT rejected as expected"
+	}
+	return false, err.Error()
+}
+
 func dialSOCKS5(ctx context.Context, proxyAddress, target string) (net.Conn, error) {
 	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", proxyAddress)
 	if err != nil {
@@ -388,7 +416,7 @@ func dialSOCKS5(ctx context.Context, proxyAddress, target string) (net.Conn, err
 	}
 	greeting := make([]byte, 2)
 	if _, err := io.ReadFull(conn, greeting); err != nil {
-		return fail(err)
+		return fail(fmt.Errorf("SOCKS5 greeting read: %w", err))
 	}
 	if greeting[0] != 0x05 || greeting[1] != 0x00 {
 		return fail(fmt.Errorf("SOCKS5 proxy rejected no-auth negotiation: %x", greeting))
@@ -427,7 +455,7 @@ func dialSOCKS5(ctx context.Context, proxyAddress, target string) (net.Conn, err
 
 	reply := make([]byte, 4)
 	if _, err := io.ReadFull(conn, reply); err != nil {
-		return fail(err)
+		return fail(fmt.Errorf("SOCKS5 CONNECT reply read: %w", err))
 	}
 	if reply[0] != 0x05 || reply[1] != 0x00 {
 		return fail(fmt.Errorf("SOCKS5 CONNECT failed: %x", reply))
