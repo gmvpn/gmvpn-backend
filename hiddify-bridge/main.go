@@ -120,7 +120,7 @@ func run(req request) (out result) {
 		return failure("Hiddify Core setup failed: "+err.Error(), false)
 	}
 	defer func() {
-		if _, closeErr := hcore.Close(mode); closeErr != nil {
+		if closeErr := hcore.Close(mode); closeErr != nil {
 			fmt.Fprintln(os.Stderr, "Hiddify Core close:", closeErr)
 		}
 	}()
