@@ -46,7 +46,7 @@ class SubscriptionPublisherTests(unittest.TestCase):
         self.assertEqual(body["branch"], "gh-pages")
         self.assertEqual(get.call_count, 2)
 
-    def test_empty_xray_pool_clears_previous_subscription(self):
+    def test_empty_backend_core_pool_clears_previous_subscription(self):
         database = SimpleNamespace(get_ranked_subscription_configs=lambda limit: [])
         settings = SimpleNamespace(github_token="test-token")
         publisher = GitHubSubscriptionPublisher(settings, database)
