@@ -107,7 +107,8 @@ jobs:
           assert result["core_revision"] == "aabc19ac44a7137f9f809ca781a1a086116dd999", result
           assert result["test_core"] == "hiddify-core", result
           assert "DownloadTest" in result["details"] or "HIDDIFY_DOWNLOAD_TEST=" in result["details"], result
-          assert result["diagnostics"]["download_test"]["rpc"] == "DownloadTest", result
+          phases = result["diagnostics"]["phases"]
+          assert any(phase["name"] == "download_test_rpc" for phase in phases), result
           print("Hiddify Core official DownloadTest RPC smoke test passed")
           PY
 
