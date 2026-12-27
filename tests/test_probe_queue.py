@@ -135,6 +135,33 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         candidates = self.database.get_probe_candidates(limit=10)
         self.assertEqual([item["link_hash"] for item in candidates], [second])
 
+    def test_reconciling_queue_state_clears_stale_claim_owner(self):
+        link_hash = self.add_pass_config("vless://requeued@example.com:443")
+        self.database.save_probe_job("requeued-job", link_hash, 301)
+        self.database.update_probe_job("requeued-job", "claimed", "old-phone")
+
+        self.assertTrue(
+            self.database.reconcile_probe_job_state("requeued-job", "queued", None)
+        )
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT status,probe_id FROM probe_jobs WHERE job_id='requeued-job'"
+            ).fetchone()
+        self.assertEqual((row["status"], row["probe_id"]), ("queued", None))
+
+    def test_queue_reconciliation_does_not_downgrade_completed_job(self):
+        link_hash = self.add_pass_config("vless://completed@example.com:443")
+        self.database.save_probe_job("completed-job", link_hash, 302)
+        self.database.update_probe_job("completed-job", "completed", "phone-1")
+        self.assertFalse(
+            self.database.reconcile_probe_job_state("completed-job", "queued", None)
+        )
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT status,probe_id FROM probe_jobs WHERE job_id='completed-job'"
+            ).fetchone()
+        self.assertEqual((row["status"], row["probe_id"]), ("completed", "phone-1"))
+
     def test_orphaned_pre_publish_jobs_expire_and_release_candidate(self):
         link_hash = self.add_pass_config("vless://orphan@example.com:443")
         created = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat().replace("+00:00", "Z")
@@ -915,6 +942,51 @@ class ProbeGitHubQueueTests(unittest.TestCase):
             datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")),
             original + timedelta(seconds=1),
         )
+
+    def test_open_queued_issue_repairs_stale_sqlite_claim(self):
+        link = "vless://queue-reconcile@example.com:443"
+        link_hash = self.add_pass_config(link)
+        self.database.save_probe_job("queue-reconcile-job", link_hash, 903)
+        self.database.update_probe_job("queue-reconcile-job", "claimed", "stale-phone")
+        payload = {
+            "schema_version": 1,
+            "job_id": "queue-reconcile-job",
+            "link_hash": link_hash,
+            "config_link": link,
+            "protocol": "vless",
+            "required_tests": ["HEALTH", "SPEED"],
+        }
+        issue = {
+            "number": 903,
+            "state": "open",
+            "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "labels": [{"name": JOB_LABEL}, {"name": QUEUE_LABEL}],
+            "body": "<!-- GMVPN_PROBE_JOB " + json.dumps(payload) + " -->",
+        }
+        queue = ProbeGitHubQueue(
+            self.database, repository="gmvpn/gmvpn-backend", token="test-token"
+        )
+
+        def fake_request(method, path, **kwargs):
+            if method == "GET" and path == "/labels":
+                return [{"name": QUEUE_LABEL}, {"name": CLAIMED_LABEL},
+                        {"name": COMPLETED_LABEL}, {"name": JOB_LABEL}]
+            if method == "GET" and path == "/issues":
+                labels = kwargs.get("params", {}).get("labels")
+                if labels == QUEUE_LABEL:
+                    return [issue]
+                return []
+            return []
+
+        with patch.object(queue, "_request", side_effect=fake_request):
+            queue.sync_claims_and_results()
+
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT status,probe_id FROM probe_jobs WHERE job_id='queue-reconcile-job'"
+            ).fetchone()
+        self.assertEqual((row["status"], row["probe_id"]), ("queued", None))
 
     def test_enqueue_persists_job_before_posting_issue(self):
         link = "vless://race@example.com:443"
