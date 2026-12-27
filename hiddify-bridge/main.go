@@ -131,7 +131,7 @@ func run(req request) (out result) {
 	client := hcore.NewCoreClient(conn)
 
 	settingsCtx, settingsCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	settingsJSON := fmt.Sprintf(`{"enable-clash-api":false,"block-ads":false,"region":"other","log-file":"/dev/null","enable-tun":false,"enable-tun-service":false,"set-system-proxy":false,"mixed-port":%d,"tproxy-port":0,"direct-port":0,"redirect-port":0}`, mixedPort)
+	settingsJSON := fmt.Sprintf(`{"enable-clash-api":false,"block-ads":false,"region":"other","default-proxy":"first","log-file":"/dev/null","enable-tun":false,"enable-tun-service":false,"set-system-proxy":false,"mixed-port":%d,"tproxy-port":0,"direct-port":0,"redirect-port":0}`, mixedPort)
 	settingsResponse, settingsErr := client.ChangeHiddifySettings(settingsCtx, &hcore.ChangeHiddifySettingsRequest{
 		HiddifySettingsJson: settingsJSON,
 	})
@@ -520,6 +520,8 @@ func checkSmallTransfer(client *http.Client) (bool, string) {
 	var failures []string
 	for _, item := range targets {
 		req, _ := http.NewRequest(http.MethodGet, item.url, nil)
+		req.Header.Set("Accept-Encoding", "identity")
+		req.Header.Set("Cache-Control", "no-cache")
 		if item.rangeHeader != "" {
 			req.Header.Set("Range", item.rangeHeader)
 		}
