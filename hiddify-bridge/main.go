@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -360,17 +359,101 @@ func findOutbound(snapshot *hcore.OutboundGroupList, tag string) *hcore.Outbound
 }
 
 func proxyHTTPClient(address string) *http.Client {
-	proxy, _ := url.Parse("http://" + address)
 	return &http.Client{
 		Timeout: 12 * time.Second,
 		Transport: &http.Transport{
-			Proxy: http.ProxyURL(proxy),
+			// Match the Backend's existing socks5h requests: domain names are
+			// resolved by the proxy/Core, not by the runner's direct resolver.
+			DialContext: func(ctx context.Context, network, target string) (net.Conn, error) {
+				return dialSOCKS5(ctx, address, target)
+			},
 			ForceAttemptHTTP2: false,
 		},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
+}
+
+func dialSOCKS5(ctx context.Context, proxyAddress, target string) (net.Conn, error) {
+	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", proxyAddress)
+	if err != nil {
+		return nil, err
+	}
+	fail := func(err error) (net.Conn, error) {
+		_ = conn.Close()
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
+	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		return fail(err)
+	}
+	greeting := make([]byte, 2)
+	if _, err := io.ReadFull(conn, greeting); err != nil {
+		return fail(err)
+	}
+	if greeting[0] != 0x05 || greeting[1] != 0x00 {
+		return fail(fmt.Errorf("SOCKS5 proxy rejected no-auth negotiation: %x", greeting))
+	}
+
+	host, portText, err := net.SplitHostPort(target)
+	if err != nil {
+		return fail(err)
+	}
+	portNumber, err := net.LookupPort("tcp", portText)
+	if err != nil {
+		return fail(err)
+	}
+	request := []byte{0x05, 0x01, 0x00}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			request = append(request, 0x01)
+			request = append(request, ip4...)
+		} else {
+			request = append(request, 0x04)
+			request = append(request, ip.To16()...)
+		}
+	} else {
+		if len(host) == 0 || len(host) > 255 {
+			return fail(fmt.Errorf("invalid SOCKS5 domain length"))
+		}
+		request = append(request, 0x03, byte(len(host)))
+		request = append(request, []byte(host)...)
+	}
+	var portBytes [2]byte
+	binary.BigEndian.PutUint16(portBytes[:], uint16(portNumber))
+	request = append(request, portBytes[:]...)
+	if _, err := conn.Write(request); err != nil {
+		return fail(err)
+	}
+
+	reply := make([]byte, 4)
+	if _, err := io.ReadFull(conn, reply); err != nil {
+		return fail(err)
+	}
+	if reply[0] != 0x05 || reply[1] != 0x00 {
+		return fail(fmt.Errorf("SOCKS5 CONNECT failed: %x", reply))
+	}
+	var boundLength int
+	switch reply[3] {
+	case 0x01:
+		boundLength = 4
+	case 0x04:
+		boundLength = 16
+	case 0x03:
+		domainLength := []byte{0}
+		if _, err := io.ReadFull(conn, domainLength); err != nil {
+			return fail(err)
+		}
+		boundLength = int(domainLength[0])
+	default:
+		return fail(fmt.Errorf("SOCKS5 proxy returned invalid address type %d", reply[3]))
+	}
+	if _, err := io.CopyN(io.Discard, conn, int64(boundLength+2)); err != nil {
+		return fail(err)
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn, nil
 }
 
 func checkHTTPS204(client *http.Client) (bool, int64, string) {
