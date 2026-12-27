@@ -1,12 +1,79 @@
+import sqlite3
 import tempfile
 import threading
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
 from app.db import Database
+
+
+class SchedulerLeaseRecoveryTests(unittest.TestCase):
+    def make_connection(self, started_at):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute("""
+            CREATE TABLE scheduler_state(
+                id INTEGER PRIMARY KEY,
+                last_run_started_at TEXT,
+                last_test_finished_at TEXT,
+                next_run_at TEXT,
+                run_status TEXT NOT NULL
+            )
+        """)
+        conn.execute(
+            "INSERT INTO scheduler_state(id,last_run_started_at,run_status) VALUES(1,?,'running')",
+            (started_at,),
+        )
+        return conn
+
+    def test_recent_running_lease_is_not_recovered(self):
+        from check_schedule import recover_stale_running_lease
+
+        now = datetime.now(timezone.utc)
+        started = (now - timedelta(hours=5, minutes=59)).isoformat().replace("+00:00", "Z")
+        conn = self.make_connection(started)
+        try:
+            self.assertFalse(recover_stale_running_lease(conn, now=now))
+            self.assertEqual(
+                conn.execute("SELECT run_status FROM scheduler_state WHERE id=1").fetchone()[0],
+                "running",
+            )
+        finally:
+            conn.close()
+
+    def test_lease_beyond_github_hard_timeout_is_recovered_with_short_backoff(self):
+        from check_schedule import recover_stale_running_lease
+
+        now = datetime.now(timezone.utc)
+        started = (now - timedelta(hours=6, minutes=11)).isoformat().replace("+00:00", "Z")
+        conn = self.make_connection(started)
+        try:
+            self.assertTrue(recover_stale_running_lease(conn, now=now))
+            row = conn.execute(
+                "SELECT run_status,next_run_at FROM scheduler_state WHERE id=1"
+            ).fetchone()
+            self.assertEqual(row["run_status"], "failed")
+            next_run = datetime.fromisoformat(row["next_run_at"].replace("Z", "+00:00"))
+            self.assertGreater(next_run, now)
+            self.assertLessEqual(next_run, now + timedelta(minutes=16))
+        finally:
+            conn.close()
+
+    def test_running_lease_without_timestamp_is_not_stolen(self):
+        from check_schedule import recover_stale_running_lease
+
+        conn = self.make_connection(None)
+        try:
+            self.assertFalse(recover_stale_running_lease(conn))
+            self.assertEqual(
+                conn.execute("SELECT run_status FROM scheduler_state WHERE id=1").fetchone()[0],
+                "running",
+            )
+        finally:
+            conn.close()
 
 
 class SchedulerSerializationTests(unittest.TestCase):
