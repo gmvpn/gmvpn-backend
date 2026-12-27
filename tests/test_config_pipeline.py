@@ -715,7 +715,7 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertEqual(speed, 250.0)
         self.assertIn("Cloudflare", details)
         download.assert_called_once()
-        self.assertEqual(download.call_args.kwargs["expected_bytes"], 256 * 1024)
+        self.assertEqual(download.call_args.kwargs["expected_bytes"], 512 * 1024)
 
     def test_speed_download_tries_second_endpoint_after_first_failure(self):
         with patch.object(
@@ -734,11 +734,11 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertEqual(download.call_count, 2)
         self.assertEqual(
             download.call_args_list[0].kwargs["expected_bytes"],
-            256 * 1024,
+            512 * 1024,
         )
         self.assertEqual(
             download.call_args_list[1].kwargs["expected_bytes"],
-            256 * 1024,
+            512 * 1024,
         )
 
     def test_slow_but_complete_speed_sample_is_not_rejected(self):

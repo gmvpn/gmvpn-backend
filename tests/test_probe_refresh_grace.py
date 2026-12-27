@@ -54,11 +54,11 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
                     speed_kbps,speed_bytes,network_json,submitted_at
                 ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
                 (job_id, link_hash, "probe-test", "FAIL", health_status, speed_status,
-                 speed_kbps, 262144 if speed_status == "PASS" else 0, network_json, submitted),
+                 speed_kbps, 524288 if speed_status == "PASS" else 0, network_json, submitted),
             )
         return link
 
-    def test_recent_speed_pass_and_over_20_kbps_are_both_required(self):
+    def test_recent_speed_pass_and_over_40_kbps_are_both_required(self):
         pass_zero = self.add_probe("pass-zero", "PASS", 0)
         fail_positive = self.add_probe("fail-positive", "FAIL", 0.25)
         inconclusive_positive = self.add_probe("inconclusive-positive", "INCONCLUSIVE", 1.5)

@@ -41,7 +41,7 @@ class ConfigStatsTests(unittest.TestCase):
             "health_status": "PASS",
             "speed_status": "PASS",
             "speed_kbps": 250.0,
-            "speed_bytes": 262144,
+            "speed_bytes": 524288,
             "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
             "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
@@ -176,6 +176,16 @@ class ConfigStatsTests(unittest.TestCase):
         self.assertEqual(remaining, 2)
 
 
+    def test_hiddify_core_pass_is_available_to_legacy_publisher(self):
+        link_hash = self.add_config("fixture://hiddify-publisher")
+        self.database.mark_config_result(
+            link_hash, "pass", details="Hiddify Core PASS", test_core="hiddify-core"
+        )
+        self.assertEqual(
+            self.database.get_publish_candidates(),
+            ["fixture://hiddify-publisher"],
+        )
+
     def test_ranked_subscription_uses_only_recent_probe_download_results(self):
         slow_hash = self.add_config("fixture://slow")
         fast_hash = self.add_config("fixture://fast")
@@ -208,7 +218,7 @@ class ConfigStatsTests(unittest.TestCase):
         self.assertEqual(self.database.get_probe_candidates(), [])
         self.assertEqual(self.database.get_ranked_subscription_configs(), [])
 
-    def test_subscription_ignores_legacy_non_xray_pass_results(self):
+    def test_subscription_ignores_legacy_unsupported_core_pass_results(self):
         link_hash = self.add_config("fixture://legacy-core")
         self.database.mark_config_result(
             link_hash, "pass", probe_latency_ms=10, download_speed_kbps=500,

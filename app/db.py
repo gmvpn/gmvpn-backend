@@ -181,7 +181,7 @@ class Database:
                     UPDATE config_checks
                     SET test_core=COALESCE((
                         SELECT CASE
-                            WHEN r.last_test_core IN ('sing-box','xray') THEN r.last_test_core
+                            WHEN r.last_test_core IN ('hiddify-core','sing-box','xray') THEN r.last_test_core
                             ELSE config_checks.test_core
                         END
                         FROM raw_configs r
@@ -654,7 +654,7 @@ class Database:
                        c.test_core AS backend_test_core
                 FROM raw_configs r
                 JOIN latest_check c ON c.link_hash=r.link_hash AND c.rn=1 AND c.status='pass'
-                AND c.test_core IN ('sing-box','xray')
+                AND c.test_core IN ('hiddify-core','sing-box','xray')
                 LEFT JOIN latest_probe p ON p.link_hash=r.link_hash AND p.rn=1
                 WHERE r.is_active=1 AND r.last_status='pass'
                   AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
@@ -809,8 +809,9 @@ class Database:
             raise ValueError("Unsupported overall Probe verdict")
         if health not in allowed | {"SKIPPED"}:
             raise ValueError("Unsupported Health Probe verdict")
-        # New clients skip Health and report the overall verdict from Speed.
-        # Retain the former Health-led validation for older installed clients.
+        # Health-skipped clients use a Speed-led overall verdict. Clients that
+        # report Health preserve it as overall_status, while Speed is independent
+        # and may PASS/FAIL/INCONCLUSIVE regardless of the Health result.
         if health == "SKIPPED":
             if speed not in allowed:
                 raise ValueError("Unsupported Speed Probe verdict when Health is skipped")
@@ -818,11 +819,9 @@ class Database:
                 raise ValueError("Overall Probe verdict must match the Speed verdict when Health is skipped")
         else:
             if speed not in allowed | {"SKIPPED"}:
-                raise ValueError("Unsupported legacy Speed Probe verdict")
+                raise ValueError("Unsupported Speed Probe verdict")
             if overall != health:
-                raise ValueError("Legacy overall Probe verdict must preserve the Health verdict")
-            if (health == "PASS" and speed == "SKIPPED") or (health != "PASS" and speed != "SKIPPED"):
-                raise ValueError("Legacy Speed verdict must follow the Health-gated test contract")
+                raise ValueError("Overall Probe verdict must preserve the Health verdict")
 
         for key in ("speed_kbps","direct_speed_kbps"):
             value=result.get(key)
@@ -837,8 +836,8 @@ class Database:
             isinstance(speed_bytes,bool) or not isinstance(speed_bytes,int) or speed_bytes < 0
         ):
             raise ValueError("Probe result field speed_bytes must be a non-negative integer or null")
-        if health == "SKIPPED" and speed == "PASS" and (speed_bytes is None or speed_bytes <= 0):
-            raise ValueError("A passing speed-only Probe result must record positive proxy download bytes")
+        if speed == "PASS" and (speed_bytes is None or speed_bytes <= 0):
+            raise ValueError("A passing Probe Speed result must record positive proxy download bytes")
         for key in ("health_ttfb_ms","speed_ttfb_ms","duration_ms"):
             value=result.get(key)
             if value is not None and (
@@ -1026,7 +1025,7 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("""
                 SELECT r.link FROM raw_configs r
-                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='sing-box'
+                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core IN ('hiddify-core','sing-box','xray')
                   AND EXISTS(
                     SELECT 1 FROM config_checks c
                     WHERE c.link_hash=r.link_hash AND c.status='pass'
@@ -1088,8 +1087,8 @@ class Database:
 
         Every Probe requirement is checked against the same newest row:
         Speed PASS, positive proxy download bytes, proxy speed strictly above
-        40 KB/s, and age <=24 hours. Health is not an acceptance criterion;
-        current Probe clients mark it SKIPPED. The newest Backend check must
+        40 KB/s, at least 512 KiB transferred, and age <=24 hours. Health is diagnostic only;
+        Health may fail while Speed passes independently. The newest Backend check must
         independently be PASS and age <=24 hours. Direct-network diagnostic
         speed is never used for publication.
         The optional limit parameter is accepted for older callers but ignored:
@@ -1129,11 +1128,11 @@ class Database:
                 WHERE r.is_active=1
                   AND r.last_status='pass'
                   AND b.status='pass'
-                  AND b.test_core IN ('sing-box','xray')
+                  AND b.test_core IN ('hiddify-core','sing-box','xray')
                   AND b.checked_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.speed_status='PASS'
-                  AND p.speed_bytes > 0
+                  AND p.speed_bytes >= 524288
                   AND p.speed_kbps > 40
                 ORDER BY p.speed_kbps DESC,r.id ASC
             """).fetchall()

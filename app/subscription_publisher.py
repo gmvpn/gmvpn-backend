@@ -81,11 +81,11 @@ class GitHubSubscriptionPublisher:
             if not decoded or len(decoded) != len(set(decoded)):
                 raise ValueError("Subscription validation failed")
         else:
-            # Fail closed during the Xray migration: a feed from a previous core
-            # must not remain publicly active when no Xray-verified configs exist.
+            # Fail closed when no fresh Backend-core verification exists: a feed from a previous core
+            # must not remain publicly active when no Backend-core-verified configs exist.
             payload = b""
             decoded = []
-            print("No fresh Xray and mobile Probe-verified configs; the public subscription will be cleared")
+            print("No fresh Backend-core and mobile Probe-verified configs; the public subscription will be cleared")
 
         headers = self._headers()
         self._ensure_branch(headers)
@@ -104,7 +104,7 @@ class GitHubSubscriptionPublisher:
             current.raise_for_status()
 
         body = {
-            "message": (f"Publish ranked Xray and Probe-verified subscription ({len(decoded)} configs)" if decoded else "Clear subscription: no fresh Xray and Probe-verified configs"),
+            "message": (f"Publish ranked Backend-core and Probe-verified subscription ({len(decoded)} configs)" if decoded else "Clear subscription: no fresh Backend-core and Probe-verified configs"),
             "content": payload.decode("ascii"),
             "branch": self.branch,
         }
@@ -115,5 +115,5 @@ class GitHubSubscriptionPublisher:
         response.raise_for_status()
         commit_sha = response.json()["commit"]["sha"]
         action = "Published" if decoded else "Cleared"
-        print(f"{action} subscription ({len(decoded)} Xray and direct-network Probe-verified configs) at {self.repository}/{self.branch}/{self.path}")
+        print(f"{action} subscription ({len(decoded)} Backend-core and mobile Probe-verified configs) at {self.repository}/{self.branch}/{self.path}")
         return commit_sha

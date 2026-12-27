@@ -83,7 +83,7 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             "health_status": health,
             "speed_status": speed if health == "PASS" else "SKIPPED",
             "speed_kbps": 250.5 if speed == "PASS" else None,
-            "speed_bytes": 262144 if speed == "PASS" else 0,
+            "speed_bytes": 524288 if speed == "PASS" else 0,
             "direct_speed_kbps": 1200.0,
             "health_ttfb_ms": 180,
             "speed_ttfb_ms": 210 if health == "PASS" else None,
@@ -126,6 +126,18 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         candidates = self.database.get_probe_candidates(limit=10)
         self.assertEqual([item["link_hash"] for item in candidates], [link_hash])
         self.assertEqual(candidates[0]["backend_test_core"], "xray")
+
+    def test_hiddify_core_pass_configs_are_selected_for_probe_queue(self):
+        link_hash = self.database.insert_or_update_config(
+            "vless://hiddify-core@example.com:443", "vless", "fixture", 10, None
+        )
+        self.database.mark_config_result(
+            link_hash, "pass", latency_ms=18, details="Hiddify Core runtime PASS",
+            test_core="hiddify-core",
+        )
+        candidates = self.database.get_probe_candidates(limit=10)
+        self.assertEqual([item["link_hash"] for item in candidates], [link_hash])
+        self.assertEqual(candidates[0]["backend_test_core"], "hiddify-core")
 
     def test_only_xray_pass_configs_without_active_or_completed_probe_jobs_are_selected(self):
         first = self.add_pass_config()
@@ -251,7 +263,7 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             "health_status": "PASS",
             "speed_status": "PASS",
             "speed_kbps": 250.5,
-            "speed_bytes": 262144,
+            "speed_bytes": 524288,
             "network": {
                 "transport": "WIFI",
                 "process_bound": True,
@@ -288,6 +300,53 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(tuple(row), ("PASS", "PASS", "FAIL"))
 
+    def test_legacy_256k_speed_pass_is_accepted_but_not_publishable(self):
+        link_hash = self.add_pass_config("vless://legacy-256k@example.com:443")
+        self.database.save_probe_job("job-legacy-256k", link_hash, 106)
+        self.database.update_probe_job("job-legacy-256k", "claimed", "phone-1")
+        result = {
+            "schema_version": 1,
+            "job_id": "job-legacy-256k",
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": "PASS",
+            "health_status": "PASS",
+            "speed_status": "PASS",
+            "speed_kbps": 80.0,
+            "speed_bytes": 262144,
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        # Older installed Probe builds remain able to complete queue jobs, but
+        # their 256 KiB result cannot satisfy the new 512 KiB publication gate.
+        self.assertTrue(self.database.save_probe_result("job-legacy-256k", link_hash, result))
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+
+    def test_health_failure_does_not_reject_independent_speed_pass(self):
+        link_hash = self.add_pass_config("vless://health-fail-speed-pass@example.com:443")
+        self.database.save_probe_job("job-health-fail-speed-pass", link_hash, 105)
+        self.database.update_probe_job("job-health-fail-speed-pass", "claimed", "phone-1")
+        result = {
+            "schema_version": 1,
+            "job_id": "job-health-fail-speed-pass",
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": "FAIL",
+            "health_status": "FAIL",
+            "speed_status": "PASS",
+            "speed_kbps": 80.0,
+            "speed_bytes": 524288,
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        self.assertTrue(self.database.save_probe_result("job-health-fail-speed-pass", link_hash, result))
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT overall_status,health_status,speed_status,speed_bytes FROM probe_results WHERE job_id=?",
+                ("job-health-fail-speed-pass",),
+            ).fetchone()
+        self.assertEqual(tuple(row), ("FAIL", "FAIL", "PASS", 524288))
+
     def test_inconsistent_speed_only_overall_verdict_is_rejected(self):
         link_hash = self.add_pass_config()
         self.database.save_probe_job("job-invalid", link_hash, 103)
@@ -317,7 +376,7 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
                 """INSERT INTO probe_results(
                     job_id,link_hash,probe_id,overall_status,health_status,speed_status,
                     speed_kbps,speed_bytes,submitted_at
-                ) VALUES('job-speed-qualifies',?,'phone-1','PASS','PASS','PASS',55,262144,?)""",
+                ) VALUES('job-speed-qualifies',?,'phone-1','PASS','PASS','PASS',55,524288,?)""",
                 (link_hash, older),
             )
         # An older PASS cannot combine with the latest failed Speed result.
@@ -325,7 +384,7 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         with self.database.connect() as conn:
             conn.execute(
                 """UPDATE probe_results SET speed_status='PASS',speed_kbps=50,
-                   speed_bytes=262144 WHERE job_id='job-speed-fail-positive'"""
+                   speed_bytes=524288 WHERE job_id='job-speed-fail-positive'"""
             )
         # Publication succeeds only after the latest single result itself meets every gate.
         self.assertEqual(self.database.get_ranked_subscription_configs(), [
@@ -381,6 +440,7 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
                 "status": "PASS",
                 "health_status": "PASS",
                 "speed_status": "PASS",
+                "speed_bytes": 524288,
                 "network": {
                     "transport": transport,
                     "process_bound": True,
@@ -403,6 +463,7 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             "status": "PASS",
             "health_status": "PASS",
             "speed_status": "PASS",
+            "speed_bytes": 524288,
             "network": {
                 "transport": "WIFI",
                 "process_bound": True,
@@ -427,6 +488,7 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             "health_status": "PASS",
             "speed_status": "PASS",
             "speed_kbps": 250.5,
+            "speed_bytes": 524288,
             "direct_speed_kbps": 1200.0,
             "health_ttfb_ms": 180,
             "speed_ttfb_ms": 210,

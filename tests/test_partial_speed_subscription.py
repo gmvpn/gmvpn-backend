@@ -17,18 +17,19 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
             now=datetime.now(timezone.utc)
             cases=[
                 ("latest-all-pass",[{"health":"SKIPPED","speed":"PASS","kbps":60.0,"bytes":524289}],[("pass",0)],True),
-                ("split-pass-fast",[{"health":"PASS","speed":"PASS","kbps":10.0,"bytes":262144},{"health":"PASS","speed":"FAIL","kbps":90.0,"bytes":0}],[("pass",0)],False),
-                ("latest-health-fail",[{"health":"PASS","speed":"PASS","kbps":80.0,"bytes":262144},{"health":"FAIL","speed":"SKIPPED","kbps":None,"bytes":0}],[("pass",0)],False),
-                ("latest-speed-fail",[{"health":"PASS","speed":"PASS","kbps":80.0,"bytes":262144},{"health":"PASS","speed":"FAIL","kbps":80.0,"bytes":0}],[("pass",0)],False),
-                ("partial-bytes",[{"health":"PASS","speed":"PASS","kbps":80.0,"bytes":262143}],[("pass",0)],True),
-                ("at-threshold",[{"health":"PASS","speed":"PASS","kbps":40.0,"bytes":262144}],[("pass",0)],False),
-                ("above-threshold",[{"health":"PASS","speed":"PASS","kbps":40.1,"bytes":262144}],[("pass",0)],True),
+                ("split-pass-fast",[{"health":"PASS","speed":"PASS","kbps":10.0,"bytes":524288},{"health":"PASS","speed":"FAIL","kbps":90.0,"bytes":0}],[("pass",0)],False),
+                ("latest-health-fail",[{"health":"PASS","speed":"PASS","kbps":80.0,"bytes":524288},{"health":"FAIL","speed":"SKIPPED","kbps":None,"bytes":0}],[("pass",0)],False),
+                ("health-fail-speed-pass",[{"health":"FAIL","speed":"PASS","kbps":80.0,"bytes":524288}],[("pass",0)],True),
+                ("latest-speed-fail",[{"health":"PASS","speed":"PASS","kbps":80.0,"bytes":524288},{"health":"PASS","speed":"FAIL","kbps":80.0,"bytes":0}],[("pass",0)],False),
+                ("below-512k",[{"health":"PASS","speed":"PASS","kbps":80.0,"bytes":524287}],[("pass",0)],False),
+                ("at-threshold",[{"health":"PASS","speed":"PASS","kbps":40.0,"bytes":524288}],[("pass",0)],False),
+                ("above-threshold",[{"health":"PASS","speed":"PASS","kbps":40.1,"bytes":524288}],[("pass",0)],True),
                 ("direct-speed-only",[{"health":"PASS","speed":"FAIL","kbps":0.0,"bytes":0,"direct":900.0}],[("pass",0)],False),
                 ("missing-byte-count",[{"health":"PASS","speed":"PASS","kbps":90.0,"bytes":None}],[("pass",0)],False),
-                ("stale-probe",[{"health":"PASS","speed":"PASS","kbps":90.0,"bytes":262144,"age_hours":25}],[("pass",0)],False),
-                ("backend-fail-latest",[{"health":"PASS","speed":"PASS","kbps":90.0,"bytes":262144}],[("pass",0),("fail",0)],False),
-                ("backend-inconclusive-latest",[{"health":"PASS","speed":"PASS","kbps":90.0,"bytes":262144}],[("pass",0),("inconclusive",0)],False),
-                ("stale-backend",[{"health":"PASS","speed":"PASS","kbps":90.0,"bytes":262144}],[("pass",25)],False),
+                ("stale-probe",[{"health":"PASS","speed":"PASS","kbps":90.0,"bytes":524288,"age_hours":25}],[("pass",0)],False),
+                ("backend-fail-latest",[{"health":"PASS","speed":"PASS","kbps":90.0,"bytes":524288}],[("pass",0),("fail",0)],False),
+                ("backend-inconclusive-latest",[{"health":"PASS","speed":"PASS","kbps":90.0,"bytes":524288}],[("pass",0),("inconclusive",0)],False),
+                ("stale-backend",[{"health":"PASS","speed":"PASS","kbps":90.0,"bytes":524288}],[("pass",25)],False),
             ]
             for index,(name,probe_rows,backend_rows,expected) in enumerate(cases):
                 link=f"vless://{name}@example.com:443"
@@ -54,6 +55,30 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
             for name,_probes,_backends,expected in cases:
                 self.assertEqual(f"vless://{name}@example.com:443" in published,expected,name)
 
+    def test_hiddify_core_is_eligible_when_independent_speed_passes(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            settings=Settings(telegram_api_id=0,telegram_api_hash="",telegram_session="",
+                sqlite_path=str(Path(temp_dir)/"backend.sqlite3"))
+            database=Database(settings)
+            database.init_schema()
+            now=datetime.now(timezone.utc)
+            stamp=(now-timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            link="vless://hiddify-core@example.com:443"
+            link_hash=database.insert_or_update_config(link,"vless","unit-test",1,now)
+            with database.connect() as conn:
+                conn.execute("""INSERT INTO config_checks(link_hash,status,details,checked_at,test_core)
+                    VALUES(?,'pass','unit-test',?,'hiddify-core')""",(link_hash,stamp))
+                conn.execute("""INSERT INTO probe_jobs(job_id,link_hash,status,created_at,updated_at,probe_id)
+                    VALUES('hiddify-job',?,'completed',?,?,?)""",(link_hash,stamp,stamp,"probe-test"))
+                # Health failure remains diagnostic; a completed Speed PASS is
+                # independently sufficient for Probe publication policy.
+                conn.execute("""INSERT INTO probe_results(job_id,link_hash,probe_id,overall_status,
+                    health_status,speed_status,speed_kbps,speed_bytes,submitted_at)
+                    VALUES('hiddify-job',?,'probe-test','FAIL','FAIL','PASS',80.0,524288,?)""",
+                    (link_hash,stamp))
+                conn.execute("UPDATE raw_configs SET last_status='pass' WHERE link_hash=?",(link_hash,))
+            self.assertEqual(database.get_ranked_subscription_configs(),[link])
+
     def test_subscription_has_no_fixed_result_limit(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             settings=Settings(telegram_api_id=0,telegram_api_hash="",telegram_session="",
@@ -75,7 +100,7 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
                         VALUES(?,?,'completed',?,?,?)""",(job_id,link_hash,stamp,stamp,"probe-test"))
                     conn.execute("""INSERT INTO probe_results(job_id,link_hash,probe_id,overall_status,
                         health_status,speed_status,speed_kbps,speed_bytes,submitted_at)
-                        VALUES(?,?,?,'PASS','PASS','PASS',60,262144,?)""",(job_id,link_hash,"probe-test",stamp))
+                        VALUES(?,?,?,'PASS','PASS','PASS',60,524288,?)""",(job_id,link_hash,"probe-test",stamp))
             self.assertEqual(len(database.get_ranked_subscription_configs()),525)
 
 
