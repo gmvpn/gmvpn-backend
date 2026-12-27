@@ -127,6 +127,18 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         self.assertEqual([item["link_hash"] for item in candidates], [link_hash])
         self.assertEqual(candidates[0]["backend_test_core"], "xray")
 
+    def test_hiddify_core_pass_configs_are_selected_for_probe_queue(self):
+        link_hash = self.database.insert_or_update_config(
+            "vless://hiddify-core@example.com:443", "vless", "fixture", 10, None
+        )
+        self.database.mark_config_result(
+            link_hash, "pass", latency_ms=18, details="Hiddify Core runtime PASS",
+            test_core="hiddify-core",
+        )
+        candidates = self.database.get_probe_candidates(limit=10)
+        self.assertEqual([item["link_hash"] for item in candidates], [link_hash])
+        self.assertEqual(candidates[0]["backend_test_core"], "hiddify-core")
+
     def test_only_xray_pass_configs_without_active_or_completed_probe_jobs_are_selected(self):
         first = self.add_pass_config()
         second = self.add_pass_config("vmess://fixture-two")
