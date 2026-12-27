@@ -4,6 +4,7 @@ import subprocess
 import json
 import urllib.error
 import urllib.request
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -133,8 +134,20 @@ def recover_stale_running_lease(conn, now=None, run_state_lookup=None):
         try:
             discovered_id, discovered_state = find_github_run_for_lease(row["last_run_started_at"])
         except Exception as exc:
-            print(f"⚠️ Legacy lease reconciliation unavailable; preserving lease: {exc}", flush=True)
-            return False
+            stale_after = MAX_BACKEND_RUNTIME + STALE_RUN_GRACE
+            if age > stale_after:
+                print(
+                    "⚠️ Legacy Actions lookup unavailable after the hard job limit; "
+                    f"using conservative timeout recovery: {exc}",
+                    flush=True,
+                )
+                status, conclusion = "completed", "legacy_hard_timeout"
+            else:
+                print(f"⚠️ Legacy lease reconciliation unavailable; preserving lease: {exc}", flush=True)
+                return False
+        else:
+            status = None
+            conclusion = None
         if discovered_id:
             run_id = discovered_id
             status, conclusion = discovered_state
