@@ -2169,15 +2169,7 @@ class ConfigTester:
                 + json.dumps(timeout_result, ensure_ascii=False, sort_keys=True, default=str),
                 flush=True,
             )
-            return {
-                **timeout_result,
-                "status": "inconclusive",
-                "latency_ms": None,
-                "probe_latency_ms": None,
-                "download_speed_kbps": None,
-                "test_duration_ms": elapsed_ms,
-                "details": message,
-            }
+            return timeout_result
         finally:
             receive_connection.close()
             if start_finished.is_set():
