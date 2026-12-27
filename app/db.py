@@ -654,7 +654,7 @@ class Database:
                        c.test_core AS backend_test_core
                 FROM raw_configs r
                 JOIN latest_check c ON c.link_hash=r.link_hash AND c.rn=1 AND c.status='pass'
-                AND c.test_core IN ('sing-box','xray')
+                AND c.test_core IN ('hiddify-core','sing-box','xray')
                 LEFT JOIN latest_probe p ON p.link_hash=r.link_hash AND p.rn=1
                 WHERE r.is_active=1 AND r.last_status='pass'
                   AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
@@ -1025,7 +1025,7 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("""
                 SELECT r.link FROM raw_configs r
-                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core='sing-box'
+                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core IN ('hiddify-core','sing-box','xray')
                   AND EXISTS(
                     SELECT 1 FROM config_checks c
                     WHERE c.link_hash=r.link_hash AND c.status='pass'
