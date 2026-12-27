@@ -58,7 +58,7 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
             )
         return link
 
-    def test_recent_speed_pass_and_over_20_kbps_are_both_required(self):
+    def test_recent_speed_pass_and_over_40_kbps_are_both_required(self):
         pass_zero = self.add_probe("pass-zero", "PASS", 0)
         fail_positive = self.add_probe("fail-positive", "FAIL", 0.25)
         inconclusive_positive = self.add_probe("inconclusive-positive", "INCONCLUSIVE", 1.5)
