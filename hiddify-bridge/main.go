@@ -609,10 +609,10 @@ func run(req request) (out result) {
 }
 
 var (
-	coreLogURIAuthRE = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\\s@]+@`)
-	coreLogConfigURIRE = regexp.MustCompile(`(?i)\\b(vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|wireguard)://[^\\s"'<>]+`)
-	coreLogSecretRE = regexp.MustCompile(`(?i)\\b(uuid|password|passwd|secret|token|private[_ -]?key)\\b\\s*[:=]\\s*[^,\\s]+`)
-	coreLogUUIDRE = regexp.MustCompile(`(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\b`)
+	coreLogURIAuthRE = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@`)
+	coreLogConfigURIRE = regexp.MustCompile(`(?i)\b(vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|wireguard)://[^\s"'<>]+`)
+	coreLogSecretRE = regexp.MustCompile(`(?i)\b(uuid|password|passwd|secret|token|private[_ -]?key)\b\s*[:=]\s*[^,\s]+`)
+	coreLogUUIDRE = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b`)
 )
 
 func sanitizeCoreLogMessage(message string) string {
