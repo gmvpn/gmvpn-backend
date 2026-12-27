@@ -1,5 +1,6 @@
 import hashlib
 import math
+import os
 import sqlite3
 import shutil
 from datetime import date, datetime, timedelta, timezone
@@ -247,9 +248,11 @@ class Database:
                         last_run_started_at TEXT,
                         last_test_finished_at TEXT,
                         next_run_at TEXT,
-                        run_status TEXT NOT NULL DEFAULT 'idle'
+                        run_status TEXT NOT NULL DEFAULT 'idle',
+                        github_run_id TEXT
                     )
                 """)
+                self._add_column(cur, "scheduler_state", "github_run_id", "TEXT")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_raw_configs_active_status ON raw_configs(is_active, last_status, last_seen DESC)")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_raw_configs_fail_streak ON raw_configs(fail_streak, is_active)")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_checks_link_time ON config_checks(link_hash, checked_at DESC, id DESC)")
@@ -1215,12 +1218,13 @@ class Database:
                     conn.rollback()
                     return False
             conn.execute("""
-                INSERT INTO scheduler_state(id,last_run_started_at,run_status)
-                VALUES(1,strftime('%Y-%m-%dT%H:%M:%fZ','now'),'running')
+                INSERT INTO scheduler_state(id,last_run_started_at,run_status,github_run_id)
+                VALUES(1,strftime('%Y-%m-%dT%H:%M:%fZ','now'),'running',?)
                 ON CONFLICT(id) DO UPDATE SET
                     last_run_started_at=excluded.last_run_started_at,
-                    run_status='running'
-            """)
+                    run_status='running',
+                    github_run_id=excluded.github_run_id
+            """, (os.getenv("GITHUB_RUN_ID") or None,))
             conn.commit()
             return True
 
@@ -1244,7 +1248,8 @@ class Database:
                 ON CONFLICT(id) DO UPDATE SET
                     last_test_finished_at=excluded.last_test_finished_at,
                     next_run_at=excluded.next_run_at,
-                    run_status=excluded.run_status
+                    run_status=excluded.run_status,
+                    github_run_id=NULL
             """, (status,))
 
     def recover_interrupted_run(self):
@@ -1253,6 +1258,7 @@ class Database:
             conn.execute("""
                 UPDATE scheduler_state
                 SET run_status='failed',
+                    github_run_id=NULL,
                     last_test_finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
                     next_run_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 hour')
                 WHERE id=1 AND run_status='running'

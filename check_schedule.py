@@ -1,6 +1,10 @@
 import os
 import sqlite3
 import subprocess
+import json
+import urllib.error
+import urllib.request
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -21,8 +25,74 @@ def _parse_utc(value):
         return None
 
 
-def recover_stale_running_lease(conn, now=None):
-    """Recover only a lease older than the maximum possible GitHub job lifetime."""
+def github_workflow_run_state(run_id):
+    """Return the authoritative state of the exact Actions run holding the lease."""
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    repository = os.getenv("GITHUB_REPOSITORY", "").strip()
+    if not token or not repository or not str(run_id).isdigit():
+        raise RuntimeError("Cannot verify scheduler lease: GitHub token/repository/run id unavailable")
+    url = f"https://api.github.com/repos/{repository}/actions/runs/{run_id}"
+    request = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError) as exc:
+        raise RuntimeError(f"Unable to verify GitHub Actions run {run_id}: {exc}") from exc
+    return payload.get("status"), payload.get("conclusion")
+
+
+def find_github_run_for_lease(started_at):
+    """Find a unique legacy run whose start time matches an old lease timestamp."""
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    repository = os.getenv("GITHUB_REPOSITORY", "").strip()
+    if not token or not repository:
+        raise RuntimeError("Cannot reconcile legacy lease without GitHub API credentials")
+    start = _parse_utc(started_at)
+    if start is None:
+        return None, None
+    day = start.date().isoformat()
+    query = urllib.parse.urlencode({"created": day, "per_page": 100})
+    url = f"https://api.github.com/repos/{repository}/actions/runs?{query}"
+    request = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError) as exc:
+        raise RuntimeError(f"Unable to discover legacy GitHub run: {exc}") from exc
+
+    matches = []
+    for run in payload.get("workflow_runs", []):
+        path = str(run.get("path") or "")
+        if not (path.endswith("/scheduled-backend.yml") or path.endswith("/probe-backend-wakeup.yml")):
+            continue
+        run_started = _parse_utc(run.get("run_started_at") or run.get("created_at"))
+        if run_started is not None and abs((run_started - start).total_seconds()) <= 600:
+            matches.append(run)
+    if len(matches) > 1:
+        raise RuntimeError(
+            "Multiple GitHub Actions runs match the legacy lease timestamp; "
+            "preserving the lease rather than guessing"
+        )
+    if not matches:
+        return None, None
+    match = matches[0]
+    return match.get("id"), (match.get("status"), match.get("conclusion"))
+
+
+def recover_stale_running_lease(conn, now=None, run_state_lookup=None):
+    """Recover a lease only after its exact GitHub Actions run is terminal.
+
+    Legacy leases without a stored run id retain the conservative hard-timeout
+    recovery path. API errors fail closed and never steal a possibly active lease.
+    """
     now = now or datetime.now(timezone.utc)
     columns = {
         item["name"] for item in conn.execute("PRAGMA table_info(scheduler_state)")
@@ -33,8 +103,11 @@ def recover_stale_running_lease(conn, now=None):
             flush=True,
         )
         return False
+    if "github_run_id" not in columns:
+        conn.execute("ALTER TABLE scheduler_state ADD COLUMN github_run_id TEXT")
+        conn.commit()
     row = conn.execute(
-        "SELECT run_status,last_run_started_at FROM scheduler_state WHERE id=1"
+        "SELECT * FROM scheduler_state WHERE id=1"
     ).fetchone()
     if not row or row["run_status"] != "running":
         return False
@@ -49,19 +122,66 @@ def recover_stale_running_lease(conn, now=None):
         return False
 
     age = now - started_at
-    stale_after = MAX_BACKEND_RUNTIME + STALE_RUN_GRACE
-    if age <= stale_after:
+    run_id = row["github_run_id"] if "github_run_id" in row.keys() else None
+    if run_id:
+        lookup = run_state_lookup or github_workflow_run_state
+        try:
+            status, conclusion = lookup(run_id)
+        except Exception as exc:
+            print(f"⚠️ GitHub run state unavailable; preserving lease run_id={run_id}: {exc}", flush=True)
+            return False
+    else:
+        try:
+            discovered_id, discovered_state = find_github_run_for_lease(row["last_run_started_at"])
+        except Exception as exc:
+            stale_after = MAX_BACKEND_RUNTIME + STALE_RUN_GRACE
+            if age > stale_after:
+                print(
+                    "⚠️ Legacy Actions lookup unavailable after the hard job limit; "
+                    f"using conservative timeout recovery: {exc}",
+                    flush=True,
+                )
+                status, conclusion = "completed", "legacy_hard_timeout"
+            else:
+                print(f"⚠️ Legacy lease reconciliation unavailable; preserving lease: {exc}", flush=True)
+                return False
+        else:
+            if discovered_id:
+                run_id = discovered_id
+                status, conclusion = discovered_state
+                print(f"Matched legacy scheduler lease to GitHub run_id={run_id}", flush=True)
+            else:
+                status = None
+                conclusion = None
+
+    if status is not None:
+        if status != "completed":
+            print(
+                f"⏳ Backend lease remains protected by GitHub run "
+                f"run_id={run_id} status={status!r}",
+                flush=True,
+            )
+            return False
         print(
-            "⏳ Backend lease remains protected "
-            f"age_seconds={max(0, int(age.total_seconds()))} "
-            f"stale_after_seconds={int(stale_after.total_seconds())}",
+            f"GitHub run is terminal; reconciling lease run_id={run_id} "
+            f"conclusion={conclusion!r}",
             flush=True,
         )
-        return False
+    else:
+        stale_after = MAX_BACKEND_RUNTIME + STALE_RUN_GRACE
+        if age <= stale_after:
+            print(
+                "⏳ Legacy backend lease remains protected "
+                f"age_seconds={max(0, int(age.total_seconds()))} "
+                f"stale_after_seconds={int(stale_after.total_seconds())}",
+                flush=True,
+            )
+            return False
 
     conn.execute("""
         UPDATE scheduler_state
         SET run_status='failed',
+            github_run_id=NULL,
             last_test_finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
             next_run_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+15 minutes')
         WHERE id=1 AND run_status='running'

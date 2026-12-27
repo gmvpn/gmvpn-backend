@@ -62,6 +62,68 @@ class SchedulerLeaseRecoveryTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_terminal_github_run_releases_lease_before_hard_timeout(self):
+        from check_schedule import recover_stale_running_lease
+
+        now = datetime.now(timezone.utc)
+        started = (now - timedelta(minutes=20)).isoformat().replace("+00:00", "Z")
+        conn = self.make_connection(started)
+        conn.execute("ALTER TABLE scheduler_state ADD COLUMN github_run_id TEXT")
+        conn.execute("UPDATE scheduler_state SET github_run_id='52052237319' WHERE id=1")
+        try:
+            self.assertTrue(recover_stale_running_lease(
+                conn, now=now,
+                run_state_lookup=lambda run_id: ("completed", "cancelled"),
+            ))
+            row = conn.execute(
+                "SELECT run_status,github_run_id FROM scheduler_state WHERE id=1"
+            ).fetchone()
+            self.assertEqual(row["run_status"], "failed")
+            self.assertIsNone(row["github_run_id"])
+        finally:
+            conn.close()
+
+    def test_active_github_run_is_never_recovered_even_after_timeout(self):
+        from check_schedule import recover_stale_running_lease
+
+        now = datetime.now(timezone.utc)
+        started = (now - timedelta(hours=7)).isoformat().replace("+00:00", "Z")
+        conn = self.make_connection(started)
+        conn.execute("ALTER TABLE scheduler_state ADD COLUMN github_run_id TEXT")
+        conn.execute("UPDATE scheduler_state SET github_run_id='12345' WHERE id=1")
+        try:
+            self.assertFalse(recover_stale_running_lease(
+                conn, now=now,
+                run_state_lookup=lambda run_id: ("in_progress", None),
+            ))
+            self.assertEqual(
+                conn.execute("SELECT run_status FROM scheduler_state WHERE id=1").fetchone()[0],
+                "running",
+            )
+        finally:
+            conn.close()
+
+    def test_github_api_error_fails_closed_and_preserves_lease(self):
+        from check_schedule import recover_stale_running_lease
+
+        now = datetime.now(timezone.utc)
+        started = (now - timedelta(minutes=20)).isoformat().replace("+00:00", "Z")
+        conn = self.make_connection(started)
+        conn.execute("ALTER TABLE scheduler_state ADD COLUMN github_run_id TEXT")
+        conn.execute("UPDATE scheduler_state SET github_run_id='12345' WHERE id=1")
+        try:
+            def unavailable(_run_id):
+                raise RuntimeError("API unavailable")
+            self.assertFalse(recover_stale_running_lease(
+                conn, now=now, run_state_lookup=unavailable,
+            ))
+            self.assertEqual(
+                conn.execute("SELECT run_status FROM scheduler_state WHERE id=1").fetchone()[0],
+                "running",
+            )
+        finally:
+            conn.close()
+
     def test_running_lease_without_timestamp_is_not_stolen(self):
         from check_schedule import recover_stale_running_lease
 
