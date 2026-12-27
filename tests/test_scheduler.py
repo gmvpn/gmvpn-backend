@@ -194,6 +194,41 @@ class SchedulerSerializationTests(unittest.TestCase):
         ))
         self.assertEqual(self.database.get_scheduler_state()["run_status"], "running")
 
+    def test_probe_request_runs_after_terminal_lease_recovery_without_faking_completion(self):
+        from check_schedule import recover_stale_running_lease
+
+        # A real cycle completed before this Probe request was created.
+        self.assertTrue(self.database.try_mark_run_started())
+        self.database.mark_run_finished(success=True)
+        request_time = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        before = self.database.get_scheduler_state()["last_test_finished_at"]
+
+        # Simulate a later workflow that was cancelled while holding the lease.
+        with self.database.connect() as conn:
+            conn.execute(
+                "UPDATE scheduler_state SET run_status='running', "
+                "last_run_started_at=?, github_run_id='12345' WHERE id=1",
+                ((datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat().replace("+00:00", "Z"),),
+            )
+
+        with self.database.connect() as conn:
+            self.assertTrue(recover_stale_running_lease(
+                conn,
+                now=datetime.now(timezone.utc),
+                run_state_lookup=lambda _run_id: ("completed", "cancelled"),
+            ))
+
+        after = self.database.get_scheduler_state()
+        self.assertEqual(after["run_status"], "failed")
+        self.assertEqual(after["last_test_finished_at"], before)
+
+        # The request is newer than the last REAL cycle, so recovery must not
+        # suppress it; force bypasses cooldown but still respects active lease.
+        self.assertTrue(self.database.try_mark_run_started(
+            force=True, request_created_at=request_time
+        ))
+        self.assertEqual(self.database.get_scheduler_state()["run_status"], "running")
+
     def test_failed_run_also_sets_one_hour_cooldown(self):
         self.assertTrue(self.database.try_mark_run_started())
         self.database.mark_run_finished(success=False)

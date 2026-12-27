@@ -180,9 +180,11 @@ def recover_stale_running_lease(conn, now=None, run_state_lookup=None):
 
     conn.execute("""
         UPDATE scheduler_state
+        -- Lease recovery is not a completed test cycle. Preserve
+        -- last_test_finished_at so a queued Probe request is not falsely
+        -- considered satisfied by the recovery timestamp.
         SET run_status='failed',
             github_run_id=NULL,
-            last_test_finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
             next_run_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+15 minutes')
         WHERE id=1 AND run_status='running'
     """)
