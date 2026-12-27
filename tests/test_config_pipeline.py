@@ -264,7 +264,7 @@ class ConfigPipelineTests(unittest.TestCase):
         hiddify.assert_called_once_with(link, unittest.mock.ANY, stage="all")
         self.assertEqual(result["status"], "inconclusive")
         self.assertEqual(result["test_core"], "hiddify-core")
-        self.assertIn("not supported", result["details"].lower())
+        self.assertIn("unsupported", result["details"].lower())
 
     def test_publisher_changes_share_link_remark_only(self):
         original = "vless://uuid@example.com:443?security=tls&type=ws&path=%2Fws#old"
