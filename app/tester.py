@@ -2140,12 +2140,37 @@ class ConfigTester:
                 f"INCONCLUSIVE: per-config hard timeout after {timeout:.0f}s; "
                 "isolated tester and its core process tree were terminated"
             )
+            timeout_result = {
+                "event": "CONFIG_TEST_RESULT",
+                "test_id": f"timeout-{int(time.time())}-{hashlib.sha256(str(link).encode('utf-8', errors='replace')).hexdigest()[:12]}",
+                "config_id": hashlib.sha256(str(link).encode("utf-8", errors="replace")).hexdigest()[:12],
+                "stage": str(stage or "all").strip().lower(),
+                "protocol": str(link).partition("://")[0].lower() or "native-config",
+                "test_core": "hiddify-core",
+                "status": "inconclusive",
+                "latency_ms": elapsed_ms,
+                "probe_latency_ms": None,
+                "download_speed_kbps": None,
+                "test_duration_ms": elapsed_ms,
+                "details": message,
+                "diagnostics": {
+                    "engine": "hiddify-core",
+                    "worker_timeout_seconds": timeout,
+                    "worker_process_tree_terminated": True,
+                },
+            }
             print(
                 f"⏱️ CONFIG TEST TIMEOUT | stage={stage} | "
                 f"duration_ms={elapsed_ms} | action=worker_process_tree_terminated",
                 flush=True,
             )
+            print(
+                "CONFIG_TEST_RESULT_JSON | "
+                + json.dumps(timeout_result, ensure_ascii=False, sort_keys=True, default=str),
+                flush=True,
+            )
             return {
+                **timeout_result,
                 "status": "inconclusive",
                 "latency_ms": None,
                 "probe_latency_ms": None,
