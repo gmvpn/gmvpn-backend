@@ -24,6 +24,15 @@ def _parse_utc(value):
 def recover_stale_running_lease(conn, now=None):
     """Recover only a lease older than the maximum possible GitHub job lifetime."""
     now = now or datetime.now(timezone.utc)
+    columns = {
+        item["name"] for item in conn.execute("PRAGMA table_info(scheduler_state)")
+    }
+    if "last_run_started_at" not in columns:
+        print(
+            "⚠️ Scheduler table has no run-start timestamp; refusing unsafe automatic recovery",
+            flush=True,
+        )
+        return False
     row = conn.execute(
         "SELECT run_status,last_run_started_at FROM scheduler_state WHERE id=1"
     ).fetchone()
