@@ -34,7 +34,7 @@ The five-minute cron is only a due-check. It does not mean that tests run every 
 
 ### Backend test core
 
-The Backend uses sing-box 1.14.9 as the primary test core and a pinned Xray auxiliary core for native Xray inputs or explicit sing-box representation/capability rejection. Runtime, DNS, connectivity and download failures are not retried through another engine. The actual engine is persisted with each Backend result. A config is eligible for Probe queueing only after its latest definitive Backend PASS from either supported engine; Xray-only PASS results are not discarded. Unsupported protocols/features remain INCONCLUSIVE rather than being silently converted. See [Backend dual-core execution](docs/BACKEND_SINGBOX_SHADOW.md).
+The Backend uses the pinned Hiddify Core revision `aabc19ac44a7137f9f809ca781a1a086116dd999` as its primary parser and test engine. Its bridge calls the official Core Parse, StartService, OutboundsInfo and 512 KiB DownloadTest APIs; the existing HTTPS 204 and 8 KiB health checks run through the Core's loopback mixed inbound. sing-box 1.14.9 and the pinned Xray auxiliary core are capability-only fallbacks: they are used only when the preceding parser explicitly rejects a config representation, never after startup, DNS, connectivity or download failures. The actual engine is persisted with each Backend result. A config is eligible for Probe queueing only after its latest definitive Backend PASS from one of these engines. Unsupported protocols/features remain INCONCLUSIVE rather than being silently converted. See [Backend Hiddify Core execution](docs/BACKEND_SINGBOX_SHADOW.md).
 
 ## GitHub Actions configuration
 
