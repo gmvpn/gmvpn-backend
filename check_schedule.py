@@ -146,15 +146,13 @@ def recover_stale_running_lease(conn, now=None, run_state_lookup=None):
                 print(f"⚠️ Legacy lease reconciliation unavailable; preserving lease: {exc}", flush=True)
                 return False
         else:
-            status = None
-            conclusion = None
-        if discovered_id:
-            run_id = discovered_id
-            status, conclusion = discovered_state
-            print(f"Matched legacy scheduler lease to GitHub run_id={run_id}", flush=True)
-        else:
-            status = None
-            conclusion = None
+            if discovered_id:
+                run_id = discovered_id
+                status, conclusion = discovered_state
+                print(f"Matched legacy scheduler lease to GitHub run_id={run_id}", flush=True)
+            else:
+                status = None
+                conclusion = None
 
     if status is not None:
         if status != "completed":
