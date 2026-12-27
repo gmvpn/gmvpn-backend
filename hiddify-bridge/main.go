@@ -8,7 +8,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	hcommon "github.com/hiddify/hiddify-core/v2/hcommon"
@@ -168,6 +170,68 @@ func run(req request) (out result) {
 	defer conn.Close()
 	client := hcore.NewCoreClient(conn)
 	recordPhase("grpc_connect", "pass", phaseStarted, map[string]interface{}{"address": address})
+
+	// Capture Hiddify Core's own diagnostics for this config test. CONFIG log
+	// messages are excluded and common credential formats are redacted before
+	// they enter the GitHub Actions artifact.
+	logCtx, logCancel := context.WithCancel(context.Background())
+	logStream, logErr := client.LogListener(logCtx, &hcore.LogRequest{Level: hcore.LogLevel_DEBUG})
+	if logErr != nil {
+		diagnostics["core_log_listener"] = map[string]interface{}{"status": "unavailable", "error": logErr.Error()}
+	} else {
+		diagnostics["core_log_listener"] = map[string]interface{}{"status": "active", "level": "DEBUG"}
+		var logMu sync.Mutex
+		var coreLogs []map[string]interface{}
+		var coreLogBytes int
+		coreLogsTruncated := false
+		logDone := make(chan struct{})
+		go func() {
+			defer close(logDone)
+			for {
+				entry, recvErr := logStream.Recv()
+				if recvErr != nil {
+					return
+				}
+				if entry == nil || entry.GetType() == hcore.LogType_CONFIG {
+					continue
+				}
+				message := sanitizeCoreLogMessage(entry.GetMessage())
+				if message == "" {
+					continue
+				}
+				line := map[string]interface{}{
+					"level": fmt.Sprint(entry.GetLevel()),
+					"type": fmt.Sprint(entry.GetType()),
+					"message": message,
+				}
+				if entry.GetTime() != nil {
+					line["time"] = entry.GetTime().AsTime().UTC().Format(time.RFC3339Nano)
+				}
+				lineBytes := len(message)
+				logMu.Lock()
+				coreLogs = append(coreLogs, line)
+				coreLogBytes += lineBytes
+				for len(coreLogs) > 250 || coreLogBytes > 96*1024 {
+					coreLogBytes -= len(fmt.Sprint(coreLogs[0]["message"]))
+					coreLogs = coreLogs[1:]
+					coreLogsTruncated = true
+				}
+				logMu.Unlock()
+			}
+		}()
+		defer func() {
+			logCancel()
+			select {
+			case <-logDone:
+			case <-time.After(750 * time.Millisecond):
+			}
+			logMu.Lock()
+			diagnostics["core_logs"] = append([]map[string]interface{}(nil), coreLogs...)
+			diagnostics["core_log_count"] = len(coreLogs)
+			diagnostics["core_logs_truncated"] = coreLogsTruncated
+			logMu.Unlock()
+		}()
+	}
 
 	phaseStarted = time.Now()
 	settingsJSON := fmt.Sprintf(`{"enable-clash-api":false,"block-ads":false,"region":"other","default-proxy":"first","log-file":"/dev/null","enable-tun":false,"enable-tun-service":false,"set-system-proxy":false,"mixed-port":%d,"tproxy-port":0,"direct-port":0,"redirect-port":0}`, mixedPort)
@@ -542,6 +606,24 @@ func run(req request) (out result) {
 		Details: details, TestCore: "hiddify-core", CoreRevision: coreRevision,
 	}
 	return out
+}
+
+var (
+	coreLogURIAuthRE = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/\\s@]+@`)
+	coreLogConfigURIRE = regexp.MustCompile(`(?i)\\b(vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|wireguard)://[^\\s"'<>]+`)
+	coreLogSecretRE = regexp.MustCompile(`(?i)\\b(uuid|password|passwd|secret|token|private[_ -]?key)\\b\\s*[:=]\\s*[^,\\s]+`)
+	coreLogUUIDRE = regexp.MustCompile(`(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\b`)
+)
+
+func sanitizeCoreLogMessage(message string) string {
+	message = coreLogURIAuthRE.ReplaceAllString(message, "${1}[redacted]@")
+	message = coreLogConfigURIRE.ReplaceAllString(message, "${1}://[redacted-config]")
+	message = coreLogSecretRE.ReplaceAllString(message, "${1}=[redacted]")
+	message = coreLogUUIDRE.ReplaceAllString(message, "[redacted-uuid]")
+	if len(message) > 2048 {
+		message = message[:2048] + "…[truncated]"
+	}
+	return message
 }
 
 func outboundDiagnostics(info *hcore.OutboundInfo) map[string]interface{} {
