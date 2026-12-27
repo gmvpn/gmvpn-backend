@@ -5,10 +5,11 @@ from app.tester import ConfigTester, UnsupportedCoreProtocolError
 
 
 class MultiCoreBackendTests(unittest.TestCase):
-    def make_tester(self, binary="/tmp/sing-box", xray="/tmp/xray"):
+    def make_tester(self, binary="/tmp/sing-box", xray="/tmp/xray", hiddify=""):
         tester = ConfigTester.__new__(ConfigTester)
         tester.singbox_bin = binary
         tester.xray_bin = xray
+        tester.hiddify_bridge_bin = hiddify
         tester.debug_enabled = False
         return tester
 
@@ -65,6 +66,59 @@ class MultiCoreBackendTests(unittest.TestCase):
         config = {}
         ConfigTester._pin_xray_hostname(config, "proxy.example", "203.0.113.53")
         self.assertEqual("203.0.113.53", config["dns"]["hosts"]["proxy.example"])
+
+
+    def test_hiddify_core_is_primary_even_for_native_xray_configs(self):
+        tester = self.make_tester(hiddify="/tmp/hiddify-bridge")
+        expected = {"status": "pass", "test_core": "hiddify-core"}
+        with patch.object(tester, "_probe_through_hiddify", return_value=expected) as primary, patch.object(
+            tester, "_probe_through_singbox"
+        ) as singbox, patch.object(tester, "_probe_through_xray") as xray:
+            result = tester._probe_through_proxy("vless://redacted@example.com:443", "test-h1")
+        primary.assert_called_once_with("vless://redacted@example.com:443", "test-h1", stage="all")
+        singbox.assert_not_called()
+        xray.assert_not_called()
+        self.assertIs(result, expected)
+
+    def test_hiddify_capability_rejection_falls_back_to_singbox(self):
+        tester = self.make_tester(hiddify="/tmp/hiddify-bridge")
+        expected = {"status": "pass", "test_core": "sing-box"}
+        with patch.object(
+            tester, "_probe_through_hiddify",
+            side_effect=UnsupportedCoreProtocolError("Hiddify does not support protocol"),
+        ), patch.object(tester, "_probe_through_singbox", return_value=expected) as singbox, patch.object(
+            tester, "_probe_through_xray"
+        ) as xray:
+            result = tester._probe_through_proxy("vless://redacted@example.com:443", "test-h2")
+        singbox.assert_called_once_with("vless://redacted@example.com:443", "test-h2", stage="all")
+        xray.assert_not_called()
+        self.assertIs(result, expected)
+
+    def test_hiddify_runtime_failure_does_not_trigger_engine_fallback(self):
+        tester = self.make_tester(hiddify="/tmp/hiddify-bridge")
+        expected = {"status": "inconclusive", "test_core": "hiddify-core", "details": "outbound timeout"}
+        with patch.object(tester, "_probe_through_hiddify", return_value=expected), patch.object(
+            tester, "_probe_through_singbox"
+        ) as singbox, patch.object(tester, "_probe_through_xray") as xray:
+            result = tester._probe_through_proxy("vless://redacted@example.com:443", "test-h3")
+        self.assertIs(result, expected)
+        singbox.assert_not_called()
+        xray.assert_not_called()
+
+    def test_hiddify_then_singbox_then_xray_fallback_order(self):
+        tester = self.make_tester(hiddify="/tmp/hiddify-bridge")
+        expected = {"status": "pass", "test_core": "xray"}
+        with patch.object(
+            tester, "_probe_through_hiddify",
+            side_effect=UnsupportedCoreProtocolError("Hiddify unsupported"),
+        ), patch.object(
+            tester, "_probe_through_singbox",
+            side_effect=UnsupportedCoreProtocolError("sing-box unsupported"),
+        ) as singbox, patch.object(tester, "_probe_through_xray", return_value=expected) as xray:
+            result = tester._probe_through_proxy("ssr://redacted", "test-h4")
+        singbox.assert_called_once()
+        xray.assert_called_once_with("ssr://redacted", "test-h4", stage="all")
+        self.assertIs(result, expected)
 
     def test_singbox_remains_primary_for_supported_configs(self):
         tester = self.make_tester()
