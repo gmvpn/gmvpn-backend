@@ -19,7 +19,7 @@ concurrency:
 jobs:
   compile-pinned-core:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Checkout backend
         uses: actions/checkout@v4
@@ -39,22 +39,24 @@ jobs:
           cache: true
           cache-dependency-path: hiddify-core/go.sum
 
-      - name: Verify pinned revision and Go toolchain
+      - name: Verify pinned revision and upstream build tags
         working-directory: hiddify-core
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "aabc19ac44a7137f9f809ca781a1a086116dd999"
           grep -Fx 'go 1.27.5' go.mod
           go version
+          echo "HIDDIFY_TAGS=$(make -s NAIVE=0 print-CLI_TAGS)" >> "$GITHUB_ENV"
 
-      - name: Compile Hiddify Core Linux packages
+      - name: Compile Hiddify Core Linux packages with upstream tags
         working-directory: hiddify-core
         env:
           CGO_ENABLED: "1"
         run: |
           set -euo pipefail
-          go test ./v2/hcore -run '^$' -count=1
-          go test ./v2/config ./v2/hutils -run '^$' -count=1
+          echo "Using upstream CLI tags: $HIDDIFY_TAGS"
+          go test -tags "$HIDDIFY_TAGS" ./v2/hcore -run '^$' -count=1
+          go test -tags "$HIDDIFY_TAGS" ./v2/config ./v2/hutils -run '^$' -count=1
 
       - name: Record exact Core revision
         run: |
@@ -63,5 +65,6 @@ jobs:
             echo "- Repository: hiddify/hiddify-core"
             echo "- Commit: aabc19ac44a7137f9f809ca781a1a086116dd999"
             echo "- Target: Linux amd64"
+            echo "- Build tags: upstream Makefile CLI_TAGS with NAIVE=0"
             echo "- Scope: compile-only; runtime integration is validated separately"
           } >> "$GITHUB_STEP_SUMMARY"
