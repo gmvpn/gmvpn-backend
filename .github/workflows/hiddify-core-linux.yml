@@ -3,6 +3,7 @@ name: Hiddify Core Linux compatibility
 on:
   push:
     branches:
+      - main
       - feature/backend-hiddify-core-migration
   pull_request:
     branches:
