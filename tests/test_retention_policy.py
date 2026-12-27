@@ -42,6 +42,7 @@ class RetentionPolicyTests(unittest.TestCase):
             "health_status": "PASS",
             "speed_status": speed_status,
             "speed_kbps": 250.0 + index,
+            "speed_bytes": 524288 if speed_status == "PASS" else 0,
             "direct_speed_kbps": 1000.0,
             "health_ttfb_ms": 100,
             "speed_ttfb_ms": 150,
