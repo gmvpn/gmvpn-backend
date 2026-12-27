@@ -9,7 +9,6 @@ from pathlib import Path
 # margin so a healthy long-running backend is never recovered prematurely.
 MAX_BACKEND_RUNTIME = timedelta(hours=6)
 STALE_RUN_GRACE = timedelta(minutes=10)
-RECOVERY_BACKOFF = timedelta(minutes=15)
 
 
 def _parse_utc(value):
