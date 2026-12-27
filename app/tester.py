@@ -1768,8 +1768,15 @@ class ConfigTester:
                     "actual_core_revision": actual_revision or None,
                 },
             }
-        payload.setdefault("diagnostics", {})
+        if not isinstance(payload.get("diagnostics"), dict):
+            payload["diagnostics"] = {}
         payload["diagnostics"]["bridge_process"] = bridge_meta
+        if completed.returncode != 0:
+            payload["status"] = "inconclusive"
+            payload["details"] = (
+                str(payload.get("details") or "Hiddify Core bridge exited abnormally")
+                + f"; bridge_exit_code={completed.returncode}"
+            )
         # Capability/parser rejections are final Hiddify Core results.
         # This Backend deliberately has no alternate engine or fallback path.
         status = str(payload.get("status") or "inconclusive").lower()
