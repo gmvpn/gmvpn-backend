@@ -809,8 +809,9 @@ class Database:
             raise ValueError("Unsupported overall Probe verdict")
         if health not in allowed | {"SKIPPED"}:
             raise ValueError("Unsupported Health Probe verdict")
-        # New clients skip Health and report the overall verdict from Speed.
-        # Retain the former Health-led validation for older installed clients.
+        # Health-skipped clients use a Speed-led overall verdict. Clients that
+        # report Health preserve it as overall_status, while Speed is independent
+        # and may PASS/FAIL/INCONCLUSIVE regardless of the Health result.
         if health == "SKIPPED":
             if speed not in allowed:
                 raise ValueError("Unsupported Speed Probe verdict when Health is skipped")
@@ -818,11 +819,9 @@ class Database:
                 raise ValueError("Overall Probe verdict must match the Speed verdict when Health is skipped")
         else:
             if speed not in allowed | {"SKIPPED"}:
-                raise ValueError("Unsupported legacy Speed Probe verdict")
+                raise ValueError("Unsupported Speed Probe verdict")
             if overall != health:
-                raise ValueError("Legacy overall Probe verdict must preserve the Health verdict")
-            if (health == "PASS" and speed == "SKIPPED") or (health != "PASS" and speed != "SKIPPED"):
-                raise ValueError("Legacy Speed verdict must follow the Health-gated test contract")
+                raise ValueError("Overall Probe verdict must preserve the Health verdict")
 
         for key in ("speed_kbps","direct_speed_kbps"):
             value=result.get(key)
@@ -837,8 +836,8 @@ class Database:
             isinstance(speed_bytes,bool) or not isinstance(speed_bytes,int) or speed_bytes < 0
         ):
             raise ValueError("Probe result field speed_bytes must be a non-negative integer or null")
-        if health == "SKIPPED" and speed == "PASS" and (speed_bytes is None or speed_bytes <= 0):
-            raise ValueError("A passing speed-only Probe result must record positive proxy download bytes")
+        if speed == "PASS" and (speed_bytes is None or speed_bytes < 524288):
+            raise ValueError("A passing Probe Speed result must record at least 512 KiB of proxy download bytes")
         for key in ("health_ttfb_ms","speed_ttfb_ms","duration_ms"):
             value=result.get(key)
             if value is not None and (
@@ -1089,7 +1088,7 @@ class Database:
         Every Probe requirement is checked against the same newest row:
         Speed PASS, positive proxy download bytes, proxy speed strictly above
         40 KB/s, at least 512 KiB transferred, and age <=24 hours. Health is diagnostic only;
-        current Probe clients mark it SKIPPED. The newest Backend check must
+        Health may fail while Speed passes independently. The newest Backend check must
         independently be PASS and age <=24 hours. Direct-network diagnostic
         speed is never used for publication.
         The optional limit parameter is accepted for older callers but ignored:
