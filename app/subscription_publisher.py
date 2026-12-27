@@ -81,7 +81,7 @@ class GitHubSubscriptionPublisher:
             if not decoded or len(decoded) != len(set(decoded)):
                 raise ValueError("Subscription validation failed")
         else:
-            # Fail closed during the Xray migration: a feed from a previous core
+            # Fail closed when no fresh Backend-core verification exists: a feed from a previous core
             # must not remain publicly active when no Backend-core-verified configs exist.
             payload = b""
             decoded = []
@@ -115,5 +115,5 @@ class GitHubSubscriptionPublisher:
         response.raise_for_status()
         commit_sha = response.json()["commit"]["sha"]
         action = "Published" if decoded else "Cleared"
-        print(f"{action} subscription ({len(decoded)} Xray and direct-network Probe-verified configs) at {self.repository}/{self.branch}/{self.path}")
+        print(f"{action} subscription ({len(decoded)} Backend-core and mobile Probe-verified configs) at {self.repository}/{self.branch}/{self.path}")
         return commit_sha
