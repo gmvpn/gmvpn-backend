@@ -1071,9 +1071,9 @@ class ConfigTester:
                     "details": f"HEALTH=PASS; {health_details}; {small_details}; SPEED=PENDING",
                 }
 
-        _tester_debug("TEST_STAGE_START", test_id=test_id, stage="speed_download_256k", expected_bytes=self.download_bytes)
+        _tester_debug("TEST_STAGE_START", test_id=test_id, stage="speed_download_512k", expected_bytes=self.download_bytes)
         speed_passed, speed_kbps, speed_details = self._download_speed_through_proxy(local_port)
-        _tester_debug("TEST_STAGE_RESULT", test_id=test_id, stage="speed_download_256k", passed=speed_passed, speed_kbps=speed_kbps, details=speed_details)
+        _tester_debug("TEST_STAGE_RESULT", test_id=test_id, stage="speed_download_512k", passed=speed_passed, speed_kbps=speed_kbps, details=speed_details)
         self._ensure_direct_online()
 
         if speed_passed:
@@ -2399,7 +2399,7 @@ class ConfigTester:
                 )
 
                 speed_completed = set()
-                # Only this loop performs 256 KiB speed tests: strictly one
+                # Only this loop performs 512 KiB speed tests: strictly one
                 # at a time, with no health worker from this group running.
                 for queue_index, (item, health_result, health_elapsed_seconds) in enumerate(speed_queue, start=1):
                     if interrupted or not self.internet_monitor.confirm_online():
