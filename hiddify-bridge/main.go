@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	hcommon "github.com/hiddify/hiddify-core/v2/hcommon"
@@ -21,7 +21,6 @@ import (
 
 const (
 	coreRevision = "aabc19ac44a7137f9f809ca781a1a086116dd999"
-	mixedPort    = 12334
 	speedBytes   = int64(512 * 1024)
 )
 
@@ -86,12 +85,6 @@ func failure(message string, capability bool) result {
 
 func run(req request) (out result) {
 	started := time.Now()
-	lock, err := acquireCoreLock()
-	if err != nil {
-		return failure("Hiddify Core lock failed: "+err.Error(), false)
-	}
-	defer releaseCoreLock(lock)
-
 	root, err := os.MkdirTemp("", "gmvpn-hiddify-core-")
 	if err != nil {
 		return failure("create isolated Core workspace: "+err.Error(), false)
@@ -102,8 +95,9 @@ func run(req request) (out result) {
 		return failure("create Core temp directory: "+err.Error(), false)
 	}
 
-	if !tcpPortAvailable(mixedPort) {
-		return failure(fmt.Sprintf("Hiddify mixed inbound port %d is already in use", mixedPort), false)
+	mixedPort, err := availableLoopbackPort()
+	if err != nil {
+		return failure("allocate Hiddify loopback mixed port: "+err.Error(), false)
 	}
 
 	mode := hcore.SetupMode_GRPC_BACKGROUND_INSECURE
@@ -137,8 +131,9 @@ func run(req request) (out result) {
 	client := hcore.NewCoreClient(conn)
 
 	settingsCtx, settingsCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	settingsJSON := fmt.Sprintf(`{"enable_clash_api":false,"inbound_options":{"enable_tun":false,"set_system_proxy":false,"mixed_port":%d}}`, mixedPort)
 	settingsResponse, settingsErr := client.ChangeHiddifySettings(settingsCtx, &hcore.ChangeHiddifySettingsRequest{
-		HiddifySettingsJson: `{"enable_clash_api":false,"inbound_options":{"enable_tun":false,"set_system_proxy":false,"mixed_port":12334}}`,
+		HiddifySettingsJson: settingsJSON,
 	})
 	settingsCancel()
 	if settingsErr != nil || settingsResponse == nil {
@@ -167,8 +162,8 @@ func run(req request) (out result) {
 		return failure(fmt.Sprintf("Hiddify Core skipped %d config link(s); refusing a partial profile", parsed.GetSkippedLinks()), true)
 	}
 
-	// An empty settings payload selects the same pinned Hiddify defaults used by
-	// the mobile Core. Its mixed inbound is loopback-only and TUN remains disabled.
+	// The profile uses Hiddify's defaults with a per-process loopback mixed port;
+	// TUN, system proxy and Clash API are explicitly disabled.
 	startCtx, startCancel := context.WithTimeout(context.Background(), 100*time.Second)
 	defer startCancel()
 	listener, err := client.CoreInfoListener(startCtx, &hcommon.Empty{})
@@ -288,7 +283,7 @@ func run(req request) (out result) {
 		if info := findOutbound(snapshot, tag); info != nil &&
 			!info.GetDownloadTesting() && !info.GetDownloadQueued() && info.GetDownloadSpeed() != 0 {
 			if info.GetDownloadSpeed() > 0 {
-				speed = floatPtr(float64(info.GetDownloadSpeed()) / 1024.0)
+				speed = floatPtr(float64(info.GetDownloadSpeed()) / 1000.0)
 			}
 			break
 		}
@@ -311,12 +306,15 @@ func run(req request) (out result) {
 
 func isCapabilityRejection(message string) bool {
 	value := strings.ToLower(message)
-	for _, marker := range []string{"unsupported", "not supported", "unknown protocol", "no outbounds found", "no proxy server"} {
-		if strings.Contains(value, marker) {
-			return true
-		}
+	if strings.Contains(value, "unsupported") ||
+		strings.Contains(value, "unknown protocol") ||
+		strings.Contains(value, "no outbounds found") ||
+		strings.Contains(value, "no proxy server") {
+		return true
 	}
-	return false
+	return strings.Contains(value, "not supported") &&
+		(strings.Contains(value, "protocol") || strings.Contains(value, "feature") ||
+			strings.Contains(value, "transport") || strings.Contains(value, "security"))
 }
 
 func selectProxyTag(snapshot *hcore.OutboundGroupList) string {
@@ -541,34 +539,16 @@ func waitTCP(address string, timeout time.Duration) error {
 	return fmt.Errorf("timed out waiting for %s: %w", address, last)
 }
 
-func tcpPortAvailable(port int) bool {
-	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+func availableLoopbackPort() (int, error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return false
+		return 0, err
 	}
-	_ = listener.Close()
-	return true
-}
-
-func acquireCoreLock() (*os.File, error) {
-	path := filepath.Join(os.TempDir(), "gmvpn-hiddify-core.lock")
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		return 0, err
 	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	return file, nil
-}
-
-func releaseCoreLock(file *os.File) {
-	if file == nil {
-		return
-	}
-	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-	_ = file.Close()
+	return port, nil
 }
 
 func int64Ptr(value int64) *int64 { return &value }
