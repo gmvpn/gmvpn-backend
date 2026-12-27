@@ -44,6 +44,48 @@ def github_workflow_run_state(run_id):
     return payload.get("status"), payload.get("conclusion")
 
 
+def find_github_run_for_lease(started_at):
+    """Find a unique legacy run whose start time matches an old lease timestamp."""
+    token = os.getenv("GITHUB_TOKEN", "").strip()
+    repository = os.getenv("GITHUB_REPOSITORY", "").strip()
+    if not token or not repository:
+        raise RuntimeError("Cannot reconcile legacy lease without GitHub API credentials")
+    start = _parse_utc(started_at)
+    if start is None:
+        return None, None
+    day = start.date().isoformat()
+    query = urllib.parse.urlencode({"created": day, "per_page": 100})
+    url = f"https://api.github.com/repos/{repository}/actions/runs?{query}"
+    request = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError) as exc:
+        raise RuntimeError(f"Unable to discover legacy GitHub run: {exc}") from exc
+
+    matches = []
+    for run in payload.get("workflow_runs", []):
+        path = str(run.get("path") or "")
+        if not (path.endswith("/scheduled-backend.yml") or path.endswith("/probe-backend-wakeup.yml")):
+            continue
+        run_started = _parse_utc(run.get("run_started_at") or run.get("created_at"))
+        if run_started is not None and abs((run_started - start).total_seconds()) <= 600:
+            matches.append(run)
+    if len(matches) > 1:
+        raise RuntimeError(
+            "Multiple GitHub Actions runs match the legacy lease timestamp; "
+            "preserving the lease rather than guessing"
+        )
+    if not matches:
+        return None, None
+    match = matches[0]
+    return match.get("id"), (match.get("status"), match.get("conclusion"))
+
+
 def recover_stale_running_lease(conn, now=None, run_state_lookup=None):
     """Recover a lease only after its exact GitHub Actions run is terminal.
 
@@ -60,8 +102,11 @@ def recover_stale_running_lease(conn, now=None, run_state_lookup=None):
             flush=True,
         )
         return False
+    if "github_run_id" not in columns:
+        conn.execute("ALTER TABLE scheduler_state ADD COLUMN github_run_id TEXT")
+        conn.commit()
     row = conn.execute(
-        "SELECT run_status,last_run_started_at FROM scheduler_state WHERE id=1"
+        "SELECT * FROM scheduler_state WHERE id=1"
     ).fetchone()
     if not row or row["run_status"] != "running":
         return False
@@ -84,6 +129,21 @@ def recover_stale_running_lease(conn, now=None, run_state_lookup=None):
         except Exception as exc:
             print(f"⚠️ GitHub run state unavailable; preserving lease run_id={run_id}: {exc}", flush=True)
             return False
+    else:
+        try:
+            discovered_id, discovered_state = find_github_run_for_lease(row["last_run_started_at"])
+        except Exception as exc:
+            print(f"⚠️ Legacy lease reconciliation unavailable; preserving lease: {exc}", flush=True)
+            return False
+        if discovered_id:
+            run_id = discovered_id
+            status, conclusion = discovered_state
+            print(f"Matched legacy scheduler lease to GitHub run_id={run_id}", flush=True)
+        else:
+            status = None
+            conclusion = None
+
+    if status is not None:
         if status != "completed":
             print(
                 f"⏳ Backend lease remains protected by GitHub run "
