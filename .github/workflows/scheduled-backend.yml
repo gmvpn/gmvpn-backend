@@ -2,7 +2,9 @@ name: Scheduled backend operation
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    # The backend has a one-hour cooldown; 15-minute polling is sufficient
+    # without creating a large stream of redundant pending workflow runs.
+    - cron: "*/15 * * * *"
   workflow_dispatch:
     inputs:
       force:
