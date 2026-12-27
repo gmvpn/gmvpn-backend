@@ -1686,19 +1686,21 @@ class ConfigTester:
             timeout=_configured_proxy_test_timeout(),
             check=False,
         )
+        self._ensure_direct_online()
+        stderr_bytes = len((completed.stderr or "").encode("utf-8", errors="replace"))
         if completed.returncode != 0:
             _tester_debug(
                 "HIDDIFY_CORE_BRIDGE_EXIT",
                 test_id=test_id,
                 return_code=completed.returncode,
-                stderr=(completed.stderr or "")[-5000:],
+                stderr_bytes=stderr_bytes,
             )
         try:
             payload = json.loads((completed.stdout or "").strip().splitlines()[-1])
         except (json.JSONDecodeError, IndexError) as exc:
             raise RuntimeError(
                 "Hiddify Core bridge returned no valid JSON result; "
-                f"exit={completed.returncode}; stderr={(completed.stderr or '')[-2000:]}"
+                f"exit={completed.returncode}; stderr_bytes={stderr_bytes}"
             ) from exc
 
         actual_revision = str(payload.get("core_revision") or "")
@@ -1726,7 +1728,7 @@ class ConfigTester:
             probe_latency_ms=payload.get("probe_latency_ms"),
             download_speed_kbps=payload.get("download_speed_kbps"),
             details=payload.get("details"),
-            stderr=(completed.stderr or "")[-2000:],
+            stderr_bytes=stderr_bytes,
         )
         return payload
 
