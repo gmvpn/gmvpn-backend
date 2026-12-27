@@ -32,6 +32,13 @@ jobs:
           path: hiddify-core
           fetch-depth: 1
 
+      - name: Install exact Go toolchain
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: hiddify-core/go.mod
+          cache: true
+          cache-dependency-path: hiddify-core/go.sum
+
       - name: Verify pinned revision and Go toolchain
         working-directory: hiddify-core
         run: |
