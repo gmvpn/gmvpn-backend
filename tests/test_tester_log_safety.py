@@ -32,10 +32,17 @@ class TesterLogSafetyTests(unittest.TestCase):
             "HOP_INTERVAL",
         )
 
-    def test_invalid_link_is_classified_before_network_check(self):
+    def test_invalid_link_is_classified_by_hiddify_parser_without_local_rewrite(self):
         with patch.dict("os.environ", {"DISABLE_DIRECT_INTERNET_MONITOR": "1"}):
             tester = ConfigTester(None)
-            result = tester.test_link("vless://user-secret@example.com:not-a-port", stage="health")
+            with patch.object(tester, "_probe_through_proxy", return_value={
+                "status": "fail",
+                "test_core": "hiddify-core",
+                "details": "INVALID_CONFIG: Hiddify Core parser rejected invalid port",
+                "diagnostics": {"parse_rpc": {"rpc": "Parse", "status": "rejected"}},
+            }) as hiddify:
+                result = tester.test_link("vless://user-secret@example.com:not-a-port", stage="health")
+        hiddify.assert_called_once()
         self.assertEqual(result["status"], "fail")
         self.assertTrue(result["details"].startswith("INVALID_CONFIG:"))
         self.assertNotIn("user-secret", result["details"])

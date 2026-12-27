@@ -157,44 +157,13 @@ jobs:
           test -x "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge"
           echo "HIDDIFY_CORE_BRIDGE_BIN=$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge" >> "$GITHUB_ENV"
 
-      - name: Install pinned sing-box core
+      - name: Enforce Hiddify-only Backend test engine
         if: steps.due.outputs.due == 'true'
         run: |
           set -euo pipefail
-          source engine/toolchain/artifacts.env
-          tag_commit="$(git ls-remote "https://github.com/${SING_BOX_REPOSITORY}.git" "refs/tags/${SING_BOX_TAG}^{}" | awk '{print $1}')"
-          if [ -z "$tag_commit" ]; then
-            tag_commit="$(git ls-remote "https://github.com/${SING_BOX_REPOSITORY}.git" "refs/tags/${SING_BOX_TAG}" | awk '{print $1}')"
-          fi
-          test "$tag_commit" = "$SING_BOX_COMMIT"
-          mkdir -p "$RUNNER_TEMP/gmvpn-tools/sing-box"
-          curl -fsSL -o "$RUNNER_TEMP/sing-box.tar.gz" "$SING_BOX_LINUX_AMD64_URL"
-          echo "$SING_BOX_LINUX_AMD64_SHA256  $RUNNER_TEMP/sing-box.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/sing-box.tar.gz" -C "$RUNNER_TEMP/gmvpn-tools/sing-box"
-          SINGBOX_BIN="$(find "$RUNNER_TEMP/gmvpn-tools/sing-box" -type f -name sing-box -print -quit)"
-          test -n "$SINGBOX_BIN"
-          chmod +x "$SINGBOX_BIN"
-          "$SINGBOX_BIN" version
-          "$SINGBOX_BIN" version | grep -F "${SING_BOX_TAG#v}"
-          echo "SINGBOX_BIN=$SINGBOX_BIN" >> "$GITHUB_ENV"
+          test -x "$HIDDIFY_CORE_BRIDGE_BIN"
+          echo "Backend test engine: pinned Hiddify Core only; alternate engines are disabled"
 
-      - name: Install pinned Xray fallback core
-        if: steps.due.outputs.due == 'true'
-        run: |
-          set -euo pipefail
-          source engine/toolchain/artifacts.env
-          tag_commit="$(git ls-remote "https://github.com/${XRAY_REPOSITORY}.git" "refs/tags/${XRAY_TAG}" | awk '{print $1}')"
-          test "$tag_commit" = "$XRAY_COMMIT"
-          mkdir -p "$RUNNER_TEMP/gmvpn-tools/xray"
-          curl -fsSL -o "$RUNNER_TEMP/xray.zip" "$XRAY_LINUX_AMD64_URL"
-          echo "$XRAY_LINUX_AMD64_SHA256  $RUNNER_TEMP/xray.zip" | sha256sum -c -
-          unzip -q "$RUNNER_TEMP/xray.zip" -d "$RUNNER_TEMP/gmvpn-tools/xray"
-          XRAY_BIN="$(find "$RUNNER_TEMP/gmvpn-tools/xray" -type f -name xray -print -quit)"
-          test -n "$XRAY_BIN"
-          chmod +x "$XRAY_BIN"
-          "$XRAY_BIN" version
-          "$XRAY_BIN" version | grep -F "${XRAY_TAG#v}"
-          echo "XRAY_BIN=$XRAY_BIN" >> "$GITHUB_ENV"
       - name: Publish scheduler state for Probe
         working-directory: src
         env:

@@ -249,14 +249,22 @@ class ConfigPipelineTests(unittest.TestCase):
         self.assertEqual(parsed["protocol"], "hysteria2")
         self.assertEqual(parsed["auth"], "")
 
-    def test_unsupported_ssr_is_inconclusive_not_fail(self):
-        result = self.tester.test_link(
-            "ssr://" + base64.b64encode(
-                b"example.com:443:origin:aes-128-gcm:plain:cGFzcw=="
-            ).decode()
-        )
+    def test_unsupported_ssr_uses_hiddify_parser_result_without_fallback(self):
+        link = "ssr://" + base64.b64encode(
+            b"example.com:443:origin:aes-128-gcm:plain:cGFzcw=="
+        ).decode()
+        with patch.object(self.tester, "_probe_through_proxy", return_value={
+            "status": "inconclusive",
+            "test_core": "hiddify-core",
+            "capability_rejection": True,
+            "details": "Hiddify Core parser rejected unsupported protocol",
+            "diagnostics": {"parse_rpc": {"rpc": "Parse", "status": "rejected"}},
+        }) as hiddify:
+            result = self.tester.test_link(link)
+        hiddify.assert_called_once_with(link, unittest.mock.ANY, stage="all")
         self.assertEqual(result["status"], "inconclusive")
-        self.assertIn("not supported", result["details"].lower())
+        self.assertEqual(result["test_core"], "hiddify-core")
+        self.assertIn("unsupported", result["details"].lower())
 
     def test_publisher_changes_share_link_remark_only(self):
         original = "vless://uuid@example.com:443?security=tls&type=ws&path=%2Fws#old"
@@ -371,8 +379,17 @@ class ConfigPipelineTests(unittest.TestCase):
         }), redirect_stdout(output):
             self.tester.test_link(link)
 
+        lines = output.getvalue().strip().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith("CONFIG_TEST_RESULT_JSON | "))
+        record = json.loads(lines[0].split(" | ", 1)[1])
+        self.assertEqual(record["event"], "CONFIG_TEST_RESULT")
+        self.assertEqual(record["test_core"], "hiddify-core")
+        self.assertEqual(record["status"], "pass")
+        self.assertIn("config_id", record)
+        self.assertNotIn("test-uuid", lines[0])
         self.assertEqual(
-            output.getvalue().strip(),
+            lines[1],
             (
                 f"CONFIG TEST | {_safe_link_label(link)} | STAGE=ALL | RESULT=PASS "
                 "| PROBE_LATENCY=None | SPEED=None | DETAILS=fixture"

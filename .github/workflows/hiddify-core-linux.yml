@@ -79,7 +79,7 @@ jobs:
           test -x "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge"
           file "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge"
 
-      - name: Smoke-test Core parser, lifecycle, SOCKS and DownloadTest RPCs
+      - name: Smoke-test Core parser, lifecycle, UrlTest and DownloadTest RPCs
         working-directory: hiddify-core
         env:
           BRIDGE_BIN: ${{ runner.temp }}/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge
@@ -94,8 +94,11 @@ jobs:
           assert result["test_core"] == "hiddify-core", result
           assert result["status"] == "inconclusive", result
           assert result["latency_ms"] is not None, result
-          assert "SOCKS5" in result["details"], result
-          print("Hiddify Core Parse/Start/OutboundsInfo and loopback SOCKS smoke test passed")
+          assert "HIDDIFY_URL_TEST=INCONCLUSIVE" in result["details"], result
+          url_result = result["diagnostics"]["url_test"]["result"]
+          assert url_result["url_test_delay_ms"] >= 65535, result
+          assert url_result["url_test_time"], result
+          print("Hiddify Core Parse/Start/UrlTest and OutboundsInfo smoke test passed")
           PY
           printf '{"config":"%s","stage":"speed"}' "$smoke_config" | "$BRIDGE_BIN" > "$RUNNER_TEMP/hiddify-speed-smoke.json"
           python - "$RUNNER_TEMP/hiddify-speed-smoke.json" <<'PY'
@@ -104,6 +107,8 @@ jobs:
           assert result["core_revision"] == "aabc19ac44a7137f9f809ca781a1a086116dd999", result
           assert result["test_core"] == "hiddify-core", result
           assert "DownloadTest" in result["details"] or "HIDDIFY_DOWNLOAD_TEST=" in result["details"], result
+          phases = result["diagnostics"]["phases"]
+          assert any(phase["name"] == "download_test_rpc" for phase in phases), result
           print("Hiddify Core official DownloadTest RPC smoke test passed")
           PY
 
@@ -123,5 +128,5 @@ jobs:
             echo "- Commit: aabc19ac44a7137f9f809ca781a1a086116dd999"
             echo "- Target: Linux amd64"
             echo "- Build tags: upstream Makefile CLI_TAGS with NAIVE=0"
-            echo "- Scope: compile-only; runtime integration is validated separately"
+            echo "- Scope: Linux amd64 compile plus native Parse, Start, UrlTest and DownloadTest RPC smoke tests"
           } >> "$GITHUB_STEP_SUMMARY"
