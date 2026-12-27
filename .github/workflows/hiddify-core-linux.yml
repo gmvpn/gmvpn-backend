@@ -65,6 +65,27 @@ jobs:
           go test $LINKNAME_FLAGS -tags "$HIDDIFY_TAGS" ./v2/hcore -run '^$' -count=1
           go test $LINKNAME_FLAGS -tags "$HIDDIFY_TAGS" ./v2/config ./v2/hutils -run '^$' -count=1
 
+      - name: Build the Backend Hiddify Core bridge
+        working-directory: hiddify-core
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p cmd/gmvpn-bridge "$RUNNER_TEMP/gmvpn-tools/hiddify-core"
+          cp ../hiddify-bridge/main.go cmd/gmvpn-bridge/main.go
+          LINKNAME_FLAGS='-ldflags=-checklinkname=0'
+          go build $LINKNAME_FLAGS -tags "$HIDDIFY_TAGS" -o "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge" ./cmd/gmvpn-bridge
+          test -x "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge"
+          file "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge"
+
+      - name: Upload the compiled Backend bridge
+        uses: actions/upload-artifact@v4
+        with:
+          name: gmvpn-hiddify-core-linux-amd64
+          path: ${{ runner.temp }}/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Record exact Core revision
         run: |
           {
