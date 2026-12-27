@@ -31,6 +31,7 @@ jobs:
           ref: aabc19ac44a7137f9f809ca781a1a086116dd999
           path: hiddify-core
           fetch-depth: 1
+          submodules: recursive
 
       - name: Install exact Go toolchain
         uses: actions/setup-go@v6
@@ -44,6 +45,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "aabc19ac44a7137f9f809ca781a1a086116dd999"
+          git submodule status --recursive
+          test -d hiddify-sing-box/replace/sing
+          test -d hiddify-sing-box/replace/psiphon-tls
           grep -Fx 'go 1.27.5' go.mod
           go version
           echo "HIDDIFY_TAGS=$(make -s NAIVE=0 print-CLI_TAGS)" >> "$GITHUB_ENV"
