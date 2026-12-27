@@ -218,7 +218,7 @@ class ConfigStatsTests(unittest.TestCase):
         self.assertEqual(self.database.get_probe_candidates(), [])
         self.assertEqual(self.database.get_ranked_subscription_configs(), [])
 
-    def test_subscription_ignores_legacy_non_xray_pass_results(self):
+    def test_subscription_ignores_legacy_unsupported_core_pass_results(self):
         link_hash = self.add_config("fixture://legacy-core")
         self.database.mark_config_result(
             link_hash, "pass", probe_latency_ms=10, download_speed_kbps=500,
