@@ -419,7 +419,14 @@ func run(req request) (out result) {
 		}
 		if testedInfo.GetError() != "" {
 			healthStatus = "fail"
-			healthDetails = "Hiddify Core UrlTest failed: " + testedInfo.GetError()
+			healthDetails = fmt.Sprintf("HIDDIFY_URL_TEST=FAIL; delay_ms=%d; error=%s; outbound=%s",
+				testedInfo.GetUrlTestDelay(), testedInfo.GetError(), tag)
+		} else if testedInfo.GetUrlTestDelay() <= 0 || testedInfo.GetUrlTestDelay() >= 65535 {
+			// Hiddify Core uses 65535 as the URL-test timeout/unreachable sentinel.
+			// A completed RPC with this value is not a successful health result.
+			healthStatus = "inconclusive"
+			healthDetails = fmt.Sprintf("HIDDIFY_URL_TEST=INCONCLUSIVE; delay_ms=%d; error=empty; outbound=%s",
+				testedInfo.GetUrlTestDelay(), tag)
 		} else {
 			healthStatus = "pass"
 			probeLatency = int64Ptr(int64(testedInfo.GetUrlTestDelay()))
