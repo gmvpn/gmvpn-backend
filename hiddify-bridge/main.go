@@ -180,12 +180,18 @@ func run(req request) (out result) {
 	settingsCancel()
 	if settingsErr != nil || settingsResponse == nil || settingsResponse.GetCode() != hcommon.ResponseCode_OK {
 		message := fmt.Sprint(settingsErr)
-		if settingsResponse != nil && settingsResponse.GetMessage() != "" {
-			message = settingsResponse.GetMessage()
+		fields := map[string]interface{}{"rpc": "ChangeHiddifySettings"}
+		if settingsResponse != nil {
+			fields["response_code"] = fmt.Sprint(settingsResponse.GetCode())
+			fields["response_message"] = settingsResponse.GetMessage()
+			if settingsResponse.GetMessage() != "" {
+				message = settingsResponse.GetMessage()
+			}
 		}
-		recordPhase("change_hiddify_settings_rpc", "error", phaseStarted, map[string]interface{}{
-			"rpc": "ChangeHiddifySettings", "response_code": fmt.Sprint(settingsResponse.GetCode()), "error": message,
-		})
+		if settingsErr != nil {
+			fields["error"] = settingsErr.Error()
+		}
+		recordPhase("change_hiddify_settings_rpc", "error", phaseStarted, fields)
 		return failure("apply safe Backend Hiddify settings: "+message, false)
 	}
 	recordPhase("change_hiddify_settings_rpc", "pass", phaseStarted, map[string]interface{}{
@@ -308,15 +314,19 @@ func run(req request) (out result) {
 		recordPhase("outbounds_info_initial", "error", phaseStarted, map[string]interface{}{"rpc": "OutboundsInfo", "error": err.Error()})
 		return failure("Hiddify Core returned no outbound snapshot: "+err.Error(), false)
 	}
+	groupCount := 0
+	if initialSnapshot != nil {
+		groupCount = len(initialSnapshot.GetItems())
+	}
 	tag := selectProxyTag(initialSnapshot)
 	if tag == "" {
-		recordPhase("outbounds_info_initial", "error", phaseStarted, map[string]interface{}{"rpc": "OutboundsInfo", "outbound_groups": len(initialSnapshot.GetItems()), "error": "no selectable proxy outbound found"})
+		recordPhase("outbounds_info_initial", "error", phaseStarted, map[string]interface{}{"rpc": "OutboundsInfo", "outbound_groups": groupCount, "error": "no selectable proxy outbound found"})
 		return failure("Hiddify Core returned no selectable proxy outbound", false)
 	}
 	initialInfo := findOutbound(initialSnapshot, tag)
 	diagnostics["selected_outbound"] = outboundDiagnostics(initialInfo)
 	recordPhase("outbounds_info_initial", "pass", phaseStarted, map[string]interface{}{
-		"rpc": "OutboundsInfo", "outbound_groups": len(initialSnapshot.GetItems()), "selected_tag": tag,
+		"rpc": "OutboundsInfo", "outbound_groups": groupCount, "selected_tag": tag,
 		"selected_outbound": outboundDiagnostics(initialInfo),
 	})
 
