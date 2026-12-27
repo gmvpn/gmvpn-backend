@@ -178,11 +178,11 @@ func run(req request) (out result) {
 		HiddifySettingsJson: settingsJSON,
 	})
 	settingsCancel()
-	if settingsErr != nil || settingsResponse == nil || settingsResponse.GetCode() != hcommon.ResponseCode_OK {
+	if settingsErr != nil || settingsResponse == nil {
 		message := fmt.Sprint(settingsErr)
 		fields := map[string]interface{}{"rpc": "ChangeHiddifySettings"}
 		if settingsResponse != nil {
-			fields["response_code"] = fmt.Sprint(settingsResponse.GetCode())
+			fields["message_type"] = fmt.Sprint(settingsResponse.GetMessageType())
 			fields["response_message"] = settingsResponse.GetMessage()
 			if settingsResponse.GetMessage() != "" {
 				message = settingsResponse.GetMessage()
@@ -195,7 +195,7 @@ func run(req request) (out result) {
 		return failure("apply safe Backend Hiddify settings: "+message, false)
 	}
 	recordPhase("change_hiddify_settings_rpc", "pass", phaseStarted, map[string]interface{}{
-		"rpc": "ChangeHiddifySettings", "response_code": fmt.Sprint(settingsResponse.GetCode()),
+		"rpc": "ChangeHiddifySettings", "message_type": fmt.Sprint(settingsResponse.GetMessageType()),
 		"response_message": settingsResponse.GetMessage(),
 		"tun_enabled": false, "system_proxy_enabled": false, "clash_api_enabled": false,
 	})
