@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -109,8 +108,6 @@ func run(req request) (out result) {
 	}
 
 	mode := hcore.SetupMode_GRPC_BACKGROUND_INSECURE
-	setupCtx, setupCancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer setupCancel()
 	setup := &hcore.SetupRequest{
 		BasePath:   root,
 		WorkingDir: root,
@@ -123,9 +120,6 @@ func run(req request) (out result) {
 		return failure("Hiddify Core setup failed: "+err.Error(), false)
 	}
 	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		defer cancel()
-		_ = closeCtx
 		if _, closeErr := hcore.Close(mode); closeErr != nil {
 			fmt.Fprintln(os.Stderr, "Hiddify Core close:", closeErr)
 		}
@@ -136,8 +130,6 @@ func run(req request) (out result) {
 		return failure("Hiddify Core did not publish its local gRPC address", false)
 	}
 
-	dialCtx, dialCancel := context.WithTimeout(setupCtx, 10*time.Second)
-	defer dialCancel()
 	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return failure("connect to local Hiddify Core RPC: "+err.Error(), false)
@@ -490,4 +482,3 @@ func releaseCoreLock(file *os.File) {
 func int64Ptr(value int64) *int64 { return &value }
 func floatPtr(value float64) *float64 { return &value }
 
-var _ = errors.Is
