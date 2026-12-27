@@ -121,8 +121,47 @@ def main():
         if status.returncode != 0:
             subprocess.run(["git", "-C", str(state_dir), "config", "user.name", "github-actions[bot]"], check=True)
             subprocess.run(["git", "-C", str(state_dir), "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=True)
-            subprocess.run(["git", "-C", str(state_dir), "commit", "-m", "Recover interrupted backend run"], check=True)
-            subprocess.run(["git", "-C", str(state_dir), "push", "origin", "HEAD:main"], check=True)
+            subprocess.run(["git", "-C", str(state_dir), "commit", "-m", "Recover stale backend run"], check=True)
+            push = subprocess.run(
+                ["git", "-C", str(state_dir), "push", "origin", "HEAD:main"],
+                check=False, text=True, capture_output=True,
+            )
+            if push.returncode != 0:
+                detail = (push.stderr or push.stdout or "").strip()
+                if not any(token in detail.lower() for token in (
+                    "non-fast-forward", "fetch first", "[rejected]", "fetching",
+                )):
+                    raise RuntimeError(
+                        f"Unable to persist scheduler recovery: {detail[-3000:]}"
+                    )
+                subprocess.run(
+                    ["git", "-C", str(state_dir), "fetch", "origin", "main"],
+                    check=True,
+                )
+                remote_db_changed = subprocess.run(
+                    [
+                        "git", "-C", str(state_dir), "diff", "--quiet",
+                        "HEAD^", "origin/main", "--", "backend.sqlite3",
+                    ],
+                    check=False,
+                )
+                if remote_db_changed.returncode == 1:
+                    raise RuntimeError(
+                        "Refusing to overwrite a newer remote SQLite snapshot "
+                        "during scheduler recovery; reload the data repository first"
+                    )
+                if remote_db_changed.returncode != 0:
+                    raise RuntimeError(
+                        "Unable to determine whether the remote SQLite snapshot changed"
+                    )
+                subprocess.run(
+                    ["git", "-C", str(state_dir), "rebase", "origin/main"],
+                    check=True,
+                )
+                subprocess.run(
+                    ["git", "-C", str(state_dir), "push", "origin", "HEAD:main"],
+                    check=True,
+                )
 
     print(f"Backend operation due: {due}")
     output = os.getenv("GITHUB_OUTPUT")
