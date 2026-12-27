@@ -3,7 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -12,7 +12,7 @@ from check_schedule import main
 
 
 class StaleSchedulerRecoveryTests(unittest.TestCase):
-    def test_interrupted_lease_is_recovered_with_one_hour_cooldown(self):
+    def test_interrupted_lease_is_recovered_after_hard_timeout_with_short_backoff(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             db_path = root / "backend.sqlite3"
@@ -21,10 +21,12 @@ class StaleSchedulerRecoveryTests(unittest.TestCase):
                 conn.execute(
                     "CREATE TABLE scheduler_state ("
                     "id INTEGER PRIMARY KEY, run_status TEXT, "
-                    "last_test_finished_at TEXT, next_run_at TEXT)"
+                    "last_run_started_at TEXT, last_test_finished_at TEXT, next_run_at TEXT)"
                 )
+                started_at = (datetime.now(timezone.utc) - timedelta(hours=6, minutes=11)).isoformat().replace("+00:00", "Z")
                 conn.execute(
-                    "INSERT INTO scheduler_state VALUES (1, 'running', NULL, NULL)"
+                    "INSERT INTO scheduler_state VALUES (1, 'running', ?, NULL, NULL)",
+                    (started_at,),
                 )
 
             with patch.dict(os.environ, {
@@ -37,7 +39,7 @@ class StaleSchedulerRecoveryTests(unittest.TestCase):
                 with redirect_stdout(stdout):
                     main()
 
-            self.assertIn("Recovered interrupted backend lease", stdout.getvalue())
+            self.assertIn("Recovered stale backend lease", stdout.getvalue())
             self.assertIn("Backend operation due: False", stdout.getvalue())
             self.assertIn("due=false", output_path.read_text(encoding="utf-8"))
 
@@ -47,7 +49,8 @@ class StaleSchedulerRecoveryTests(unittest.TestCase):
                 ).fetchone()
             self.assertEqual(status, "failed")
             next_run_at = datetime.fromisoformat(next_run.replace("Z", "+00:00"))
-            self.assertGreaterEqual(next_run_at, datetime.now(timezone.utc) + __import__('datetime').timedelta(minutes=59))
+            self.assertGreaterEqual(next_run_at, datetime.now(timezone.utc) + timedelta(minutes=14))
+            self.assertLessEqual(next_run_at, datetime.now(timezone.utc) + timedelta(minutes=16))
 
 
 if __name__ == "__main__":
