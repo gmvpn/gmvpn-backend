@@ -128,5 +128,5 @@ jobs:
             echo "- Commit: aabc19ac44a7137f9f809ca781a1a086116dd999"
             echo "- Target: Linux amd64"
             echo "- Build tags: upstream Makefile CLI_TAGS with NAIVE=0"
-            echo "- Scope: compile-only; runtime integration is validated separately"
+            echo "- Scope: Linux amd64 compile plus native Parse, Start, UrlTest and DownloadTest RPC smoke tests"
           } >> "$GITHUB_STEP_SUMMARY"
