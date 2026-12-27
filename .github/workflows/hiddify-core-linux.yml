@@ -60,35 +60,10 @@ jobs:
           set -euo pipefail
           echo "Using upstream CLI tags: $HIDDIFY_TAGS"
           # The pinned sing-box libbox uses runtime/pprof linkname hooks for OOM profiles.
-          # Go's default linkname allowlist rejects parseProcSelfMaps; keep the exact pinned
-          # Go toolchain and explicitly permit this upstream hook for this compatibility build.
+          # Permit the upstream runtime linkname hook for this Linux compatibility build.
           LINKNAME_FLAGS='-ldflags=-checklinkname=0'
-          go test $LINKNAME_FLAGS -tags "$HIDDIFY_TAGS" ./v2/hcore -run '^
-
-      - name: Record exact Core revision
-        run: |
-          {
-            echo "## Hiddify Core Linux compile"
-            echo "- Repository: hiddify/hiddify-core"
-            echo "- Commit: aabc19ac44a7137f9f809ca781a1a086116dd999"
-            echo "- Target: Linux amd64"
-            echo "- Build tags: upstream Makefile CLI_TAGS with NAIVE=0"
-            echo "- Scope: compile-only; runtime integration is validated separately"
-          } >> "$GITHUB_STEP_SUMMARY"
- -count=1
-          go test $LINKNAME_FLAGS -tags "$HIDDIFY_TAGS" ./v2/config ./v2/hutils -run '^
-
-      - name: Record exact Core revision
-        run: |
-          {
-            echo "## Hiddify Core Linux compile"
-            echo "- Repository: hiddify/hiddify-core"
-            echo "- Commit: aabc19ac44a7137f9f809ca781a1a086116dd999"
-            echo "- Target: Linux amd64"
-            echo "- Build tags: upstream Makefile CLI_TAGS with NAIVE=0"
-            echo "- Scope: compile-only; runtime integration is validated separately"
-          } >> "$GITHUB_STEP_SUMMARY"
- -count=1
+          go test $LINKNAME_FLAGS -tags "$HIDDIFY_TAGS" ./v2/hcore -run '^$' -count=1
+          go test $LINKNAME_FLAGS -tags "$HIDDIFY_TAGS" ./v2/config ./v2/hutils -run '^$' -count=1
 
       - name: Record exact Core revision
         run: |
