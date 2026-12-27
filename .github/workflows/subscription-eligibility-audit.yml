@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/subscription-eligibility-audit.yml
+      - app/db.py
 
 permissions:
   contents: read
@@ -61,6 +62,7 @@ jobs:
                     FROM config_checks c
                   )
                   SELECT r.id raw_config_id,r.link_hash,r.protocol,r.is_active,
+                         r.last_status raw_last_status,r.last_test_core raw_last_test_core,
                          p.speed_status,p.speed_kbps,p.speed_bytes,p.health_status,
                          p.submitted_at probe_submitted_at,
                          b.status backend_status,b.test_core backend_core,
@@ -68,11 +70,11 @@ jobs:
                          CASE WHEN p.link_hash IS NOT NULL
                            AND p.speed_status='PASS' AND p.speed_kbps>40 THEN 1 ELSE 0 END probe_pass_gt40,
                          CASE WHEN p.link_hash IS NOT NULL
-                           AND p.speed_status='PASS' AND p.speed_kbps>40
-                           AND p.speed_bytes>0 THEN 1 ELSE 0 END probe_bytes_gate,
+                           AND p.speed_status='PASS' AND p.speed_bytes>=524288
+                           AND p.speed_kbps>40 THEN 1 ELSE 0 END probe_publisher_gate,
                          CASE WHEN p.link_hash IS NOT NULL
                            AND p.submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours') THEN 1 ELSE 0 END probe_fresh,
-                         CASE WHEN b.status='pass' AND b.test_core IN ('sing-box','xray')
+                         CASE WHEN b.status='pass' AND b.test_core IN ('hiddify-core','sing-box','xray')
                            AND b.checked_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                            THEN 1 ELSE 0 END backend_fresh_pass
                   FROM raw_configs r
@@ -85,20 +87,22 @@ jobs:
               stages = {
                 "raw_configs_total": len(rows),
                 "active_configs": sum(bool(x["is_active"]) for x in rows),
+                "active_and_raw_last_status_pass": sum(bool(x["is_active"] and x["raw_last_status"] == "pass") for x in rows),
                 "latest_probe_speed_PASS_and_gt40": len(probe_fast),
-                "of_those_positive_speed_bytes": sum(bool(x["probe_bytes_gate"]) for x in probe_fast),
-                "of_those_probe_result_within_24h": sum(bool(x["probe_fresh"]) for x in probe_fast),
-                "of_those_latest_backend_PASS_within_24h": sum(bool(x["backend_fresh_pass"]) for x in probe_fast),
-                "final_publisher_eligible": sum(
-                  bool(x["is_active"] and x["probe_bytes_gate"] and x["probe_fresh"] and x["backend_fresh_pass"])
-                  for x in rows
-                ),
-                "final_eligible_from_probe_fast_set": sum(
-                  bool(x["is_active"] and x["probe_bytes_gate"] and x["probe_fresh"] and x["backend_fresh_pass"])
-                  for x in probe_fast
-                )
+                "of_probe_fast_set_with_at_least_512KiB": sum(bool(x["probe_publisher_gate"]) for x in probe_fast),
+                "of_probe_publisher_gate_with_probe_within_24h": sum(bool(x["probe_publisher_gate"] and x["probe_fresh"]) for x in rows),
+                "of_probe_and_fresh_with_latest_backend_PASS_allowed_core_within_24h": sum(bool(x["probe_publisher_gate"] and x["probe_fresh"] and x["backend_fresh_pass"]) for x in rows),
+                "final_publisher_eligible": sum(bool(
+                  x["is_active"] and x["raw_last_status"] == "pass" and
+                  x["probe_publisher_gate"] and x["probe_fresh"] and x["backend_fresh_pass"]
+                ) for x in rows)
               }
-              fields = ["raw_config_id","link_hash","protocol","is_active","speed_status","speed_kbps","speed_bytes","health_status","probe_submitted_at","backend_status","backend_core","backend_checked_at","probe_pass_gt40","probe_bytes_gate","probe_fresh","backend_fresh_pass"]
+              fields = [
+                "raw_config_id","link_hash","protocol","is_active","raw_last_status","raw_last_test_core",
+                "speed_status","speed_kbps","speed_bytes","health_status","probe_submitted_at",
+                "backend_status","backend_core","backend_checked_at","probe_pass_gt40",
+                "probe_publisher_gate","probe_fresh","backend_fresh_pass"
+              ]
               with open("subscription-eligibility-audit.csv","w",newline="",encoding="utf-8") as f:
                 w=csv.DictWriter(f,fieldnames=fields); w.writeheader()
                 for x in rows: w.writerow({k:x[k] for k in fields})
@@ -108,16 +112,26 @@ jobs:
                 "integrity_check": integrity,
                 "publisher_sql_gates": {
                   "active": "raw_configs.is_active=1",
+                  "raw_backend_status": "raw_configs.last_status='pass'",
                   "latest_probe": "latest row by submitted_at DESC, received_at DESC, id DESC",
-                  "probe": "speed_status='PASS' AND speed_bytes>0 AND speed_kbps>40 AND submitted_at within 24h",
-                  "backend": "latest config_checks row is PASS, core sing-box or xray, checked_at within 24h"
+                  "probe": "speed_status='PASS' AND speed_bytes>=524288 AND speed_kbps>40 AND submitted_at within 24h",
+                  "latest_backend": "latest row by checked_at DESC, id DESC",
+                  "backend": "status='pass' AND test_core IN ('hiddify-core','sing-box','xray') AND checked_at within 24h",
+                  "health": "diagnostic only; not a publisher eligibility gate",
+                  "direct_speed": "diagnostic only; not used for publisher eligibility"
                 },
                 "stage_counts": stages
               }
               Path("subscription-eligibility-summary.json").write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding="utf-8")
-              md=["# Subscription eligibility audit","",f"- Generated UTC: {summary['generated_at_utc']}",f"- SQLite integrity: {integrity}",""]
+              md=["# Subscription eligibility audit","",f"- Generated UTC: {summary['generated_at_utc']}",f"- SQLite integrity: {integrity}","",
+                  "## Exact publisher gates","",
+                  "- Active raw config and raw_configs.last_status=pass",
+                  "- Latest Probe result: Speed PASS, proxy bytes >= 524288, proxy speed > 40 KB/s, submitted within 24h",
+                  "- Latest Backend check: PASS, core hiddify-core/sing-box/xray, checked within 24h",
+                  "- Health and direct-network speed are diagnostic only","",
+                  "## Stage counts",""]
               md += [f"- {k}: **{v:,}**" for k,v in stages.items()]
-              md += ["","Counts are cumulative/independent gate checks over the current database snapshot. Final eligibility uses the exact publisher predicates."]
+              md += ["","Final eligibility is computed using the same predicates and latest-row ordering as Database.get_ranked_subscription_configs."]
               Path("subscription-eligibility-summary.md").write_text("\n".join(md)+"\n",encoding="utf-8")
               print(json.dumps(summary,ensure_ascii=False,indent=2))
               print("\n".join(md))
