@@ -2331,8 +2331,24 @@ class ConfigTester:
                             "status": "inconclusive", "latency_ms": None,
                             "probe_latency_ms": None, "download_speed_kbps": None,
                             "test_duration_ms": None, "test_id": None,
+                            "test_core": "hiddify-core", "stage": "health",
+                            "config_id": str(item["link_hash"])[:12],
                             "details": f"Tester health worker error: {type(exc).__name__}: {exc}",
+                            "diagnostics": {"worker_exception": {"type": type(exc).__name__, "message": str(exc)}},
                         }
+                        print(
+                            "CONFIG_TEST_RESULT_JSON | " + json.dumps({
+                                "event": "CONFIG_TEST_RESULT",
+                                "test_id": None,
+                                "config_id": result["config_id"],
+                                "stage": "health",
+                                "test_core": "hiddify-core",
+                                "status": result["status"],
+                                "details": result["details"],
+                                "diagnostics": result["diagnostics"],
+                            }, ensure_ascii=False, sort_keys=True, default=str),
+                            flush=True,
+                        )
 
                     # Take an independent direct-Internet snapshot right after
                     # this config's Health stage, before any other config's
@@ -2434,8 +2450,24 @@ class ConfigTester:
                                 "status": "inconclusive",
                                 "download_speed_kbps": None,
                                 "test_duration_ms": None,
+                                "test_core": "hiddify-core", "stage": "speed",
+                                "config_id": str(item["link_hash"])[:12],
                                 "details": f"Tester speed worker error: {type(exc).__name__}: {exc}",
+                                "diagnostics": {"worker_exception": {"type": type(exc).__name__, "message": str(exc)}},
                             }
+                            print(
+                                "CONFIG_TEST_RESULT_JSON | " + json.dumps({
+                                    "event": "CONFIG_TEST_RESULT",
+                                    "test_id": None,
+                                    "config_id": speed_result["config_id"],
+                                    "stage": "speed",
+                                    "test_core": "hiddify-core",
+                                    "status": speed_result["status"],
+                                    "details": speed_result["details"],
+                                    "diagnostics": speed_result["diagnostics"],
+                                }, ensure_ascii=False, sort_keys=True, default=str),
+                                flush=True,
+                            )
 
                     if speed_result.get("status") == "cancel" or not self.internet_monitor.confirm_online():
                         interrupted = True
