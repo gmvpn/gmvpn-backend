@@ -131,7 +131,7 @@ func run(req request) (out result) {
 	client := hcore.NewCoreClient(conn)
 
 	settingsCtx, settingsCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	settingsJSON := fmt.Sprintf(`{"enable_clash_api":false,"block_ads":false,"region":"other","log_file":"/dev/null","inbound_options":{"enable_tun":false,"enable_tun_service":false,"set_system_proxy":false,"mixed_port":%d,"tproxy_port":0,"direct_port":0,"redirect_port":0}}`, mixedPort)
+	settingsJSON := fmt.Sprintf(`{"enable-clash-api":false,"block-ads":false,"region":"other","log-file":"/dev/null","enable-tun":false,"enable-tun-service":false,"set-system-proxy":false,"mixed-port":%d,"tproxy-port":0,"direct-port":0,"redirect-port":0}`, mixedPort)
 	settingsResponse, settingsErr := client.ChangeHiddifySettings(settingsCtx, &hcore.ChangeHiddifySettingsRequest{
 		HiddifySettingsJson: settingsJSON,
 	})
