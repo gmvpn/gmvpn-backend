@@ -497,17 +497,51 @@ class ProbeGitHubQueue:
                     issue.get("updated_at"), lease_expired,
                 )
             if lease_expired:
+                # GitHub's label transition is authoritative. Reconcile SQLite
+                # immediately after the PATCH so a comment API failure cannot
+                # strand the row in claimed state.
                 self._request("PATCH",f"/issues/{issue_number}",json={
                     "labels":[JOB_LABEL,QUEUE_LABEL],
                 })
-                self._request("POST",f"/issues/{issue_number}/comments",json={
-                    "body":"Probe claim lease expired; job returned to queue."
-                })
                 for item in payload.get("items", [payload]):
-                    self.database.update_probe_job(item["job_id"], "queued")
+                    reconcile = getattr(self.database, "reconcile_probe_job_state", None)
+                    if reconcile:
+                        reconcile(item["job_id"], "queued", None)
+                    else:
+                        self.database.update_probe_job(item["job_id"], "queued")
+                try:
+                    self._request("POST",f"/issues/{issue_number}/comments",json={
+                        "body":"Probe claim lease expired; job returned to queue."
+                    })
+                except Exception:
+                    LOG.warning(
+                        "Probe lease-expiry comment failed after issue %s was safely requeued",
+                        issue_number, exc_info=True,
+                    )
             elif claim:
                 for item in payload.get("items", [payload]):
-                    self.database.update_probe_job(item["job_id"], "claimed", claim.get("probe_id"))
+                    reconcile = getattr(self.database, "reconcile_probe_job_state", None)
+                    if reconcile:
+                        reconcile(item["job_id"], "claimed", claim.get("probe_id"))
+                    else:
+                        self.database.update_probe_job(item["job_id"], "claimed", claim.get("probe_id"))
+
+        # An Issue carrying the queue label is no longer owned by a Probe.
+        # Repair stale SQLite claims and clear the old Probe ID before capacity
+        # accounting; otherwise the same configs remain blocked indefinitely.
+        for issue in self._list_issues([QUEUE_LABEL], state="open"):
+            payload = self._validated_issue_payload(issue)
+            if not payload:
+                continue
+            issue_number = int(issue.get("number") or 0)
+            if issue_number > 0:
+                seen.add(issue_number)
+            for item in payload.get("items", [payload]):
+                reconcile = getattr(self.database, "reconcile_probe_job_state", None)
+                if reconcile:
+                    reconcile(item["job_id"], "queued", None)
+                else:
+                    self.database.update_probe_job(item["job_id"], "queued")
 
         # Probe removes the claimed label after submitting a report. Completed
         # issues remain open until this backend has validated and imported it.
