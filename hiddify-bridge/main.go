@@ -2,12 +2,10 @@ package main
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -546,14 +544,27 @@ func outboundDiagnostics(info *hcore.OutboundInfo) map[string]interface{} {
 	value := map[string]interface{}{
 		"available": true,
 		"tag": info.GetTag(),
+		"tag_display": info.GetTagDisplay(),
 		"type": info.GetType(),
+		"host": info.GetHost(),
+		"port": info.GetPort(),
 		"status": fmt.Sprint(info.GetStatus()),
 		"is_selected": info.GetIsSelected(),
 		"is_group": info.GetIsGroup(),
+		"group_selected_tag": info.GetGroupSelectedTag(),
+		"group_selected_tag_display": info.GetGroupSelectedTagDisplay(),
+		"is_visible": info.GetIsVisible(),
 		"is_secure": info.GetIsSecure(),
 		"insecure_reason": info.GetInsecureReason(),
+		"detour": info.GetDetour(),
 		"url_test_delay_ms": info.GetUrlTestDelay(),
 		"error": info.GetError(),
+		"sort_delay": info.GetSortDelay(),
+		"resting": info.GetResting(),
+		"deep_search_available": info.GetDeepSearchAvailable(),
+		"last_use_unix_ms": info.GetLastUse(),
+		"upload_total_bytes": info.GetUpload(),
+		"download_total_bytes": info.GetDownload(),
 		"download_bytes_per_second": info.GetDownloadSpeed(),
 		"download_testing": info.GetDownloadTesting(),
 		"download_queued": info.GetDownloadQueued(),
@@ -561,11 +572,33 @@ func outboundDiagnostics(info *hcore.OutboundInfo) map[string]interface{} {
 		"upload_bytes_per_second": info.GetUploadSpeed(),
 		"upload_testing": info.GetUploadTesting(),
 		"upload_queued": info.GetUploadQueued(),
+		"upload_speed_cached": info.GetUploadSpeedCached(),
 	}
 	if info.GetUrlTestTime() != nil {
 		value["url_test_time"] = info.GetUrlTestTime().AsTime().UTC().Format(time.RFC3339Nano)
 	}
+	if info.GetIpinfo() != nil {
+		value["ip_info"] = ipInfoDiagnostics(info.GetIpinfo())
+	}
+	if info.GetServerIpinfo() != nil {
+		value["server_ip_info"] = ipInfoDiagnostics(info.GetServerIpinfo())
+	}
 	return value
+}
+
+func ipInfoDiagnostics(info *hcore.IpInfo) map[string]interface{} {
+	if info == nil {
+		return nil
+	}
+	return map[string]interface{}{
+		"ip": info.GetIp(),
+		"country_code": info.GetCountryCode(),
+		"region": info.GetRegion(),
+		"city": info.GetCity(),
+		"asn": info.GetAsn(),
+		"org": info.GetOrg(),
+		"from_cache": info.GetFromCache(),
+	}
 }
 
 func isCapabilityRejection(message string) bool {
@@ -618,192 +651,6 @@ func findOutbound(snapshot *hcore.OutboundGroupList, tag string) *hcore.Outbound
 		}
 	}
 	return nil
-}
-
-func proxyHTTPClient(address string) *http.Client {
-	return &http.Client{
-		Timeout: 12 * time.Second,
-		Transport: &http.Transport{
-			// Match the Backend's existing socks5h requests: domain names are
-			// resolved by the proxy/Core, not by the runner's direct resolver.
-			DialContext: func(ctx context.Context, network, target string) (net.Conn, error) {
-				return dialSOCKS5(ctx, address, target)
-			},
-			ForceAttemptHTTP2: false,
-		},
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-}
-
-func verifySOCKS5(proxyAddress string) (bool, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	conn, err := dialSOCKS5(ctx, proxyAddress, "203.0.113.1:443")
-	if err == nil {
-		_ = conn.Close()
-		return true, "SOCKS5_HANDSHAKE=PASS"
-	}
-	if strings.Contains(err.Error(), "SOCKS5 CONNECT failed") {
-		// The SOCKS server accepted the greeting and returned a valid CONNECT
-		// failure for the reserved TEST-NET address; the local SOCKS protocol works.
-		return true, "SOCKS5_HANDSHAKE=PASS; remote CONNECT rejected as expected"
-	}
-	return false, err.Error()
-}
-
-func dialSOCKS5(ctx context.Context, proxyAddress, target string) (net.Conn, error) {
-	conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", proxyAddress)
-	if err != nil {
-		return nil, err
-	}
-	fail := func(err error) (net.Conn, error) {
-		_ = conn.Close()
-		return nil, err
-	}
-	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
-	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
-		return fail(err)
-	}
-	greeting := make([]byte, 2)
-	if _, err := io.ReadFull(conn, greeting); err != nil {
-		return fail(fmt.Errorf("SOCKS5 greeting read: %w", err))
-	}
-	if greeting[0] != 0x05 || greeting[1] != 0x00 {
-		return fail(fmt.Errorf("SOCKS5 proxy rejected no-auth negotiation: %x", greeting))
-	}
-
-	host, portText, err := net.SplitHostPort(target)
-	if err != nil {
-		return fail(err)
-	}
-	portNumber, err := net.LookupPort("tcp", portText)
-	if err != nil {
-		return fail(err)
-	}
-	request := []byte{0x05, 0x01, 0x00}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip4 := ip.To4(); ip4 != nil {
-			request = append(request, 0x01)
-			request = append(request, ip4...)
-		} else {
-			request = append(request, 0x04)
-			request = append(request, ip.To16()...)
-		}
-	} else {
-		if len(host) == 0 || len(host) > 255 {
-			return fail(fmt.Errorf("invalid SOCKS5 domain length"))
-		}
-		request = append(request, 0x03, byte(len(host)))
-		request = append(request, []byte(host)...)
-	}
-	var portBytes [2]byte
-	binary.BigEndian.PutUint16(portBytes[:], uint16(portNumber))
-	request = append(request, portBytes[:]...)
-	if _, err := conn.Write(request); err != nil {
-		return fail(err)
-	}
-
-	reply := make([]byte, 4)
-	if _, err := io.ReadFull(conn, reply); err != nil {
-		return fail(fmt.Errorf("SOCKS5 CONNECT reply read: %w", err))
-	}
-	if reply[0] != 0x05 || reply[1] != 0x00 {
-		return fail(fmt.Errorf("SOCKS5 CONNECT failed: %x", reply))
-	}
-	var boundLength int
-	switch reply[3] {
-	case 0x01:
-		boundLength = 4
-	case 0x04:
-		boundLength = 16
-	case 0x03:
-		domainLength := []byte{0}
-		if _, err := io.ReadFull(conn, domainLength); err != nil {
-			return fail(err)
-		}
-		boundLength = int(domainLength[0])
-	default:
-		return fail(fmt.Errorf("SOCKS5 proxy returned invalid address type %d", reply[3]))
-	}
-	if _, err := io.CopyN(io.Discard, conn, int64(boundLength+2)); err != nil {
-		return fail(err)
-	}
-	_ = conn.SetDeadline(time.Time{})
-	return conn, nil
-}
-
-func checkHTTPS204(client *http.Client) (bool, int64, string) {
-	targets := []string{
-		"https://www.gstatic.com/generate_204",
-		"https://cp.cloudflare.com/generate_204",
-	}
-	var failures []string
-	for _, target := range targets {
-		started := time.Now()
-		req, _ := http.NewRequest(http.MethodGet, target, nil)
-		req.Header.Set("Cache-Control", "no-cache")
-		resp, err := client.Do(req)
-		if err != nil {
-			failures = append(failures, target+": "+err.Error())
-			continue
-		}
-		_ = resp.Body.Close()
-		elapsed := time.Since(started).Milliseconds()
-		if resp.StatusCode == http.StatusNoContent {
-			return true, elapsed, fmt.Sprintf("HTTP_204=%s; latency_ms=%d", target, elapsed)
-		}
-		failures = append(failures, fmt.Sprintf("%s: HTTP %d", target, resp.StatusCode))
-	}
-	return false, 0, strings.Join(failures, " | ")
-}
-
-func checkSmallTransfer(client *http.Client) (bool, string) {
-	type target struct {
-		name  string
-		url   string
-		rangeHeader string
-	}
-	targets := []target{
-		{name: "Cloudflare", url: "https://speed.cloudflare.com/__down?bytes=8192"},
-		{name: "CacheFly", url: "https://cachefly.cachefly.net/1mb.test", rangeHeader: "bytes=0-8191"},
-	}
-	var failures []string
-	for _, item := range targets {
-		req, _ := http.NewRequest(http.MethodGet, item.url, nil)
-		req.Header.Set("Accept-Encoding", "identity")
-		req.Header.Set("Cache-Control", "no-cache")
-		if item.rangeHeader != "" {
-			req.Header.Set("Range", item.rangeHeader)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			failures = append(failures, item.name+": "+err.Error())
-			continue
-		}
-		n, readErr := io.CopyN(io.Discard, resp.Body, 8192)
-		_ = resp.Body.Close()
-		if readErr == nil && n == 8192 && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent) {
-			return true, fmt.Sprintf("HEALTH_BODY_8K=%s", item.name)
-		}
-		failures = append(failures, fmt.Sprintf("%s: status=%d bytes=%d error=%v", item.name, resp.StatusCode, n, readErr))
-	}
-	return false, strings.Join(failures, " | ")
-}
-
-func speedVerdict(speed *float64) string {
-	if speed == nil {
-		return "FAIL"
-	}
-	return "PASS"
-}
-
-func speedFailureStatus(stage string) string {
-	if stage == "all" {
-		return "pass" // Backend's Health verdict remains independent from Speed.
-	}
-	return "fail"
 }
 
 func waitTCP(address string, timeout time.Duration) error {
