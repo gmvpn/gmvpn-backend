@@ -347,7 +347,8 @@ class ConfigTester:
 
         # sing-box remains primary. Xray is selected only when the strict
         # sing-box renderer cannot represent a valid canonical descriptor.
-        self.test_core = "sing-box"
+        self.hiddify_bridge_bin = os.getenv("HIDDIFY_CORE_BRIDGE_BIN", "").strip().strip('"')
+        self.test_core = "hiddify-core" if self.hiddify_bridge_bin else "sing-box"
         self.singbox_bin = os.getenv("SINGBOX_BIN", "").strip().strip('"')
         self.xray_bin = os.getenv("XRAY_BIN", "").strip().strip('"')
         if not self.singbox_bin:
@@ -1654,10 +1655,129 @@ class ConfigTester:
         return result
 
     # =========================================================
+    # HIDDIFY CORE BRIDGE
+    # =========================================================
+
+    def _probe_through_hiddify(self, link, test_id, stage="all"):
+        """Run the pinned Hiddify Core parser, lifecycle and official DownloadTest API."""
+        binary = getattr(self, "hiddify_bridge_bin", "")
+        if not binary or not os.path.isfile(binary):
+            raise FileNotFoundError(
+                f"Pinned Hiddify Core bridge executable is unavailable: {binary or '<unset>'}"
+            )
+
+        request_payload = json.dumps(
+            {"config": link, "stage": stage},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        _tester_debug(
+            "HIDDIFY_CORE_BRIDGE_START",
+            test_id=test_id,
+            bridge=binary,
+            stage=stage,
+            input_bytes=len(request_payload.encode("utf-8")),
+        )
+        completed = subprocess.run(
+            [binary],
+            input=request_payload,
+            capture_output=True,
+            text=True,
+            timeout=_configured_proxy_test_timeout(),
+            check=False,
+        )
+        self._ensure_direct_online()
+        stderr_bytes = len((completed.stderr or "").encode("utf-8", errors="replace"))
+        if completed.returncode != 0:
+            _tester_debug(
+                "HIDDIFY_CORE_BRIDGE_EXIT",
+                test_id=test_id,
+                return_code=completed.returncode,
+                stderr_bytes=stderr_bytes,
+            )
+        try:
+            payload = json.loads((completed.stdout or "").strip().splitlines()[-1])
+        except (json.JSONDecodeError, IndexError) as exc:
+            raise RuntimeError(
+                "Hiddify Core bridge returned no valid JSON result; "
+                f"exit={completed.returncode}; stderr_bytes={stderr_bytes}"
+            ) from exc
+
+        actual_revision = str(payload.get("core_revision") or "")
+        expected_revision = "aabc19ac44a7137f9f809ca781a1a086116dd999"
+        if actual_revision != expected_revision:
+            raise RuntimeError(
+                "Hiddify Core bridge revision mismatch: "
+                f"expected={expected_revision}, actual={actual_revision or '<missing>'}"
+            )
+        if payload.get("capability_rejection"):
+            raise UnsupportedCoreProtocolError(
+                "Hiddify Core cannot represent this valid config: "
+                + str(payload.get("details") or "capability rejection")
+            )
+
+        status = str(payload.get("status") or "inconclusive").lower()
+        if status not in {"pass", "fail", "inconclusive", "cancel"}:
+            raise RuntimeError(f"Hiddify Core bridge returned invalid status: {status}")
+        payload["test_core"] = "hiddify-core"
+        _tester_debug(
+            "HIDDIFY_CORE_BRIDGE_RESULT",
+            test_id=test_id,
+            status=status,
+            core_revision=actual_revision,
+            probe_latency_ms=payload.get("probe_latency_ms"),
+            download_speed_kbps=payload.get("download_speed_kbps"),
+            details=payload.get("details"),
+            stderr_bytes=stderr_bytes,
+        )
+        return payload
+
+    # =========================================================
     # TEST DISPATCH
     # =========================================================
 
     def _probe_through_proxy(self, link, test_id, stage="all"):
+        if getattr(self, "hiddify_bridge_bin", ""):
+            try:
+                return self._probe_through_hiddify(link, test_id, stage=stage)
+            except UnsupportedCoreProtocolError as hiddify_error:
+                _tester_debug(
+                    "CORE_FALLBACK_SELECTED",
+                    test_id=test_id,
+                    primary_core="hiddify-core",
+                    fallback_core="sing-box",
+                    reason=str(hiddify_error),
+                )
+                # Only a parser/capability rejection can reach this point.
+                # Network, DNS, startup and download failures remain final.
+                try:
+                    result = self._probe_through_singbox(link, test_id, stage=stage)
+                    _tester_debug(
+                        "CORE_FALLBACK_RESULT",
+                        test_id=test_id,
+                        core=result.get("test_core", "sing-box"),
+                        status=result.get("status"),
+                        details=result.get("details"),
+                    )
+                    return result
+                except UnsupportedCoreProtocolError as singbox_error:
+                    try:
+                        result = self._probe_through_xray(link, test_id, stage=stage)
+                        _tester_debug(
+                            "CORE_FALLBACK_RESULT",
+                            test_id=test_id,
+                            core="xray",
+                            status=result.get("status"),
+                            details=result.get("details"),
+                        )
+                        return result
+                    except UnsupportedCoreProtocolError as xray_error:
+                        raise UnsupportedCoreProtocolError(
+                            "Protocol/feature not supported by available cores; "
+                            f"Hiddify Core: {hiddify_error}; sing-box: {singbox_error}; "
+                            f"Xray: {xray_error}"
+                        ) from xray_error
+
         extended = parse_extended_config(link)
         if extended is not None and extended.get("engine") == "xray":
             return self._probe_through_xray(link, test_id, stage=stage)
@@ -1699,7 +1819,11 @@ class ConfigTester:
             try:
                 extended_config = parse_extended_config(link)
             except UnsupportedConfigFormatError as exc:
-                raise UnsupportedCoreProtocolError(str(exc)) from exc
+                if getattr(self, "hiddify_bridge_bin", ""):
+                    # Hiddify's official parser is authoritative when the bridge is enabled.
+                    extended_config = None
+                else:
+                    raise UnsupportedCoreProtocolError(str(exc)) from exc
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
                 raise InvalidConfigError(str(exc)) from exc
 
@@ -1737,13 +1861,22 @@ class ConfigTester:
                 scheme = parsed_config["protocol"]
             else:
                 if scheme == "native-config" or scheme not in PROTOCOL_FIELDS:
-                    raise UnsupportedCoreProtocolError(
-                        f"No backend adapter for input protocol/format: {scheme}"
-                    )
-                try:
-                    parsed_config = parse_config(link)
-                except (ValueError, TypeError, json.JSONDecodeError) as exc:
-                    raise InvalidConfigError(str(exc)) from exc
+                    if getattr(self, "hiddify_bridge_bin", ""):
+                        # Let the pinned Hiddify parser decide whether a format is valid
+                        # and supported; do not reject it using the legacy Python table.
+                        parsed_config = {"protocol": scheme, "server": None, "port": None}
+                    else:
+                        raise UnsupportedCoreProtocolError(
+                            f"No backend adapter for input protocol/format: {scheme}"
+                        )
+                else:
+                    try:
+                        parsed_config = parse_config(link)
+                    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                        if getattr(self, "hiddify_bridge_bin", ""):
+                            parsed_config = {"protocol": scheme, "server": None, "port": None}
+                        else:
+                            raise InvalidConfigError(str(exc)) from exc
             self._ensure_direct_online()
             _tester_debug(
                 "CONFIG_TEST_START", test_id=test_id, protocol=scheme,

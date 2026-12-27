@@ -1,0 +1,127 @@
+name: Hiddify Core Linux compatibility
+
+on:
+  push:
+    branches:
+      - main
+      - feature/backend-hiddify-core-migration
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hiddify-core-linux-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  compile-pinned-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout backend
+        uses: actions/checkout@v4
+
+      - name: Checkout exact Hiddify Core revision
+        uses: actions/checkout@v4
+        with:
+          repository: hiddify/hiddify-core
+          ref: aabc19ac44a7137f9f809ca781a1a086116dd999
+          path: hiddify-core
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Install exact Go toolchain
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: hiddify-core/go.mod
+          cache: true
+          cache-dependency-path: hiddify-core/go.sum
+
+      - name: Verify pinned revision and upstream build tags
+        working-directory: hiddify-core
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "aabc19ac44a7137f9f809ca781a1a086116dd999"
+          git submodule status --recursive
+          test -d hiddify-sing-box/replace/sing
+          test -d hiddify-sing-box/replace/psiphon-tls
+          grep -Fx 'go 1.27.5' go.mod
+          go version
+          echo "HIDDIFY_TAGS=$(make -s NAIVE=0 print-CLI_TAGS)" >> "$GITHUB_ENV"
+
+      - name: Compile Hiddify Core Linux packages with upstream tags
+        working-directory: hiddify-core
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          echo "Using upstream CLI tags: $HIDDIFY_TAGS"
+          # The pinned sing-box libbox uses runtime/pprof linkname hooks for OOM profiles.
+          # Permit the upstream runtime linkname hook for this Linux compatibility build.
+          LINKNAME_FLAGS='-ldflags=-checklinkname=0'
+          go test $LINKNAME_FLAGS -tags "$HIDDIFY_TAGS" ./v2/hcore -run '^$' -count=1
+          go test $LINKNAME_FLAGS -tags "$HIDDIFY_TAGS" ./v2/config ./v2/hutils -run '^$' -count=1
+
+      - name: Build the Backend Hiddify Core bridge
+        working-directory: hiddify-core
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p cmd/gmvpn-bridge "$RUNNER_TEMP/gmvpn-tools/hiddify-core"
+          cp ../hiddify-bridge/main.go cmd/gmvpn-bridge/main.go
+          LINKNAME_FLAGS='-ldflags=-checklinkname=0'
+          go build $LINKNAME_FLAGS -tags "$HIDDIFY_TAGS" -o "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge" ./cmd/gmvpn-bridge
+          test -x "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge"
+          file "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge"
+
+      - name: Smoke-test Core parser, lifecycle, SOCKS and DownloadTest RPCs
+        working-directory: hiddify-core
+        env:
+          BRIDGE_BIN: ${{ runner.temp }}/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge
+        run: |
+          set -euo pipefail
+          smoke_config='vless://b831381d-6324-4d53-ad4f-8cda48b30811@203.0.113.1:443?security=none&type=tcp#gmvpn-bridge-smoke'
+          printf '{"config":"%s","stage":"health"}' "$smoke_config" | "$BRIDGE_BIN" > "$RUNNER_TEMP/hiddify-health-smoke.json"
+          python - "$RUNNER_TEMP/hiddify-health-smoke.json" <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["core_revision"] == "aabc19ac44a7137f9f809ca781a1a086116dd999", result
+          assert result["test_core"] == "hiddify-core", result
+          assert result["status"] == "inconclusive", result
+          assert result["latency_ms"] is not None, result
+          assert "SOCKS5" in result["details"], result
+          print("Hiddify Core Parse/Start/OutboundsInfo and loopback SOCKS smoke test passed")
+          PY
+          printf '{"config":"%s","stage":"speed"}' "$smoke_config" | "$BRIDGE_BIN" > "$RUNNER_TEMP/hiddify-speed-smoke.json"
+          python - "$RUNNER_TEMP/hiddify-speed-smoke.json" <<'PY'
+          import json, sys
+          result = json.load(open(sys.argv[1], encoding="utf-8"))
+          assert result["core_revision"] == "aabc19ac44a7137f9f809ca781a1a086116dd999", result
+          assert result["test_core"] == "hiddify-core", result
+          assert "DownloadTest" in result["details"] or "HIDDIFY_DOWNLOAD_TEST=" in result["details"], result
+          print("Hiddify Core official DownloadTest RPC smoke test passed")
+          PY
+
+      - name: Upload the compiled Backend bridge
+        uses: actions/upload-artifact@v4
+        with:
+          name: gmvpn-hiddify-core-linux-amd64
+          path: ${{ runner.temp }}/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Record exact Core revision
+        run: |
+          {
+            echo "## Hiddify Core Linux compile"
+            echo "- Repository: hiddify/hiddify-core"
+            echo "- Commit: aabc19ac44a7137f9f809ca781a1a086116dd999"
+            echo "- Target: Linux amd64"
+            echo "- Build tags: upstream Makefile CLI_TAGS with NAIVE=0"
+            echo "- Scope: compile-only; runtime integration is validated separately"
+          } >> "$GITHUB_STEP_SUMMARY"

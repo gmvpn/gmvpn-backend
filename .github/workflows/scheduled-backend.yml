@@ -116,6 +116,43 @@ jobs:
           path: engine
           fetch-depth: 1
 
+      - name: Checkout pinned Hiddify Core
+        if: steps.due.outputs.due == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: hiddify/hiddify-core
+          ref: aabc19ac44a7137f9f809ca781a1a086116dd999
+          path: hiddify-core
+          fetch-depth: 1
+          submodules: recursive
+
+      - name: Set up pinned Hiddify Core Go toolchain
+        if: steps.due.outputs.due == 'true'
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: hiddify-core/go.mod
+          cache: true
+          cache-dependency-path: hiddify-core/go.sum
+
+      - name: Build pinned Hiddify Core Backend bridge
+        if: steps.due.outputs.due == 'true'
+        working-directory: hiddify-core
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "aabc19ac44a7137f9f809ca781a1a086116dd999"
+          test -d hiddify-sing-box/replace/sing
+          test -d hiddify-sing-box/replace/psiphon-tls
+          grep -Fx 'go 1.27.5' go.mod
+          HIDDIFY_TAGS="$(make -s NAIVE=0 print-CLI_TAGS)"
+          mkdir -p cmd/gmvpn-bridge "$RUNNER_TEMP/gmvpn-tools/hiddify-core"
+          cp ../src/hiddify-bridge/main.go cmd/gmvpn-bridge/main.go
+          LINKNAME_FLAGS='-ldflags=-checklinkname=0'
+          go build $LINKNAME_FLAGS -tags "$HIDDIFY_TAGS" -o "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge" ./cmd/gmvpn-bridge
+          test -x "$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge"
+          echo "HIDDIFY_CORE_BRIDGE_BIN=$RUNNER_TEMP/gmvpn-tools/hiddify-core/gmvpn-hiddify-bridge" >> "$GITHUB_ENV"
+
       - name: Install pinned sing-box core
         if: steps.due.outputs.due == 'true'
         run: |
@@ -217,7 +254,7 @@ jobs:
           PYTHONPATH: ../engine/reference/python
           TEST_WORKERS: "1"
           PROXY_TEST_WORKERS: "1"
-          PROXY_TEST_HARD_TIMEOUT: "60"
+          PROXY_TEST_HARD_TIMEOUT: "120"
           PROXY_TEST_START_TIMEOUT: "10"
           LOG_LEVEL: DEBUG
           TESTER_DEBUG: "1"

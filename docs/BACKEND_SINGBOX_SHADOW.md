@@ -1,35 +1,30 @@
-# Backend dual-core execution
+# Backend Hiddify Core execution
 
-Status: the current Backend test runner contains both sing-box and Xray execution paths. This document supersedes the older sing-box-only description.
+Status: the Backend test dispatcher uses the pinned Hiddify Core bridge as its primary parser and runtime when `HIDDIFY_CORE_BRIDGE_BIN` is configured by the scheduled workflow.
 
-## Runtime selection
+## Primary engine
 
-- The pinned sing-box executable is the primary test core for supported legacy share links and native sing-box configurations.
-- Explicit native Xray configurations are routed to the Xray auxiliary core.
-- If sing-box cannot represent a legacy descriptor because of an explicitly unsupported protocol/feature, the runner may attempt the Xray adapter.
-- A native start failure, remote connection failure, DNS failure or download failure is not silently retried through another core. Fallback is for representation/capability rejection, not for hiding runtime failures.
-- Unsupported protocol/feature or unavailable required core is INCONCLUSIVE. It must not be counted as a remote-server FAIL, increase a server fail streak, or be published as a bad endpoint.
-- Both engines use the common local SOCKS test inlet and shared health, download-speed and cleanup pipeline. The result records the engine actually used (test_core).
+- Hiddify Core is pinned to `hiddify/hiddify-core@aabc19ac44a7137f9f809ca781a1a086116dd999`, matching the Core revision used by GoatVPN/Probe.
+- The bridge calls the Core's official `Parse`, `StartService`, `OutboundsInfo` and `DownloadTest` RPCs. It does not reimplement the Hiddify parser or translate ordinary share links through the Backend's custom protocol parser.
+- Speed measurement uses the Core's official Cloudflare DownloadTest API with `size=524288` (512 KiB) and `parallel=1`. The bridge waits for the final `download_speed` value in the outbound stream; the initial RPC acknowledgement is not treated as a speed result.
+- Health acceptance remains independent: the bridge checks HTTPS 204 against the two existing independent endpoints and verifies a complete 8 KiB transfer through the Core's loopback mixed inbound. A direct-internet failure is still handled by the Backend's existing direct connectivity monitor.
+- Each bridge invocation uses an isolated Core process and working directory with a dynamically allocated loopback mixed-inbound port. Clash API, TUN, TUN service, system proxy, TProxy, redirect and direct listener ports are disabled for the probe process.
 
-## Pinned implementations
+## Capability fallback
 
-- sing-box: 1.14.9, installed by the Backend workflow.
-- Xray: pinned executable/source configured by the Backend build/runtime.
-- Shared parser and renderers: gm_engine.singbox and gm_engine.xray.
+- Hiddify Core is attempted first for every input, including native Xray JSON.
+- sing-box is attempted only when the Hiddify parser explicitly rejects the config for a representation/protocol capability reason.
+- Xray is attempted only when sing-box also explicitly rejects representation/capability.
+- A Hiddify Core startup error, outbound dial timeout, DNS error, health failure, HTTP error or DownloadTest failure is a test outcome, not a reason to silently switch engines.
+- The actual engine is returned as `test_core`; Hiddify results also include the exact Core revision. A bridge revision mismatch is an infrastructure error and never triggers fallback.
 
-## CI and runtime guarantees
+## Runtime build
 
-Backend CI must cover:
-1. Sing-box primary dispatch for supported legacy and native sing-box fixtures.
-2. Explicit native Xray dispatch.
-3. Xray fallback only on sing-box capability/representation rejection.
-4. No fallback after a native startup, DNS, connectivity or download failure.
-5. INCONCLUSIVE outcomes do not increment remote endpoint failure counters.
-6. The result persists the actual engine identity and test stage.
-7. Queue cadence, worker limits, Probe leases, thresholds and publisher rules remain unchanged by engine selection.
+- The scheduled workflow checks out the exact Core commit with recursive submodules and uses the Go version declared by that Core's `go.mod`.
+- The bridge is compiled inside the Hiddify Core module so the upstream local replace directives and pinned sing-box fork are honored.
+- Linux linking uses `-checklinkname=0` for the pinned upstream OOM-profile runtime hook; this does not change the pinned Core source revision.
+- The CI workflow compiles the bridge and uploads a Linux amd64 artifact. Compile success is not a live proxy-connectivity test; the first scheduled Backend execution must validate runtime behavior.
 
-CI schema validation is not a live-server connectivity test. Protocol-specific runtime support remains conditional on the pinned core accepting the generated native config and completing a proxied transfer.
+## Preserved Backend behavior
 
-## Canonical matrix
-
-The cross-component protocol and evidence matrix is maintained in gmvpn/goatvpn/gm-engine/CAPABILITY_MATRIX.md. It is the source of truth for GoatVPN, Probe and Backend. Do not maintain a second independent protocol-support table here.
+The migration does not change the queue, database schema, worker limits, Probe leases, 40 KB/s subscription threshold, subscription publication rules, or the existing tri-state PASS/FAIL/INCONCLUSIVE policy. Xray and sing-box remain temporary capability-only auxiliaries until a later evidence-based removal.
