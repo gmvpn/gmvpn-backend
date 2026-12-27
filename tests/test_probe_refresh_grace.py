@@ -54,7 +54,7 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
                     speed_kbps,speed_bytes,network_json,submitted_at
                 ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
                 (job_id, link_hash, "probe-test", "FAIL", health_status, speed_status,
-                 speed_kbps, 262144 if speed_status == "PASS" else 0, network_json, submitted),
+                 speed_kbps, 524288 if speed_status == "PASS" else 0, network_json, submitted),
             )
         return link
 
