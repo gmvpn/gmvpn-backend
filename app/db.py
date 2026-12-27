@@ -762,6 +762,22 @@ class Database:
             """, (*ids, f"-{minutes} minutes"))
             return int(cur.rowcount)
 
+    def reconcile_probe_job_state(self, job_id: str, status: str, probe_id=None) -> bool:
+        """Apply the authoritative GitHub Issue state without retaining stale claim ownership.
+
+        Only active rows are reconciled. A delayed queue/claim scan must never
+        downgrade a completed result or resurrect a terminal job.
+        """
+        if status not in {"queued", "claimed"}:
+            raise ValueError(f"Unsupported reconciled Probe job status: {status}")
+        with self.connect() as conn:
+            cur = conn.execute("""
+                UPDATE probe_jobs SET status=?,probe_id=?,
+                    updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                WHERE job_id=? AND status IN ('pending_publish','queued','claimed')
+            """, (status, probe_id, job_id))
+            return cur.rowcount > 0
+
     def update_probe_job(self, job_id: str, status: str, probe_id=None, result_json=None):
         if status not in {"pending_publish", "queued", "claimed", "completed", "expired", "error"}:
             raise ValueError(f"Unsupported Probe job status: {status}")
