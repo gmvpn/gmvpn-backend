@@ -177,12 +177,14 @@ func run(req request) (out result) {
 	logCtx, logCancel := context.WithCancel(context.Background())
 	logStream, logErr := client.LogListener(logCtx, &hcore.LogRequest{Level: hcore.LogLevel_DEBUG})
 	if logErr != nil {
+		logCancel()
 		diagnostics["core_log_listener"] = map[string]interface{}{"status": "unavailable", "error": logErr.Error()}
 	} else {
 		diagnostics["core_log_listener"] = map[string]interface{}{"status": "active", "level": "DEBUG"}
 		var logMu sync.Mutex
 		var coreLogs []map[string]interface{}
 		var coreLogBytes int
+		var coreLogTotalCount int
 		coreLogsTruncated := false
 		logDone := make(chan struct{})
 		go func() {
@@ -209,6 +211,7 @@ func run(req request) (out result) {
 				}
 				lineBytes := len(message)
 				logMu.Lock()
+				coreLogTotalCount++
 				coreLogs = append(coreLogs, line)
 				coreLogBytes += lineBytes
 				for len(coreLogs) > 250 || coreLogBytes > 96*1024 {
@@ -227,7 +230,8 @@ func run(req request) (out result) {
 			}
 			logMu.Lock()
 			diagnostics["core_logs"] = append([]map[string]interface{}(nil), coreLogs...)
-			diagnostics["core_log_count"] = len(coreLogs)
+			diagnostics["core_log_count"] = coreLogTotalCount
+			diagnostics["core_logs_retained"] = len(coreLogs)
 			diagnostics["core_logs_truncated"] = coreLogsTruncated
 			logMu.Unlock()
 		}()
