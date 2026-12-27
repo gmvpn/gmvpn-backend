@@ -300,6 +300,28 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(tuple(row), ("PASS", "PASS", "FAIL"))
 
+    def test_legacy_256k_speed_pass_is_accepted_but_not_publishable(self):
+        link_hash = self.add_pass_config("vless://legacy-256k@example.com:443")
+        self.database.save_probe_job("job-legacy-256k", link_hash, 106)
+        self.database.update_probe_job("job-legacy-256k", "claimed", "phone-1")
+        result = {
+            "schema_version": 1,
+            "job_id": "job-legacy-256k",
+            "link_hash": link_hash,
+            "probe_id": "phone-1",
+            "status": "PASS",
+            "health_status": "PASS",
+            "speed_status": "PASS",
+            "speed_kbps": 80.0,
+            "speed_bytes": 262144,
+            "network": {"transport": "CELLULAR", "plmn": "43235", "process_bound": True},
+            "submitted_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        # Older installed Probe builds remain able to complete queue jobs, but
+        # their 256 KiB result cannot satisfy the new 512 KiB publication gate.
+        self.assertTrue(self.database.save_probe_result("job-legacy-256k", link_hash, result))
+        self.assertEqual(self.database.get_ranked_subscription_configs(), [])
+
     def test_health_failure_does_not_reject_independent_speed_pass(self):
         link_hash = self.add_pass_config("vless://health-fail-speed-pass@example.com:443")
         self.database.save_probe_job("job-health-fail-speed-pass", link_hash, 105)
