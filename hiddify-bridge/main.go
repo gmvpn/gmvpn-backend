@@ -523,7 +523,7 @@ func run(req request) (out result) {
 		"download_bytes_per_second": downloadBytesPerSecond,
 	})
 	diagnostics["speed_status"] = speedStatus
-	details := fmt.Sprintf("HIDDIFY_DOWNLOAD_TEST=%s; bytes=%d; outbound=%s; bytes_per_second=%d", strings.ToUpper(speedStatus), speedBytes, tag, downloadBytesPerSecond)
+	details := fmt.Sprintf("SPEED=%s; HIDDIFY_DOWNLOAD_TEST=%s; bytes=%d; outbound=%s; bytes_per_second=%d", strings.ToUpper(speedStatus), strings.ToUpper(speedStatus), speedBytes, tag, downloadBytesPerSecond)
 	if healthDetails != "" {
 		details = healthDetails + "; " + details
 	}
