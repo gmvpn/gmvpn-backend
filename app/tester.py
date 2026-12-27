@@ -345,16 +345,12 @@ class ConfigTester:
         self.internet_monitor = DirectInternetMonitor()
         self.debug_enabled = os.getenv("TESTER_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
 
-        # sing-box remains primary. Xray is selected only when the strict
-        # sing-box renderer cannot represent a valid canonical descriptor.
+        # Backend uses the same pinned Hiddify Core engine as the Android app
+        # and Probe. No legacy parser, sing-box, Xray or fallback is permitted.
         self.hiddify_bridge_bin = os.getenv("HIDDIFY_CORE_BRIDGE_BIN", "").strip().strip('"')
-        self.test_core = "hiddify-core" if self.hiddify_bridge_bin else "sing-box"
-        self.singbox_bin = os.getenv("SINGBOX_BIN", "").strip().strip('"')
-        self.xray_bin = os.getenv("XRAY_BIN", "").strip().strip('"')
-        if not self.singbox_bin:
-            logger.warning("SINGBOX_BIN is not configured; sing-box tests may be INCONCLUSIVE")
-        if not self.xray_bin:
-            logger.info("XRAY_BIN is not configured; Xray-only features will be INCONCLUSIVE")
+        self.test_core = "hiddify-core"
+        if not self.hiddify_bridge_bin:
+            logger.error("HIDDIFY_CORE_BRIDGE_BIN is not configured; Backend tests cannot run without Hiddify Core")
 
         # PROXY_TEST_WORKERS overrides the shared TEST_WORKERS setting.
         try:
@@ -1710,12 +1706,8 @@ class ConfigTester:
                 "Hiddify Core bridge revision mismatch: "
                 f"expected={expected_revision}, actual={actual_revision or '<missing>'}"
             )
-        if payload.get("capability_rejection"):
-            raise UnsupportedCoreProtocolError(
-                "Hiddify Core cannot represent this valid config: "
-                + str(payload.get("details") or "capability rejection")
-            )
-
+        # Capability/parser rejections are final Hiddify Core results.
+        # This Backend deliberately has no alternate engine or fallback path.
         status = str(payload.get("status") or "inconclusive").lower()
         if status not in {"pass", "fail", "inconclusive", "cancel"}:
             raise RuntimeError(f"Hiddify Core bridge returned invalid status: {status}")
@@ -1728,6 +1720,9 @@ class ConfigTester:
             probe_latency_ms=payload.get("probe_latency_ms"),
             download_speed_kbps=payload.get("download_speed_kbps"),
             details=payload.get("details"),
+            diagnostics=payload.get("diagnostics"),
+            capability_rejection=payload.get("capability_rejection", False),
+            skipped_links=payload.get("skipped_links", 0),
             stderr_bytes=stderr_bytes,
         )
         return payload
@@ -1737,69 +1732,12 @@ class ConfigTester:
     # =========================================================
 
     def _probe_through_proxy(self, link, test_id, stage="all"):
-        if getattr(self, "hiddify_bridge_bin", ""):
-            try:
-                return self._probe_through_hiddify(link, test_id, stage=stage)
-            except UnsupportedCoreProtocolError as hiddify_error:
-                _tester_debug(
-                    "CORE_FALLBACK_SELECTED",
-                    test_id=test_id,
-                    primary_core="hiddify-core",
-                    fallback_core="sing-box",
-                    reason=str(hiddify_error),
-                )
-                # Only a parser/capability rejection can reach this point.
-                # Network, DNS, startup and download failures remain final.
-                try:
-                    result = self._probe_through_singbox(link, test_id, stage=stage)
-                    _tester_debug(
-                        "CORE_FALLBACK_RESULT",
-                        test_id=test_id,
-                        core=result.get("test_core", "sing-box"),
-                        status=result.get("status"),
-                        details=result.get("details"),
-                    )
-                    return result
-                except UnsupportedCoreProtocolError as singbox_error:
-                    try:
-                        result = self._probe_through_xray(link, test_id, stage=stage)
-                        _tester_debug(
-                            "CORE_FALLBACK_RESULT",
-                            test_id=test_id,
-                            core="xray",
-                            status=result.get("status"),
-                            details=result.get("details"),
-                        )
-                        return result
-                    except UnsupportedCoreProtocolError as xray_error:
-                        raise UnsupportedCoreProtocolError(
-                            "Protocol/feature not supported by available cores; "
-                            f"Hiddify Core: {hiddify_error}; sing-box: {singbox_error}; "
-                            f"Xray: {xray_error}"
-                        ) from xray_error
-
-        extended = parse_extended_config(link)
-        if extended is not None and extended.get("engine") == "xray":
-            return self._probe_through_xray(link, test_id, stage=stage)
-        if not self.singbox_bin or not os.path.isfile(self.singbox_bin):
-            raise FileNotFoundError("Pinned sing-box executable is unavailable")
-        try:
-            return self._probe_through_singbox(link, test_id, stage=stage)
-        except UnsupportedCoreProtocolError as singbox_error:
-            _tester_debug(
-                "CORE_FALLBACK_SELECTED", test_id=test_id, primary_core="sing-box",
-                fallback_core="xray", reason=str(singbox_error),
+        """Run every Backend test exclusively through the pinned Hiddify Core RPC bridge."""
+        if not getattr(self, "hiddify_bridge_bin", ""):
+            raise FileNotFoundError(
+                "HIDDIFY_CORE_BRIDGE_BIN is required; alternate engines are disabled"
             )
-            try:
-                result = self._probe_through_xray(link, test_id, stage=stage)
-                _tester_debug("CORE_FALLBACK_RESULT", test_id=test_id, core="xray",
-                              status=result.get("status"), details=result.get("details"))
-                return result
-            except UnsupportedCoreProtocolError as xray_error:
-                raise UnsupportedCoreProtocolError(
-                    f"Protocol/feature not supported by available cores; "
-                    f"sing-box: {singbox_error}; xray: {xray_error}"
-                ) from xray_error
+        return self._probe_through_hiddify(link, test_id, stage=stage)
 
     # =========================================================
     # SINGLE CONFIG TEST
@@ -1816,72 +1754,23 @@ class ConfigTester:
             scheme = "native-config"
 
         try:
+            # Hiddify Core's official Parse RPC is the only parser used for testing.
+            # Do not pre-parse/rewrite configs with Backend-specific protocol adapters.
             try:
-                extended_config = parse_extended_config(link)
-            except UnsupportedConfigFormatError as exc:
-                if getattr(self, "hiddify_bridge_bin", ""):
-                    # Hiddify's official parser is authoritative when the bridge is enabled.
-                    extended_config = None
-                else:
-                    raise UnsupportedCoreProtocolError(str(exc)) from exc
-            except (ValueError, TypeError, json.JSONDecodeError) as exc:
-                raise InvalidConfigError(str(exc)) from exc
+                parsed_link = urlsplit(link)
+                scheme = (parsed_link.scheme or "native-config").lower()
+                if len(scheme) > 32 or any(ch.isspace() for ch in scheme):
+                    scheme = "native-config"
+                server = parsed_link.hostname
+                port = parsed_link.port
+            except (TypeError, ValueError):
+                scheme, server, port = "native-config", None, None
 
-            if extended_config is not None:
-                native = extended_config.get("config") or {}
-                engine_name = extended_config.get("engine", "unknown")
-                server = port = None
-                if engine_name == "sing-box":
-                    for outbound in native.get("outbounds", []):
-                        if outbound.get("server"):
-                            server = outbound.get("server")
-                            port = outbound.get("server_port") or (outbound.get("server_ports") or [None])[0]
-                            break
-                    if not server:
-                        for endpoint in native.get("endpoints", []):
-                            peers = endpoint.get("peers") or []
-                            if peers:
-                                server, port = peers[0].get("address"), peers[0].get("port")
-                                break
-                else:
-                    for outbound in native.get("outbounds", []):
-                        settings = outbound.get("settings") or {}
-                        if outbound.get("protocol") == "masque":
-                            server, port = settings.get("address"), settings.get("port")
-                        targets = settings.get("vnext") or settings.get("servers") or []
-                        if not server and targets:
-                            server, port = targets[0].get("address"), targets[0].get("port")
-                        if server:
-                            break
-                parsed_config = {
-                    "protocol": "native-" + engine_name,
-                    "server": server,
-                    "port": port,
-                }
-                scheme = parsed_config["protocol"]
-            else:
-                if scheme == "native-config" or scheme not in PROTOCOL_FIELDS:
-                    if getattr(self, "hiddify_bridge_bin", ""):
-                        # Let the pinned Hiddify parser decide whether a format is valid
-                        # and supported; do not reject it using the legacy Python table.
-                        parsed_config = {"protocol": scheme, "server": None, "port": None}
-                    else:
-                        raise UnsupportedCoreProtocolError(
-                            f"No backend adapter for input protocol/format: {scheme}"
-                        )
-                else:
-                    try:
-                        parsed_config = parse_config(link)
-                    except (ValueError, TypeError, json.JSONDecodeError) as exc:
-                        if getattr(self, "hiddify_bridge_bin", ""):
-                            parsed_config = {"protocol": scheme, "server": None, "port": None}
-                        else:
-                            raise InvalidConfigError(str(exc)) from exc
             self._ensure_direct_online()
             _tester_debug(
                 "CONFIG_TEST_START", test_id=test_id, protocol=scheme,
-                server=parsed_config.get("server"), port=parsed_config.get("port"),
-                core=self.test_core,
+                server=server, port=port, core="hiddify-core",
+                parser="Hiddify Core Parse RPC", stage=stage,
             )
             result = self._probe_through_proxy(
                 link,
@@ -1994,9 +1883,15 @@ class ConfigTester:
             "download_speed_kbps",
             None
         )
-        result.setdefault("test_core", self.test_core)
+        result.setdefault("test_core", "hiddify-core")
+        result.setdefault("diagnostics", {})
 
         result["test_id"] = test_id
+        result["config_id"] = hashlib.sha256(
+            str(link).encode("utf-8", errors="replace")
+        ).hexdigest()[:12]
+        result["stage"] = str(stage or "all").strip().lower()
+        result["protocol"] = scheme
 
         result["test_duration_ms"] = int(
             (time.perf_counter() - started) * 1000
@@ -2008,6 +1903,30 @@ class ConfigTester:
             probe_latency_ms=result.get("probe_latency_ms"),
             download_speed_kbps=result.get("download_speed_kbps"),
             details=result.get("details"),
+        )
+
+        # One complete, machine-readable record per config test. This is emitted
+        # even when TESTER_DEBUG is disabled; raw config text and credentials are
+        # intentionally excluded, while Hiddify RPC diagnostics remain intact.
+        structured_log = {
+            "event": "CONFIG_TEST_RESULT",
+            "test_id": test_id,
+            "config_id": result["config_id"],
+            "stage": result["stage"],
+            "protocol": scheme,
+            "test_core": result.get("test_core", "hiddify-core"),
+            "status": result.get("status"),
+            "latency_ms": result.get("latency_ms"),
+            "probe_latency_ms": result.get("probe_latency_ms"),
+            "download_speed_kbps": result.get("download_speed_kbps"),
+            "test_duration_ms": result.get("test_duration_ms"),
+            "details": result.get("details"),
+            "diagnostics": result.get("diagnostics"),
+        }
+        print(
+            "CONFIG_TEST_RESULT_JSON | "
+            + json.dumps(structured_log, ensure_ascii=False, sort_keys=True, default=str),
+            flush=True,
         )
         stage_name = str(stage or "all").strip().lower()
 
