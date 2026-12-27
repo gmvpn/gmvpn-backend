@@ -1,0 +1,60 @@
+name: Hiddify Core Linux compatibility
+
+on:
+  push:
+    branches:
+      - feature/backend-hiddify-core-migration
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hiddify-core-linux-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  compile-pinned-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout backend
+        uses: actions/checkout@v4
+
+      - name: Checkout exact Hiddify Core revision
+        uses: actions/checkout@v4
+        with:
+          repository: hiddify/hiddify-core
+          ref: aabc19ac44a7137f9f809ca781a1a086116dd999
+          path: hiddify-core
+          fetch-depth: 1
+
+      - name: Verify pinned revision and Go toolchain
+        working-directory: hiddify-core
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "aabc19ac44a7137f9f809ca781a1a086116dd999"
+          grep -Fx 'go 1.27.5' go.mod
+          go version
+
+      - name: Compile Hiddify Core Linux packages
+        working-directory: hiddify-core
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          go test ./v2/hcore -run '^$' -count=1
+          go test ./v2/config ./v2/hutils -run '^$' -count=1
+
+      - name: Record exact Core revision
+        run: |
+          {
+            echo "## Hiddify Core Linux compile"
+            echo "- Repository: hiddify/hiddify-core"
+            echo "- Commit: aabc19ac44a7137f9f809ca781a1a086116dd999"
+            echo "- Target: Linux amd64"
+            echo "- Scope: compile-only; runtime integration is validated separately"
+          } >> "$GITHUB_STEP_SUMMARY"
