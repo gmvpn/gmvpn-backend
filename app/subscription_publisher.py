@@ -82,10 +82,10 @@ class GitHubSubscriptionPublisher:
                 raise ValueError("Subscription validation failed")
         else:
             # Fail closed during the Xray migration: a feed from a previous core
-            # must not remain publicly active when no Xray-verified configs exist.
+            # must not remain publicly active when no Backend-core-verified configs exist.
             payload = b""
             decoded = []
-            print("No fresh Xray and mobile Probe-verified configs; the public subscription will be cleared")
+            print("No fresh Backend-core and mobile Probe-verified configs; the public subscription will be cleared")
 
         headers = self._headers()
         self._ensure_branch(headers)
@@ -104,7 +104,7 @@ class GitHubSubscriptionPublisher:
             current.raise_for_status()
 
         body = {
-            "message": (f"Publish ranked Xray and Probe-verified subscription ({len(decoded)} configs)" if decoded else "Clear subscription: no fresh Xray and Probe-verified configs"),
+            "message": (f"Publish ranked Backend-core and Probe-verified subscription ({len(decoded)} configs)" if decoded else "Clear subscription: no fresh Backend-core and Probe-verified configs"),
             "content": payload.decode("ascii"),
             "branch": self.branch,
         }
