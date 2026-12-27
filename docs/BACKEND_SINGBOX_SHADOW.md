@@ -8,7 +8,7 @@ Status: the Backend test dispatcher uses the pinned Hiddify Core bridge as its p
 - The bridge calls the Core's official `Parse`, `StartService`, `OutboundsInfo` and `DownloadTest` RPCs. It does not reimplement the Hiddify parser or translate ordinary share links through the Backend's custom protocol parser.
 - Speed measurement uses the Core's official Cloudflare DownloadTest API with `size=524288` (512 KiB) and `parallel=1`. The bridge waits for the final `download_speed` value in the outbound stream; the initial RPC acknowledgement is not treated as a speed result.
 - Health acceptance remains independent: the bridge checks HTTPS 204 against the two existing independent endpoints and verifies a complete 8 KiB transfer through the Core's loopback mixed inbound. A direct-internet failure is still handled by the Backend's existing direct connectivity monitor.
-- Each bridge invocation uses an isolated Core process and working directory. A process lock serializes access to Hiddify's default loopback mixed inbound port. TUN and system-proxy modes remain disabled.
+- Each bridge invocation uses an isolated Core process and working directory with a dynamically allocated loopback mixed-inbound port. Clash API, TUN, TUN service, system proxy, TProxy, redirect and direct listener ports are disabled for the probe process.
 
 ## Capability fallback
 
