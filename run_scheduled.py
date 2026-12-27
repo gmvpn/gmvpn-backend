@@ -437,12 +437,16 @@ def main():
             print(f"⏳ Not due yet; next run at {state['next_run_at']}")
         return
 
-    checkpoint_database(database)
     try:
-        publish_scheduler_status()
-    except Exception as exc:
-        print(f"⚠️ Scheduler status publish at start failed: {type(exc).__name__}: {exc}", flush=True)
-    try:
+        # Everything after acquiring the SQLite lease is guarded. In particular,
+        # a failure in the initial checkpoint must not bypass failure-state
+        # recording and leave the scheduler marked running indefinitely.
+        checkpoint_database(database)
+        try:
+            publish_scheduler_status()
+        except Exception as exc:
+            print(f"⚠️ Scheduler status publish at start failed: {type(exc).__name__}: {exc}", flush=True)
+
         tested, subscription_commit = asyncio.run(run_operation(settings, database))
         database.mark_run_finished(success=True)
         checkpoint_database(database)
@@ -452,8 +456,24 @@ def main():
             print(f"⚠️ Scheduler status publish at completion failed: {type(exc).__name__}: {exc}", flush=True)
         print(f"✅ Operation complete: tested={tested}, subscription_commit={subscription_commit}")
     except Exception:
-        database.mark_run_finished(success=False)
-        checkpoint_database(database)
+        try:
+            database.mark_run_finished(success=False)
+        except Exception as state_error:
+            print(
+                f"❌ Could not persist failed scheduler state: "
+                f"{type(state_error).__name__}: {state_error}",
+                flush=True,
+            )
+        try:
+            checkpoint_database(database)
+        except Exception as checkpoint_error:
+            # Preserve the original operation exception; the next scheduled
+            # invocation will recover this row only after the hard job limit.
+            print(
+                f"❌ Failed-state checkpoint deferred: "
+                f"{type(checkpoint_error).__name__}: {checkpoint_error}",
+                flush=True,
+            )
         try:
             publish_scheduler_status()
         except Exception as exc:
