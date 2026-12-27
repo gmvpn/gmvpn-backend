@@ -1817,7 +1817,11 @@ class ConfigTester:
             try:
                 extended_config = parse_extended_config(link)
             except UnsupportedConfigFormatError as exc:
-                raise UnsupportedCoreProtocolError(str(exc)) from exc
+                if getattr(self, "hiddify_bridge_bin", ""):
+                    # Hiddify's official parser is authoritative when the bridge is enabled.
+                    extended_config = None
+                else:
+                    raise UnsupportedCoreProtocolError(str(exc)) from exc
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
                 raise InvalidConfigError(str(exc)) from exc
 
@@ -1867,7 +1871,10 @@ class ConfigTester:
                     try:
                         parsed_config = parse_config(link)
                     except (ValueError, TypeError, json.JSONDecodeError) as exc:
-                        raise InvalidConfigError(str(exc)) from exc
+                        if getattr(self, "hiddify_bridge_bin", ""):
+                            parsed_config = {"protocol": scheme, "server": None, "port": None}
+                        else:
+                            raise InvalidConfigError(str(exc)) from exc
             self._ensure_direct_online()
             _tester_debug(
                 "CONFIG_TEST_START", test_id=test_id, protocol=scheme,
