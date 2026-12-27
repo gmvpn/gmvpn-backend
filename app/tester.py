@@ -335,8 +335,8 @@ class ConfigTester:
     DOH_URL = "https://1.1.1.1/dns-query"
     DOH_HOST = "cloudflare-dns.com"
 
-    # 256 KiB speed sample; health validation uses a separate 8 KiB transfer.
-    DOWNLOAD_TEST_BYTES = 256 * 1024
+    # 512 KiB speed sample; health validation uses a separate 8 KiB transfer.
+    DOWNLOAD_TEST_BYTES = 512 * 1024
     HEALTH_SAMPLE_BYTES = 8 * 1024
     PARTIAL_DOWNLOAD_SPEED_WINDOW_SECONDS = 5.0
 
@@ -392,7 +392,7 @@ class ConfigTester:
             "PROXY_DOWNLOAD_URL",
             (
                 "https://speed.cloudflare.com/"
-                "__down?bytes=262144"
+                "__down?bytes=524288"
             )
         )
 
