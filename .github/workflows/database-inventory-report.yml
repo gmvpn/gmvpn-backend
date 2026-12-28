@@ -72,6 +72,22 @@ jobs:
               checks = conn.execute("SELECT COUNT(*) FROM config_checks").fetchone()[0] if "config_checks" in tables else None
               probe_jobs = conn.execute("SELECT COUNT(*) FROM probe_jobs").fetchone()[0] if "probe_jobs" in tables else None
 
+              stale = conn.execute("""
+                  WITH latest_backend AS (
+                      SELECT link_hash, MAX(checked_at) AS last_backend_test_at
+                      FROM config_checks GROUP BY link_hash
+                  )
+                  SELECT
+                      COUNT(*) AS total_configs,
+                      SUM(CASE WHEN lb.last_backend_test_at IS NULL THEN 1 ELSE 0 END) AS never_tested,
+                      SUM(CASE WHEN lb.last_backend_test_at IS NOT NULL AND julianday('now') - julianday(lb.last_backend_test_at) > 2 THEN 1 ELSE 0 END) AS older_than_48h,
+                      SUM(CASE WHEN r.is_active=1 AND lb.last_backend_test_at IS NULL THEN 1 ELSE 0 END) AS active_never_tested,
+                      SUM(CASE WHEN r.is_active=1 AND lb.last_backend_test_at IS NOT NULL AND julianday('now') - julianday(lb.last_backend_test_at) > 2 THEN 1 ELSE 0 END) AS active_older_than_48h,
+                      SUM(CASE WHEN r.is_active=0 AND lb.last_backend_test_at IS NULL THEN 1 ELSE 0 END) AS inactive_never_tested,
+                      SUM(CASE WHEN r.is_active=0 AND lb.last_backend_test_at IS NOT NULL AND julianday('now') - julianday(lb.last_backend_test_at) > 2 THEN 1 ELSE 0 END) AS inactive_older_than_48h
+                  FROM raw_configs r LEFT JOIN latest_backend lb ON lb.link_hash=r.link_hash
+              """).fetchone() if "config_checks" in tables else None
+
               report = {
                   "generated_at_utc": datetime.now(timezone.utc).isoformat(),
                   "database_file": "gmvpn/gmvpn-backend-data/backend.sqlite3",
@@ -85,6 +101,7 @@ jobs:
                   "protocol_breakdown": {r["protocol"]: r["n"] for r in protocol_rows},
                   "config_checks_total": checks,
                   "probe_jobs_total": probe_jobs,
+                  "backend_test_age_over_48h": dict(stale) if stale is not None else None,
               }
               print(json.dumps(report, ensure_ascii=False, indent=2))
               with open("database-report.md", "w", encoding="utf-8") as f:
@@ -96,6 +113,14 @@ jobs:
                   f.write(f"- Inactive: **{inactive:,}**\\n")
                   f.write(f"- Config check records: **{checks:,}**\\n" if checks is not None else "- Config check records: unavailable\\n")
                   f.write(f"- Probe job records: **{probe_jobs:,}**\\n" if probe_jobs is not None else "- Probe job records: unavailable\\n")
+                  if stale is not None:
+                      f.write("\\n## Backend test age (48 hours)\\n")
+                      f.write(f"- Never tested: **{stale['never_tested']:,}**\\n")
+                      f.write(f"- Last test older than 48h: **{stale['older_than_48h']:,}**\\n")
+                      f.write(f"- Active, never tested: **{stale['active_never_tested']:,}**\\n")
+                      f.write(f"- Active, last test older than 48h: **{stale['active_older_than_48h']:,}**\\n")
+                      f.write(f"- Inactive, never tested: **{stale['inactive_never_tested']:,}**\\n")
+                      f.write(f"- Inactive, last test older than 48h: **{stale['inactive_older_than_48h']:,}**\\n")
                   f.write("\\n## Last status\\n")
                   for k, v in report["last_status_breakdown"].items():
                       f.write(f"- {k}: {v:,}\\n")
