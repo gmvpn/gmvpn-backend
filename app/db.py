@@ -526,19 +526,28 @@ class Database:
                     FROM config_checks
                 ), latest AS (
                     SELECT link_hash,status,checked_at FROM ranked WHERE rn=1
+                ), latest_probe AS (
+                    SELECT link_hash,speed_status,submitted_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY link_hash
+                               ORDER BY submitted_at DESC,received_at DESC,id DESC
+                           ) AS rn
+                    FROM probe_results
                 )
                 SELECT r.link,r.link_hash,r.protocol,r.channel,r.last_seen,r.message_date,
                        r.last_status,COALESCE(r.fail_streak,0) AS fail_streak,
                        l.checked_at AS last_test_at
-                FROM raw_configs r LEFT JOIN latest l ON l.link_hash=r.link_hash
+                FROM raw_configs r
+                LEFT JOIN latest l ON l.link_hash=r.link_hash
+                LEFT JOIN latest_probe p ON p.link_hash=r.link_hash AND p.rn=1
                 WHERE r.is_active=1
                 """ + age_filter + cycle_filter + """
                 ORDER BY CASE
-                    WHEN l.status='pass' THEN 1
-                    WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 2
+                    WHEN UPPER(COALESCE(p.speed_status,''))='PASS' THEN 0
+                    WHEN l.checked_at IS NULL OR r.last_status='unknown' THEN 1
+                    WHEN l.status='pass' THEN 2
                     WHEN COALESCE(r.fail_streak,0)>=2 AND r.last_status IN('fail','inconclusive','error') THEN 3
-                    WHEN r.last_status IN('fail','inconclusive','error') THEN 4
-                    ELSE 5 END,
+                    ELSE 4 END,
                     COALESCE(l.checked_at,'') ASC,r.first_seen ASC,r.id ASC
                 LIMIT ?
             """, tuple(params)).fetchall()
