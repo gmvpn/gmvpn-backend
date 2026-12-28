@@ -2384,7 +2384,8 @@ class ConfigTester:
                         flush=True,
                     )
                     elapsed_seconds = time.monotonic() - config_started
-                    self.database.save_backend_test_stage(item["link_hash"], cycle_started_at, "health", result)
+                    if str(result.get("status", "")).lower() != "cancel":
+                        self.database.save_backend_test_stage(item["link_hash"], cycle_started_at, "health", result)
                     return result, elapsed_seconds
 
                 if self.test_workers <= 1:
@@ -2393,6 +2394,10 @@ class ConfigTester:
                     for item in group:
                         if item["link_hash"] in health_results:
                             continue
+                        if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                            print("RUN_BUDGET_EXHAUSTED during Health stage; remaining configs left pending", flush=True)
+                            interrupted = True
+                            break
                         result, health_elapsed_seconds = run_health_stage(item)
                         health_results[item["link_hash"]] = (
                             item, result, health_elapsed_seconds
