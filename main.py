@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import logging
 import os
+import time
 
 from app.config import Settings
 from app.config_cli import format_config_stats
@@ -92,6 +93,14 @@ def main():
                 subscription.run_once()
             tested = 0
             batch_number = 0
+            # Keep a 30-minute margin before GitHub Actions' six-hour hard timeout.
+            try:
+                configured_budget = int(os.getenv("BACKEND_RUN_BUDGET_SECONDS", "19800"))
+            except (TypeError, ValueError):
+                configured_budget = 19800
+            run_budget_seconds = max(300, min(configured_budget, 19800))
+            run_deadline = time.monotonic() + run_budget_seconds
+            print(f"Backend run budget: {run_budget_seconds}s (max 5h30m)", flush=True)
 
             # Drain the eligible queue in 100-config batches. Stop promptly
             # if direct internet becomes unavailable; CANCEL results are not
@@ -102,7 +111,13 @@ def main():
                         print("Direct internet unavailable; stopping one-shot testing")
                         break
 
-                    batch_tested = tester.run_pending_tests(limit=100, cycle_started_at=cycle_started_at)
+                    if time.monotonic() >= run_deadline:
+                        print("Backend run budget exhausted; stopping cleanly before GitHub hard timeout", flush=True)
+                        break
+                    batch_tested = tester.run_pending_tests(
+                        limit=100, cycle_started_at=cycle_started_at,
+                        deadline_monotonic=run_deadline,
+                    )
                     batch_number += 1
                     tested += batch_tested
                     print(
