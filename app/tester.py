@@ -2318,6 +2318,10 @@ class ConfigTester:
             batch = pending[batch_start:batch_start + 100]
             group_count = (len(batch) + group_size - 1) // group_size
             for group_start in range(0, len(batch), group_size):
+                if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                    print("RUN_BUDGET_EXHAUSTED before next group; stage checkpoints retained", flush=True)
+                    interrupted = True
+                    break
                 group = batch[group_start:group_start + group_size]
                 group_number = group_start // group_size + 1
                 print(
@@ -2326,7 +2330,7 @@ class ConfigTester:
                     flush=True,
                 )
 
-health_results = {}
+                health_results = {}
                 for item in group:
                     saved = progress_by_hash.get(item["link_hash"], {}).get("health")
                     if isinstance(saved, dict):
@@ -2379,14 +2383,14 @@ health_results = {}
                         f"| health={str(result.get('status', '')).upper()}",
                         flush=True,
                     )
-elapsed_seconds = time.monotonic() - config_started
+                    elapsed_seconds = time.monotonic() - config_started
                     self.database.save_backend_test_stage(item["link_hash"], cycle_started_at, "health", result)
                     return result, elapsed_seconds
 
                 if self.test_workers <= 1:
                     # The scheduled runner intentionally uses one worker. Run
                     # it without an executor thread around multiprocessing spawn.
-for item in group:
+                    for item in group:
                         if item["link_hash"] in health_results:
                             continue
                         result, health_elapsed_seconds = run_health_stage(item)
@@ -2435,15 +2439,12 @@ for item in group:
                     flush=True,
                 )
 
-speed_completed = set()
+                speed_completed = set()
                 speed_results = {}
                 for item, _health, _elapsed in speed_queue:
                     saved_speed = progress_by_hash.get(item["link_hash"], {}).get("speed")
                     if isinstance(saved_speed, dict):
-    self.database.save_backend_test_stage(item["link_hash"], cycle_started_at, "speed", speed_result)
-                    speed_results[item["link_hash"]] = speed_result
-                    progress_by_hash.setdefault(item["link_hash"], {})["speed"] = speed_result
-                    speed_completed.add(item["link_hash"])
+                        speed_completed.add(item["link_hash"])
                         speed_results[item["link_hash"]] = saved_speed
                 # Only this loop performs 512 KiB speed tests: strictly one
                 # at a time, with no health worker from this group running.
@@ -2509,6 +2510,11 @@ speed_completed = set()
                         interrupted = True
                         break
 
+                    self.database.save_backend_test_stage(
+                        item["link_hash"], cycle_started_at, "speed", speed_result
+                    )
+                    speed_results[item["link_hash"]] = speed_result
+                    progress_by_hash.setdefault(item["link_hash"], {})["speed"] = speed_result
                     speed_completed.add(item["link_hash"])
                     # Health is the acceptance verdict. Speed is an independent
                     # metric and must never erase a confirmed Health PASS.
