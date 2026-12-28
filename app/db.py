@@ -620,9 +620,23 @@ class Database:
                   )
                 GROUP BY definitive_status,last_status,r.is_active
             """).fetchall()
+            history_rows = conn.execute("""
+                SELECT status,COUNT(*) AS total
+                FROM backend_test_history GROUP BY status
+            """).fetchall()
+            speed_history_rows = conn.execute("""
+                SELECT COALESCE(speed_status,'NOT_RECORDED') AS status,COUNT(*) AS total
+                FROM backend_test_history GROUP BY speed_status
+            """).fetchall()
         stats = {
             "total": 0, "active": 0, "inactive": 0, "published": 0,
             "statuses": {}, "definitive_statuses": {},
+            "historical_attempt_statuses": {
+                row["status"]: row["total"] for row in history_rows
+            },
+            "historical_speed_statuses": {
+                row["status"]: row["total"] for row in speed_history_rows
+            },
         }
         for row in rows:
             status = row["last_status"] or "unknown"
