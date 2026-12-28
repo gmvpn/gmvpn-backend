@@ -1,0 +1,126 @@
+name: Probe latest download PASS inventory
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/probe-download-pass-inventory.yml
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout persistent SQLite database
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-backend-data
+          ref: main
+          path: state
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          sparse-checkout: backend.sqlite3
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Count latest Probe download outcomes
+        run: |
+          python - <<'PY'
+          import json, sqlite3
+          from pathlib import Path
+          from datetime import datetime, timezone
+
+          db = Path("state/backend.sqlite3").resolve()
+          conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+          conn.row_factory = sqlite3.Row
+          try:
+              integrity = conn.execute("PRAGMA quick_check").fetchone()[0]
+              if integrity != "ok":
+                  raise SystemExit(f"SQLite integrity check failed: {integrity}")
+              total_rows = conn.execute("SELECT COUNT(*) FROM probe_results").fetchone()[0]
+              all_results = {
+                  str(r["speed_status"] or "NULL"): r["n"]
+                  for r in conn.execute("""
+                      SELECT speed_status, COUNT(*) AS n
+                      FROM probe_results GROUP BY speed_status
+                      ORDER BY n DESC
+                  """)
+              }
+              latest = conn.execute("""
+                  WITH ranked AS (
+                      SELECT link_hash, speed_status, speed_kbps, submitted_at,
+                             received_at, id,
+                             ROW_NUMBER() OVER (
+                                 PARTITION BY link_hash
+                                 ORDER BY submitted_at DESC, received_at DESC, id DESC
+                             ) AS rn
+                      FROM probe_results
+                  )
+                  SELECT speed_status, COUNT(*) AS n
+                  FROM latest_placeholder
+              """).fetchall() if False else None
+              latest_counts = {
+                  str(r["speed_status"] or "NULL"): r["n"]
+                  for r in conn.execute("""
+                      WITH ranked AS (
+                          SELECT link_hash, speed_status,
+                                 ROW_NUMBER() OVER (
+                                     PARTITION BY link_hash
+                                     ORDER BY submitted_at DESC, received_at DESC, id DESC
+                                 ) AS rn
+                          FROM probe_results
+                      )
+                      SELECT speed_status, COUNT(*) AS n
+                      FROM ranked WHERE rn=1
+                      GROUP BY speed_status ORDER BY n DESC
+                  """)
+              }
+              latest_total = sum(latest_counts.values())
+              pass_count = latest_counts.get("PASS", 0)
+              report = {
+                  "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                  "database": "gmvpn/gmvpn-backend-data/backend.sqlite3",
+                  "sqlite_integrity": integrity,
+                  "probe_result_rows_total": total_rows,
+                  "all_probe_rows_by_speed_status": all_results,
+                  "configs_with_at_least_one_probe_result": latest_total,
+                  "latest_probe_speed_status_by_config": latest_counts,
+                  "configs_whose_latest_probe_download_is_PASS": pass_count,
+              }
+              print(json.dumps(report, ensure_ascii=False, indent=2))
+              Path("probe-download-pass-report.json").write_text(
+                  json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+              )
+              lines = [
+                  "# Latest Probe download inventory",
+                  "",
+                  f"- Generated UTC: {report['generated_at_utc']}",
+                  f"- SQLite integrity: **{integrity}**",
+                  f"- Total Probe result rows: **{total_rows:,}**",
+                  f"- Configs with at least one Probe result: **{latest_total:,}**",
+                  f"- Configs whose latest Probe download is PASS: **{pass_count:,}**",
+                  "",
+                  "## Latest Probe speed status per config",
+              ]
+              lines += [f"- {k}: **{v:,}**" for k, v in latest_counts.items()]
+              lines += ["", "## All Probe result rows (not deduplicated)"]
+              lines += [f"- {k}: **{v:,}**" for k, v in all_results.items()]
+              Path("probe-download-pass-report.md").write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+              with open("${{ github.step_summary }}", "a", encoding="utf-8") as f:
+                  f.write("\\n".join(lines) + "\\n")
+          finally:
+              conn.close()
+          PY
+
+      - name: Upload read-only report
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-download-pass-inventory
+          path: |
+            probe-download-pass-report.json
+            probe-download-pass-report.md
+          if-no-files-found: error
+          retention-days: 7
