@@ -71,6 +71,44 @@ jobs:
 
               checks = conn.execute("SELECT COUNT(*) FROM config_checks").fetchone()[0] if "config_checks" in tables else None
               probe_jobs = conn.execute("SELECT COUNT(*) FROM probe_jobs").fetchone()[0] if "probe_jobs" in tables else None
+              history_total = conn.execute("SELECT COUNT(*) FROM backend_test_history").fetchone()[0] if "backend_test_history" in tables else None
+              history_statuses = {}
+              history_speed_statuses = {}
+              latest_history_statuses = {}
+              latest_definitive_statuses = {}
+              if "backend_test_history" in tables:
+                  history_statuses = {
+                      r["status"]: r["n"] for r in conn.execute(
+                          "SELECT status,COUNT(*) AS n FROM backend_test_history GROUP BY status ORDER BY n DESC,status"
+                      )
+                  }
+                  history_speed_statuses = {
+                      (r["speed_status"] or "NOT_RECORDED"): r["n"]
+                      for r in conn.execute(
+                          "SELECT speed_status,COUNT(*) AS n FROM backend_test_history GROUP BY speed_status ORDER BY n DESC"
+                      )
+                  }
+                  latest_history_statuses = {
+                      r["status"]: r["n"] for r in conn.execute("""
+                          WITH ranked AS (
+                              SELECT link_hash,status,ROW_NUMBER() OVER (
+                                  PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                              ) AS rn FROM backend_test_history
+                          )
+                          SELECT status,COUNT(*) AS n FROM ranked WHERE rn=1 GROUP BY status
+                      """)
+                  }
+                  latest_definitive_statuses = {
+                      r["status"]: r["n"] for r in conn.execute("""
+                          WITH ranked AS (
+                              SELECT link_hash,status,ROW_NUMBER() OVER (
+                                  PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
+                              ) AS rn FROM backend_test_history
+                              WHERE status IN ('pass','fail')
+                          )
+                          SELECT status,COUNT(*) AS n FROM ranked WHERE rn=1 GROUP BY status
+                      """)
+                  }
 
               stale = conn.execute("""
                   WITH latest_backend AS (
@@ -101,6 +139,11 @@ jobs:
                   "protocol_breakdown": {r["protocol"]: r["n"] for r in protocol_rows},
                   "config_checks_total": checks,
                   "probe_jobs_total": probe_jobs,
+                  "backend_test_history_total": history_total,
+                  "backend_test_history_statuses": history_statuses,
+                  "backend_test_history_speed_statuses": history_speed_statuses,
+                  "latest_backend_attempt_statuses": latest_history_statuses,
+                  "latest_definitive_backend_statuses": latest_definitive_statuses,
                   "backend_test_age_over_48h": dict(stale) if stale is not None else None,
               }
               print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -113,6 +156,16 @@ jobs:
                   f.write(f"- Inactive: **{inactive:,}**\\n")
                   f.write(f"- Config check records: **{checks:,}**\\n" if checks is not None else "- Config check records: unavailable\\n")
                   f.write(f"- Probe job records: **{probe_jobs:,}**\\n" if probe_jobs is not None else "- Probe job records: unavailable\\n")
+                  f.write(f"- Permanent backend test history records: **{history_total:,}**\\n" if history_total is not None else "- Permanent backend test history: unavailable\\n")
+                  if history_total is not None:
+                      f.write("\\n## All backend attempt outcomes (permanent history)\\n")
+                      for k, v in history_statuses.items(): f.write(f"- {k}: {v:,}\\n")
+                      f.write("\\n## Backend speed-stage outcomes\\n")
+                      for k, v in history_speed_statuses.items(): f.write(f"- {k}: {v:,}\\n")
+                      f.write("\\n## Latest attempt per config\\n")
+                      for k, v in latest_history_statuses.items(): f.write(f"- {k}: {v:,}\\n")
+                      f.write("\\n## Latest definitive verdict per config\\n")
+                      for k, v in latest_definitive_statuses.items(): f.write(f"- {k}: {v:,}\\n")
                   if stale is not None:
                       f.write("\\n## Backend test age (48 hours)\\n")
                       f.write(f"- Never tested: **{stale['never_tested']:,}**\\n")
