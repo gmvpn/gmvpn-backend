@@ -189,9 +189,7 @@ class Database:
                     ),test_core)
                     WHERE id IN (SELECT latest_id FROM latest)
                 """)
-                # Normalize legacy infrastructure errors into the tri-state model.
-                cur.execute("UPDATE config_checks SET status='inconclusive' WHERE status='error'")
-                cur.execute("""
+                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS probe_jobs (
                         job_id TEXT PRIMARY KEY,
                         link_hash TEXT NOT NULL REFERENCES raw_configs(link_hash) ON DELETE CASCADE,
@@ -270,6 +268,27 @@ class Database:
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_raw_configs_active_status ON raw_configs(is_active, last_status, last_seen DESC)")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_raw_configs_fail_streak ON raw_configs(fail_streak, is_active)")
                 cur.execute("CREATE INDEX IF NOT EXISTS idx_checks_link_time ON config_checks(link_hash, checked_at DESC, id DESC)")
+                # Permanent audit history is deliberately independent of raw_configs:
+                # deleting an unusable config must not erase its past test outcomes.
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS backend_test_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        link_hash TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        speed_status TEXT,
+                        latency_ms INTEGER,
+                        probe_latency_ms INTEGER,
+                        download_speed_kbps REAL,
+                        test_duration_ms INTEGER,
+                        test_core TEXT,
+                        details TEXT,
+                        checked_at TEXT NOT NULL
+                    )
+                """)
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_backend_test_history_link_time
+                    ON backend_test_history(link_hash, checked_at DESC, id DESC)
+                """)
                 # Reconstruct the streak/status cache from immutable check history.
                 rows = cur.execute("SELECT link_hash FROM raw_configs").fetchall()
                 for item in rows:
@@ -641,10 +660,8 @@ class Database:
                            probe_latency_ms=None, download_speed_kbps=None,
                            test_duration_ms=None, test_core="sing-box",
                            direct_internet_online=False):
-        # Legacy infrastructure "error" is normalized into the tri-state model.
-        if status == "error":
-            status = "inconclusive"
-        if status not in {"pass", "fail", "inconclusive"}:
+        status = str(status or "unknown").strip().lower()
+        if status not in {"pass", "fail", "inconclusive", "error", "cancel"}:
             raise ValueError(f"Unsupported config test status: {status}")
         with self.connect() as conn:
             conn.execute("""
@@ -665,18 +682,24 @@ class Database:
                     status,test_core,latency_ms,probe_latency_ms,download_speed_kbps,
                     test_duration_ms,status,status,link_hash
                 ))
-            # Keep only the three newest GitHub attempts per config.
+            # Keep every attempt in a non-cascading audit table. This survives
+            # config cleanup and supports historical status/speed distributions.
+            details_text = str(details or "")
+            details_upper = details_text.upper()
+            speed_status = next(
+                (value for value in ("PASS", "FAIL", "INCONCLUSIVE", "ERROR", "CANCEL")
+                 if f"SPEED={value}" in details_upper),
+                None,
+            )
             conn.execute("""
-                DELETE FROM config_checks
-                WHERE id IN (
-                    SELECT id FROM (
-                        SELECT id, ROW_NUMBER() OVER (
-                            PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
-                        ) AS rn
-                        FROM config_checks WHERE link_hash=?
-                    ) WHERE rn>3
-                )
-            """, (link_hash,))
+                INSERT INTO backend_test_history(
+                    link_hash,status,speed_status,latency_ms,probe_latency_ms,
+                    download_speed_kbps,test_duration_ms,test_core,details,checked_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+            """, (
+                link_hash,status,speed_status,latency_ms,probe_latency_ms,
+                download_speed_kbps,test_duration_ms,test_core,details_text
+            ))
 
             # Delete immediately only for a definitive Backend proxy failure
             # while the independent direct Internet route is confirmed online.
