@@ -189,7 +189,7 @@ class Database:
                     ),test_core)
                     WHERE id IN (SELECT latest_id FROM latest)
                 """)
-                 cur.execute("""
+                cur.execute("""
                     CREATE TABLE IF NOT EXISTS probe_jobs (
                         job_id TEXT PRIMARY KEY,
                         link_hash TEXT NOT NULL REFERENCES raw_configs(link_hash) ON DELETE CASCADE,
