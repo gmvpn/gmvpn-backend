@@ -1,3 +1,4 @@
+# Read-only audit; retriggered to compare current Probe inventory against publisher gates.
 name: Subscription eligibility audit
 
 on:
