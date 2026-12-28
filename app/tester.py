@@ -2308,7 +2308,10 @@ class ConfigTester:
 
         # Restore durable stage checkpoints left by an interrupted runner.
         progress_by_hash = {
-            item["link_hash"]: self.database.get_backend_test_progress(item["link_hash"], cycle_started_at)
+            item["link_hash"]: (
+                self.database.get_backend_test_progress(item["link_hash"], cycle_started_at)
+                if hasattr(self.database, "get_backend_test_progress") else {}
+            )
             for item in pending
         }
 
@@ -2385,7 +2388,9 @@ class ConfigTester:
                     )
                     elapsed_seconds = time.monotonic() - config_started
                     if str(result.get("status", "")).lower() != "cancel":
-                        self.database.save_backend_test_stage(item["link_hash"], cycle_started_at, "health", result)
+                        save_stage = getattr(self.database, "save_backend_test_stage", None)
+                    if save_stage is not None:
+                        save_stage(item["link_hash"], cycle_started_at, "health", result)
                     return result, elapsed_seconds
 
                 if self.test_workers <= 1:
@@ -2515,9 +2520,9 @@ class ConfigTester:
                         interrupted = True
                         break
 
-                    self.database.save_backend_test_stage(
-                        item["link_hash"], cycle_started_at, "speed", speed_result
-                    )
+                    save_stage = getattr(self.database, "save_backend_test_stage", None)
+                    if save_stage is not None:
+                        save_stage(item["link_hash"], cycle_started_at, "speed", speed_result)
                     speed_results[item["link_hash"]] = speed_result
                     progress_by_hash.setdefault(item["link_hash"], {})["speed"] = speed_result
                     speed_completed.add(item["link_hash"])
@@ -2567,7 +2572,9 @@ class ConfigTester:
                             (speed_result.get("test_duration_ms") or 0)
                         )
                     persist_result(item, result)
-                    self.database.clear_backend_test_progress(item["link_hash"], cycle_started_at)
+                    clear_stage = getattr(self.database, "clear_backend_test_progress", None)
+                    if clear_stage is not None:
+                        clear_stage(item["link_hash"], cycle_started_at)
 
                 if interrupted:
                     break
