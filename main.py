@@ -82,6 +82,15 @@ def main():
         tester = ConfigTester(database)
         publisher = TelegramPublisher(settings, database, tester.internet_monitor)
         async def _run_cycle():
+            # Keep a 30-minute margin before GitHub Actions' six-hour hard timeout.
+            try:
+                configured_budget = int(os.getenv("BACKEND_RUN_BUDGET_SECONDS", "19800"))
+            except (TypeError, ValueError):
+                configured_budget = 19800
+            run_budget_seconds = max(300, min(configured_budget, 19800))
+            run_deadline = time.monotonic() + run_budget_seconds
+            print(f"Backend run budget: {run_budget_seconds}s (max 5h30m)", flush=True)
+
             # Start a new cycle only after every active config from the previous
             # cycle has a persisted test result.
             cycle_started_at = database.get_config_refresh_cycle_started_at()
@@ -93,15 +102,6 @@ def main():
                 subscription.run_once()
             tested = 0
             batch_number = 0
-            # Keep a 30-minute margin before GitHub Actions' six-hour hard timeout.
-            try:
-                configured_budget = int(os.getenv("BACKEND_RUN_BUDGET_SECONDS", "19800"))
-            except (TypeError, ValueError):
-                configured_budget = 19800
-            run_budget_seconds = max(300, min(configured_budget, 19800))
-            run_deadline = time.monotonic() + run_budget_seconds
-            print(f"Backend run budget: {run_budget_seconds}s (max 5h30m)", flush=True)
-
             # Drain the eligible queue in 100-config batches. Stop promptly
             # if direct internet becomes unavailable; CANCEL results are not
             # counted as completed tests by ConfigTester.
