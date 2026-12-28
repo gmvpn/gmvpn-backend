@@ -237,6 +237,20 @@ class Database:
                     ON probe_results(link_hash, received_at DESC)
                 """)
                 cur.execute("""
+                    CREATE TABLE IF NOT EXISTS backend_test_progress (
+                        link_hash TEXT NOT NULL REFERENCES raw_configs(link_hash) ON DELETE CASCADE,
+                        cycle_started_at TEXT NOT NULL,
+                        stage TEXT NOT NULL CHECK(stage IN ('health','speed')),
+                        result_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                        PRIMARY KEY(link_hash,cycle_started_at,stage)
+                    )
+                """)
+                cur.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_backend_test_progress_cycle
+                    ON backend_test_progress(cycle_started_at,updated_at)
+                """)
+                cur.execute("""
                     CREATE TABLE IF NOT EXISTS config_refresh_state (
                         id INTEGER PRIMARY KEY CHECK (id = 1),
                         cycle_started_at TEXT NOT NULL
@@ -451,6 +465,39 @@ class Database:
                 ) AS pending
             """, (_db_timestamp(cycle_started_at),)).fetchone()
             return bool(row["pending"])
+
+    def save_backend_test_stage(self, link_hash, cycle_started_at, stage, result):
+        """Persist a completed Health or Speed stage before moving to the next."""
+        import json
+        if stage not in {"health", "speed"}:
+            raise ValueError(f"Unsupported backend test stage: {stage}")
+        with self.connect() as conn:
+            conn.execute("""
+                INSERT INTO backend_test_progress(link_hash,cycle_started_at,stage,result_json,updated_at)
+                VALUES(?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                ON CONFLICT(link_hash,cycle_started_at,stage) DO UPDATE SET
+                    result_json=excluded.result_json,updated_at=excluded.updated_at
+            """, (link_hash,_db_timestamp(cycle_started_at),stage,
+                  json.dumps(result,ensure_ascii=False,default=str)))
+
+    def get_backend_test_progress(self, link_hash, cycle_started_at):
+        import json
+        with self.connect() as conn:
+            rows=conn.execute("""
+                SELECT stage,result_json FROM backend_test_progress
+                WHERE link_hash=? AND cycle_started_at=?
+            """,(link_hash,_db_timestamp(cycle_started_at))).fetchall()
+        output={}
+        for row in rows:
+            try: output[row["stage"]]=json.loads(row["result_json"])
+            except (TypeError,ValueError): pass
+        return output
+
+    def clear_backend_test_progress(self, link_hash, cycle_started_at):
+        with self.connect() as conn:
+            conn.execute("""
+                DELETE FROM backend_test_progress WHERE link_hash=? AND cycle_started_at=?
+            """,(link_hash,_db_timestamp(cycle_started_at)))
 
     def fetch_pending_configs(self, limit=100, status=None, max_age_seconds=None, cycle_started_at=None) -> List[dict]:
         # Outside a refresh cycle, avoid retesting configs checked within
