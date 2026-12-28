@@ -2387,9 +2387,8 @@ class ConfigTester:
                         flush=True,
                     )
                     elapsed_seconds = time.monotonic() - config_started
-                    if str(result.get("status", "")).lower() != "cancel":
-                        save_stage = getattr(self.database, "save_backend_test_stage", None)
-                    if save_stage is not None:
+                    save_stage = getattr(self.database, "save_backend_test_stage", None)
+                    if str(result.get("status", "")).lower() != "cancel" and save_stage is not None:
                         save_stage(item["link_hash"], cycle_started_at, "health", result)
                     return result, elapsed_seconds
 
