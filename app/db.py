@@ -483,6 +483,7 @@ class Database:
 
     def get_backend_test_progress(self, link_hash, cycle_started_at):
         import json
+        cycle_key = _db_timestamp(cycle_started_at) if cycle_started_at is not None else "adhoc"
         with self.connect() as conn:
             rows=conn.execute("""
                 SELECT stage,result_json FROM backend_test_progress
