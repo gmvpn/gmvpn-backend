@@ -41,7 +41,7 @@ class PendingConfigPriorityTests(unittest.TestCase):
                 """, (link_hash, status, checked_at))
         return link_hash
 
-    def test_pass_configs_are_first_then_unknown_then_failures(self):
+    def test_queue_uses_probe_backend_and_failure_priority_levels(self):
         self.add_config("unknown", "unknown")
         self.add_config("single-fail", "fail", 90, 1)
         self.add_config("repeat-fail", "fail", 100, 2)
@@ -50,11 +50,11 @@ class PendingConfigPriorityTests(unittest.TestCase):
         rows = self.database.fetch_pending_configs(limit=100)
         self.assertEqual(
             [row["last_status"] for row in rows],
-            ["pass", "unknown", "fail", "fail"],
+            ["unknown", "pass", "fail", "fail"],
         )
         self.assertEqual(
             [row["link"].split("://")[1].split("@")[0] for row in rows],
-            ["pass", "unknown", "repeat-fail", "single-fail"],
+            ["unknown", "pass", "repeat-fail", "single-fail"],
         )
 
     def test_config_is_not_eligible_until_at_least_sixty_minutes(self):
