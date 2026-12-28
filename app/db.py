@@ -469,6 +469,7 @@ class Database:
     def save_backend_test_stage(self, link_hash, cycle_started_at, stage, result):
         """Persist a completed Health or Speed stage before moving to the next."""
         import json
+        cycle_key = _db_timestamp(cycle_started_at) if cycle_started_at is not None else "adhoc"
         if stage not in {"health", "speed"}:
             raise ValueError(f"Unsupported backend test stage: {stage}")
         with self.connect() as conn:
@@ -477,7 +478,7 @@ class Database:
                 VALUES(?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
                 ON CONFLICT(link_hash,cycle_started_at,stage) DO UPDATE SET
                     result_json=excluded.result_json,updated_at=excluded.updated_at
-            """, (link_hash,_db_timestamp(cycle_started_at),stage,
+            """, (link_hash,cycle_key,stage,
                   json.dumps(result,ensure_ascii=False,default=str)))
 
     def get_backend_test_progress(self, link_hash, cycle_started_at):
@@ -486,7 +487,7 @@ class Database:
             rows=conn.execute("""
                 SELECT stage,result_json FROM backend_test_progress
                 WHERE link_hash=? AND cycle_started_at=?
-            """,(link_hash,_db_timestamp(cycle_started_at))).fetchall()
+            """,(link_hash,cycle_key)).fetchall()
         output={}
         for row in rows:
             try: output[row["stage"]]=json.loads(row["result_json"])
@@ -494,10 +495,11 @@ class Database:
         return output
 
     def clear_backend_test_progress(self, link_hash, cycle_started_at):
+        cycle_key = _db_timestamp(cycle_started_at) if cycle_started_at is not None else "adhoc"
         with self.connect() as conn:
             conn.execute("""
                 DELETE FROM backend_test_progress WHERE link_hash=? AND cycle_started_at=?
-            """,(link_hash,_db_timestamp(cycle_started_at)))
+            """,(link_hash,cycle_key))
 
     def fetch_pending_configs(self, limit=100, status=None, max_age_seconds=None, cycle_started_at=None) -> List[dict]:
         # Outside a refresh cycle, avoid retesting configs checked within
