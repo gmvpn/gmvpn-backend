@@ -2259,7 +2259,7 @@ class ConfigTester:
                 if should_close_process:
                     process.close()
 
-    def run_pending_tests(self, limit: int = 100, cycle_started_at=None):
+    def run_pending_tests(self, limit: int = 100, cycle_started_at=None, deadline_monotonic=None):
         limit = max(0, min(limit, 100))
         if limit == 0:
             return 0
@@ -2306,6 +2306,12 @@ class ConfigTester:
             )
             tested += 1
 
+        # Restore durable stage checkpoints left by an interrupted runner.
+        progress_by_hash = {
+            item["link_hash"]: self.database.get_backend_test_progress(item["link_hash"], cycle_started_at)
+            for item in pending
+        }
+
         # Callers may request up to 100 configs. Each batch is split into
         # groups of 20; speed tests are drained serially between those groups.
         for batch_start in range(0, len(pending), 100):
@@ -2320,7 +2326,11 @@ class ConfigTester:
                     flush=True,
                 )
 
-                health_results = {}
+health_results = {}
+                for item in group:
+                    saved = progress_by_hash.get(item["link_hash"], {}).get("health")
+                    if isinstance(saved, dict):
+                        health_results[item["link_hash"]] = (item, dict(saved), 0.0)
 
                 def run_health_stage(item):
                     config_started = time.monotonic()
@@ -2369,12 +2379,16 @@ class ConfigTester:
                         f"| health={str(result.get('status', '')).upper()}",
                         flush=True,
                     )
-                    return result, time.monotonic() - config_started
+elapsed_seconds = time.monotonic() - config_started
+                    self.database.save_backend_test_stage(item["link_hash"], cycle_started_at, "health", result)
+                    return result, elapsed_seconds
 
                 if self.test_workers <= 1:
                     # The scheduled runner intentionally uses one worker. Run
                     # it without an executor thread around multiprocessing spawn.
-                    for item in group:
+for item in group:
+                        if item["link_hash"] in health_results:
+                            continue
                         result, health_elapsed_seconds = run_health_stage(item)
                         health_results[item["link_hash"]] = (
                             item, result, health_elapsed_seconds
@@ -2383,7 +2397,7 @@ class ConfigTester:
                     with ThreadPoolExecutor(max_workers=self.test_workers) as pool:
                         futures = {
                             pool.submit(run_health_stage, item): item
-                            for item in group
+                            for item in group if item["link_hash"] not in health_results
                         }
                         for future in as_completed(futures):
                             item = futures[future]
@@ -2421,10 +2435,25 @@ class ConfigTester:
                     flush=True,
                 )
 
-                speed_completed = set()
+speed_completed = set()
+                speed_results = {}
+                for item, _health, _elapsed in speed_queue:
+                    saved_speed = progress_by_hash.get(item["link_hash"], {}).get("speed")
+                    if isinstance(saved_speed, dict):
+    self.database.save_backend_test_stage(item["link_hash"], cycle_started_at, "speed", speed_result)
+                    speed_results[item["link_hash"]] = speed_result
+                    progress_by_hash.setdefault(item["link_hash"], {})["speed"] = speed_result
+                    speed_completed.add(item["link_hash"])
+                        speed_results[item["link_hash"]] = saved_speed
                 # Only this loop performs 512 KiB speed tests: strictly one
                 # at a time, with no health worker from this group running.
                 for queue_index, (item, health_result, health_elapsed_seconds) in enumerate(speed_queue, start=1):
+                    if item["link_hash"] in speed_completed:
+                        continue
+                    if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                        print("RUN_BUDGET_EXHAUSTED during Speed stage; checkpoints retained", flush=True)
+                        interrupted = True
+                        break
                     if interrupted or not self.internet_monitor.confirm_online():
                         interrupted = True
                         break
@@ -2500,22 +2529,34 @@ class ConfigTester:
                         + (speed_result.get("test_duration_ms") or 0)
                     )
 
-                # Persist each config once, after its health group and eligible
-                # speed queue have both finished. Preserve health PASS on an
-                # internet interruption, but do not persist explicit CANCELs.
+                # Commit terminal config results only after all required stages
+                # are checkpointed. Health failures need no Speed stage.
                 for item, result, _health_elapsed_seconds in health_results.values():
                     if result.get("status") == "cancel":
                         interrupted = True
                         continue
-                    if (
-                        result.get("status") == "pass"
-                        and item["link_hash"] not in speed_completed
-                    ):
-                        result["details"] = (
-                            f"{result.get('details', '')}; "
-                            "SPEED=INCONCLUSIVE; not_run_due_to_interruption"
+                    if result.get("status") == "pass":
+                        speed_result = speed_results.get(item["link_hash"])
+                        if speed_result is None:
+                            # Keep the Health checkpoint pending until its
+                            # independent Speed stage has a durable result.
+                            continue
+                        speed_status = (
+                            "PASS" if speed_result.get("status") == "pass"
+                            else "FAIL" if speed_result.get("status") == "fail"
+                            else "INCONCLUSIVE"
+                        )
+                        speed_details = str(speed_result.get("details") or "")
+                        if "SPEED=" not in speed_details.upper():
+                            speed_details = f"SPEED={speed_status}; {speed_details}"
+                        result["download_speed_kbps"] = speed_result.get("download_speed_kbps")
+                        result["details"] = f"{result.get('details','')}; {speed_details}"
+                        result["test_duration_ms"] = (
+                            (result.get("test_duration_ms") or 0) +
+                            (speed_result.get("test_duration_ms") or 0)
                         )
                     persist_result(item, result)
+                    self.database.clear_backend_test_progress(item["link_hash"], cycle_started_at)
 
                 if interrupted:
                     break
