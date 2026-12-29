@@ -64,6 +64,9 @@ class RetentionPolicyTests(unittest.TestCase):
             self.database.mark_config_result(
                 link_hash, "pass", details=f"HEALTH=PASS; SPEED=PASS; sample={index}"
             )
+        # Operational rows are pruned by the explicit retention maintenance;
+        # the permanent backend_test_history keeps every attempt.
+        self.database.cleanup_retained_history(max_age_hours=24)
         with self.database.connect() as conn:
             rows = conn.execute(
                 "SELECT details FROM config_checks WHERE link_hash=? "

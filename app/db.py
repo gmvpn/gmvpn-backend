@@ -774,20 +774,6 @@ class Database:
                 link_hash,history_status,speed_status,latency_ms,probe_latency_ms,
                 download_speed_kbps,test_duration_ms,test_core,details_text
             ))
-            # Keep the operational table bounded to the three latest attempts;
-            # the non-cascading backend_test_history remains the audit source.
-            conn.execute("""
-                DELETE FROM config_checks
-                WHERE id IN (
-                    SELECT id FROM (
-                        SELECT id,ROW_NUMBER() OVER (
-                            PARTITION BY link_hash ORDER BY checked_at DESC,id DESC
-                        ) AS rn
-                        FROM config_checks WHERE link_hash=?
-                    ) WHERE rn>3
-                )
-            """, (link_hash,))
-
             # Delete immediately only for a definitive Backend proxy failure
             # while the independent direct Internet route is confirmed online.
             # This covers Health FAIL and Health PASS + Proxy Download FAIL.
