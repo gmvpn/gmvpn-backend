@@ -3,6 +3,7 @@
 The Android Probe credential only needs Issues: read/write on this private
 repository. Backend automation uses its built-in GITHUB_TOKEN.
 """
+import hashlib
 import json
 import logging
 import os
@@ -211,11 +212,16 @@ class ProbeGitHubQueue:
                 # submitted its result. New jobs retain their earlier local
                 # pre-enqueue timestamp because save_probe_job keeps the minimum.
                 issue_created_at = self._parse_iso(issue.get("created_at"))
-                self.database.save_probe_job(
-                    job_id, link_hash, issue_number if index == 0 else None,
-                    issue_created_at,
-                    config_sha256=config_sha256 or None,
-                )
+                if payload.get("schema_version") == 3:
+                    self.database.save_probe_job(
+                        job_id, link_hash, issue_number if index == 0 else None,
+                        issue_created_at, config_sha256=config_sha256,
+                    )
+                else:
+                    self.database.save_probe_job(
+                        job_id, link_hash, issue_number if index == 0 else None,
+                        issue_created_at,
+                    )
                 activate = getattr(self.database, "activate_probe_job", None)
                 if activate:
                     activate(job_id)
@@ -793,7 +799,9 @@ class ProbeGitHubQueue:
                 items.append({
                     "job_id": str(uuid.uuid4()),
                     "link_hash": item["link_hash"],
-                    "config_sha256": item["config_sha256"],
+                    "config_sha256": item.get("config_sha256") or hashlib.sha256(
+                        item["link"].encode("utf-8")
+                    ).hexdigest(),
                     "protocol": item["protocol"],
                     "config_link": item["link"],
                     "required_tests": ["SPEED"],

@@ -170,6 +170,12 @@ class Database:
                     BEGIN SELECT RAISE(ABORT,'CONFIG_LINK_IMMUTABLE'); END
                 """)
                 cur.execute("""
+                    CREATE TRIGGER IF NOT EXISTS trg_raw_configs_link_hash_immutable
+                    BEFORE UPDATE OF link_hash ON raw_configs
+                    WHEN NEW.link_hash IS NOT OLD.link_hash
+                    BEGIN SELECT RAISE(ABORT,'CONFIG_LINK_HASH_IMMUTABLE'); END
+                """)
+                cur.execute("""
                     CREATE TRIGGER IF NOT EXISTS trg_raw_configs_sha256_immutable
                     BEFORE UPDATE OF config_sha256 ON raw_configs
                     WHEN OLD.config_sha256 IS NOT NULL AND NEW.config_sha256 IS NOT OLD.config_sha256
@@ -449,13 +455,6 @@ class Database:
             raise ValueError("Config link must be a non-empty, single-line immutable value")
         link_hash = self.hash_link(link)
         config_sha256 = self.sha256_link(link)
-        existing = cur.execute(
-            "SELECT link,config_sha256 FROM raw_configs WHERE link_hash=?", (link_hash,)
-        ).fetchone()
-        if existing and (
-            existing["link"] != link or existing["config_sha256"] not in (None, config_sha256)
-        ):
-            raise ValueError("CONFIG_INTEGRITY_MISMATCH: legacy link identity collision")
         dedup_hash = calculate_dedup_hash(link)
         if dedup_hash is not None:
             cur.execute("""
@@ -782,9 +781,21 @@ class Database:
                     (link_hash,),
                 )
 
+    def _seal_missing_config_sha256(self, conn):
+        """One-time seal for legacy/external rows inserted before SHA-256 existed."""
+        rows = conn.execute(
+            "SELECT id,link FROM raw_configs WHERE config_sha256 IS NULL"
+        ).fetchall()
+        for row in rows:
+            conn.execute(
+                "UPDATE raw_configs SET config_sha256=? WHERE id=? AND config_sha256 IS NULL",
+                (self.sha256_link(row["link"]), row["id"]),
+            )
+
     def get_probe_candidates(self, limit: int = 10) -> List[dict]:
         """Select configs whose latest Backend attempt is PASS and which need a fresh mobile result."""
         with self.connect() as conn:
+            self._seal_missing_config_sha256(conn)
             rows = conn.execute("""
                 WITH latest_check AS (
                     SELECT link_hash,status,checked_at,test_core,
@@ -1262,6 +1273,7 @@ class Database:
         publication is intentionally unbounded.
         """
         with self.connect() as conn:
+            self._seal_missing_config_sha256(conn)
             rows = conn.execute("""
                 WITH ranked_probe AS (
                     SELECT link_hash,speed_kbps,speed_bytes,speed_status,

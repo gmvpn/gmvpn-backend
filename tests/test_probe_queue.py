@@ -725,9 +725,14 @@ class ProbeGitHubQueueTests(unittest.TestCase):
         self.assertIn(QUEUE_LABEL, issue["labels"])
         self.assertIn(JOB_LABEL, issue["labels"])
         payload = queue._issue_payload(issue["body"])
-        self.assertEqual(payload["schema_version"], 2)
+        self.assertEqual(payload["schema_version"], 3)
         self.assertEqual(len(payload["items"]), 1)
         self.assertEqual(payload["items"][0]["link_hash"], "abc123")
+        self.assertEqual(
+            payload["items"][0]["config_sha256"],
+            __import__("hashlib").sha256("vless://fixture@example.com:443".encode()).hexdigest(),
+        )
+        self.assertEqual(payload["items"][0]["required_tests"], ["SPEED"])
         self.assertEqual(payload["execution_order"], "sequential")
 
     def test_rejected_issue_uses_exclusive_label_and_is_not_marked_completed(self):
