@@ -112,6 +112,7 @@ class Database:
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         link TEXT NOT NULL UNIQUE,
                         link_hash TEXT NOT NULL UNIQUE,
+                        config_sha256 TEXT,
                         dedup_hash TEXT,
                         protocol TEXT NOT NULL,
                         channel TEXT NOT NULL,
@@ -135,6 +136,7 @@ class Database:
                 # Safe, additive migrations for databases created by earlier builds.
                 raw_columns = [
                     ("dedup_hash", "TEXT"),
+                    ("config_sha256", "TEXT"),
                     ("first_seen", "TEXT"),
                     ("last_seen", "TEXT"),
                     ("last_status", "TEXT NOT NULL DEFAULT 'unknown'"),
@@ -151,6 +153,28 @@ class Database:
                 ]
                 for name, declaration in raw_columns:
                     self._add_column(cur, "raw_configs", name, declaration)
+                # Preserve legacy MD5 foreign keys while introducing a SHA-256
+                # fingerprint over the exact UTF-8 bytes stored in raw_configs.link.
+                for row in cur.execute("SELECT id,link,config_sha256 FROM raw_configs").fetchall():
+                    expected_sha = hashlib.sha256(str(row["link"]).encode("utf-8")).hexdigest()
+                    if row["config_sha256"] is None:
+                        cur.execute("UPDATE raw_configs SET config_sha256=? WHERE id=?", (expected_sha, row["id"]))
+                    elif row["config_sha256"] != expected_sha:
+                        raise RuntimeError(
+                            f"CONFIG_INTEGRITY_MISMATCH during migration raw_config_id={row['id']}"
+                        )
+                cur.execute("""
+                    CREATE TRIGGER IF NOT EXISTS trg_raw_configs_link_immutable
+                    BEFORE UPDATE OF link ON raw_configs
+                    WHEN NEW.link IS NOT OLD.link
+                    BEGIN SELECT RAISE(ABORT,'CONFIG_LINK_IMMUTABLE'); END
+                """)
+                cur.execute("""
+                    CREATE TRIGGER IF NOT EXISTS trg_raw_configs_sha256_immutable
+                    BEFORE UPDATE OF config_sha256 ON raw_configs
+                    WHEN OLD.config_sha256 IS NOT NULL AND NEW.config_sha256 IS NOT OLD.config_sha256
+                    BEGIN SELECT RAISE(ABORT,'CONFIG_SHA256_IMMUTABLE'); END
+                """)
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS config_checks (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -193,6 +217,7 @@ class Database:
                     CREATE TABLE IF NOT EXISTS probe_jobs (
                         job_id TEXT PRIMARY KEY,
                         link_hash TEXT NOT NULL REFERENCES raw_configs(link_hash) ON DELETE CASCADE,
+                        config_sha256 TEXT,
                         issue_number INTEGER UNIQUE,
                         status TEXT NOT NULL DEFAULT 'queued',
                         created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -200,6 +225,13 @@ class Database:
                         probe_id TEXT,
                         result_json TEXT
                     )
+                """)
+                self._add_column(cur, "probe_jobs", "config_sha256", "TEXT")
+                cur.execute("""
+                    UPDATE probe_jobs SET config_sha256=(
+                        SELECT config_sha256 FROM raw_configs
+                        WHERE raw_configs.link_hash=probe_jobs.link_hash
+                    ) WHERE config_sha256 IS NULL
                 """)
                 cur.execute("""
                     CREATE INDEX IF NOT EXISTS idx_probe_jobs_status
@@ -210,6 +242,7 @@ class Database:
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         job_id TEXT NOT NULL UNIQUE,
                         link_hash TEXT NOT NULL REFERENCES raw_configs(link_hash) ON DELETE CASCADE,
+                        config_sha256 TEXT,
                         probe_id TEXT NOT NULL,
                         overall_status TEXT NOT NULL,
                         health_status TEXT,
@@ -230,6 +263,13 @@ class Database:
                 # publication started relying on the diagnostic failure reason.
                 self._add_column(cur, "probe_results", "failure_reason", "TEXT")
                 self._add_column(cur, "probe_results", "speed_bytes", "INTEGER")
+                self._add_column(cur, "probe_results", "config_sha256", "TEXT")
+                cur.execute("""
+                    UPDATE probe_results SET config_sha256=(
+                        SELECT config_sha256 FROM raw_configs
+                        WHERE raw_configs.link_hash=probe_results.link_hash
+                    ) WHERE config_sha256 IS NULL
+                """)
                 cur.execute("""
                     CREATE INDEX IF NOT EXISTS idx_probe_results_link_time
                     ON probe_results(link_hash, received_at DESC)
@@ -362,7 +402,12 @@ class Database:
 
     @staticmethod
     def hash_link(link: str) -> str:
+        # Legacy identity retained for existing database relations and queued jobs.
         return hashlib.md5(link.encode("utf-8", "ignore")).hexdigest()
+
+    @staticmethod
+    def sha256_link(link: str) -> str:
+        return hashlib.sha256(link.encode("utf-8")).hexdigest()
 
     def get_existing_config_identities(self, link_hashes, dedup_hashes=()):
         """Return exact-link and semantic hashes already present in raw_configs."""
@@ -400,7 +445,17 @@ class Database:
         return exact, semantic
 
     def _upsert_config_cursor(self, cur, link, protocol, channel, message_id, message_date):
+        if not isinstance(link, str) or not link or link != link.strip() or "\n" in link or "\r" in link:
+            raise ValueError("Config link must be a non-empty, single-line immutable value")
         link_hash = self.hash_link(link)
+        config_sha256 = self.sha256_link(link)
+        existing = cur.execute(
+            "SELECT link,config_sha256 FROM raw_configs WHERE link_hash=?", (link_hash,)
+        ).fetchone()
+        if existing and (
+            existing["link"] != link or existing["config_sha256"] not in (None, config_sha256)
+        ):
+            raise ValueError("CONFIG_INTEGRITY_MISMATCH: legacy link identity collision")
         dedup_hash = calculate_dedup_hash(link)
         if dedup_hash is not None:
             cur.execute("""
@@ -418,16 +473,16 @@ class Database:
                 return canonical_hash
         cur.execute("""
             INSERT INTO raw_configs(
-                link,link_hash,dedup_hash,protocol,channel,message_id,message_date,
+                link,link_hash,config_sha256,dedup_hash,protocol,channel,message_id,message_date,
                 first_seen,last_seen,last_status,pass_streak,fail_streak,is_active
-            ) VALUES(?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+            ) VALUES(?,?,?,?,?,?,?, ?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),
                      strftime('%Y-%m-%dT%H:%M:%fZ','now'),'unknown',0,0,1)
             ON CONFLICT(link_hash) DO UPDATE SET
                 protocol=excluded.protocol,channel=excluded.channel,
                 message_id=excluded.message_id,message_date=excluded.message_date,
                 last_seen=strftime('%Y-%m-%dT%H:%M:%fZ','now'),is_active=1,
                 dedup_hash=COALESCE(raw_configs.dedup_hash,excluded.dedup_hash)
-        """, (link, link_hash, dedup_hash, protocol, channel, message_id,
+        """, (link, link_hash, config_sha256, dedup_hash, protocol, channel, message_id,
               _db_timestamp(message_date) if message_date else None))
         return link_hash
 
@@ -746,7 +801,7 @@ class Database:
                            ) AS rn
                     FROM probe_results
                 )
-                SELECT r.link,r.link_hash,r.protocol,r.download_speed_kbps,
+                SELECT r.link,r.link_hash,r.config_sha256,r.protocol,r.download_speed_kbps,
                        c.test_core AS backend_test_core
                 FROM raw_configs r
                 JOIN latest_check c ON c.link_hash=r.link_hash AND c.rn=1 AND c.status='pass'
@@ -768,7 +823,7 @@ class Database:
 
     def save_probe_job(
         self, job_id: str, link_hash: str, issue_number: Optional[int],
-        created_at=None, status="queued",
+        created_at=None, status="queued", config_sha256=None,
     ):
         """Persist a Probe job before publishing its Issue to avoid a claim/result race.
 
@@ -785,22 +840,29 @@ class Database:
         timestamp = _db_timestamp(created_at) if created_at is not None else None
         with self.connect() as conn:
             config = conn.execute(
-                "SELECT 1 FROM raw_configs WHERE link_hash=?", (link_hash,)
+                "SELECT config_sha256 FROM raw_configs WHERE link_hash=?", (link_hash,)
             ).fetchone()
             if not config:
                 raise ValueError("Probe job references an unknown config hash")
+            expected_sha = config["config_sha256"]
+            if not expected_sha:
+                raise ValueError("Probe job config has no immutable SHA-256 identity")
+            if config_sha256 is not None and config_sha256 != expected_sha:
+                raise ValueError("CONFIG_INTEGRITY_MISMATCH: Probe job SHA-256 does not match stored config")
             existing = conn.execute(
-                "SELECT link_hash,issue_number FROM probe_jobs WHERE job_id=?", (job_id,)
+                "SELECT link_hash,config_sha256,issue_number FROM probe_jobs WHERE job_id=?", (job_id,)
             ).fetchone()
             if existing and (
                 existing["link_hash"] != link_hash or
+                existing["config_sha256"] not in (None, expected_sha) or
                 (issue_number is not None and existing["issue_number"] not in (None, int(issue_number)))
             ):
                 raise ValueError("Probe job identity conflicts with the persisted job")
             conn.execute("""
-                INSERT INTO probe_jobs(job_id,link_hash,issue_number,status,created_at)
-                VALUES(?,?,?,?,COALESCE(?,strftime('%Y-%m-%dT%H:%M:%fZ','now')))
+                INSERT INTO probe_jobs(job_id,link_hash,config_sha256,issue_number,status,created_at)
+                VALUES(?,?,?,?,?,COALESCE(?,strftime('%Y-%m-%dT%H:%M:%fZ','now')))
                 ON CONFLICT(job_id) DO UPDATE SET
+                    config_sha256=COALESCE(probe_jobs.config_sha256,excluded.config_sha256),
                     issue_number=COALESCE(probe_jobs.issue_number,excluded.issue_number),
                     created_at=CASE
                         WHEN excluded.created_at < probe_jobs.created_at THEN excluded.created_at
@@ -808,7 +870,7 @@ class Database:
                     END,
                     updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
             """, (
-                job_id, link_hash, int(issue_number) if issue_number is not None else None,
+                job_id, link_hash, expected_sha, int(issue_number) if issue_number is not None else None,
                 status, timestamp,
             ))
 
@@ -894,8 +956,11 @@ class Database:
             raise ValueError("Probe result is missing required identity/status/timestamp fields")
         if result["job_id"] != job_id or result["link_hash"] != link_hash:
             raise ValueError("Probe result identity does not match its queued job")
-        if result.get("schema_version") != 1:
+        schema_version = result.get("schema_version")
+        if schema_version not in (1, 2):
             raise ValueError("Unsupported Probe result schema_version")
+        if schema_version == 2 and not result.get("config_sha256"):
+            raise ValueError("Probe result schema_version 2 requires config_sha256")
 
         overall = str(result["status"]).upper()
         health = str(result["health_status"]).upper()
@@ -990,11 +1055,17 @@ class Database:
             if exists:
                 return False
             job=conn.execute(
-                "SELECT link_hash,status,probe_id,created_at FROM probe_jobs WHERE job_id=?",
+                "SELECT link_hash,config_sha256,status,probe_id,created_at FROM probe_jobs WHERE job_id=?",
                 (job_id,)
             ).fetchone()
             if not job or job["link_hash"] != link_hash:
                 raise ValueError("Probe result does not belong to a persisted job")
+            expected_sha = job["config_sha256"]
+            supplied_sha = result.get("config_sha256")
+            if schema_version == 2 and supplied_sha != expected_sha:
+                raise ValueError("CONFIG_INTEGRITY_MISMATCH: Probe result SHA-256 does not match queued config")
+            if supplied_sha is not None and supplied_sha != expected_sha:
+                raise ValueError("CONFIG_INTEGRITY_MISMATCH: Probe result SHA-256 does not match queued config")
             if job["status"] != "claimed" or job["probe_id"] != result["probe_id"]:
                 raise ValueError("Probe result was not submitted by the device holding the job claim")
             created=datetime.fromisoformat(job["created_at"].replace("Z","+00:00"))
@@ -1004,12 +1075,12 @@ class Database:
                 raise ValueError("Probe result predates its queued job")
             conn.execute("""
                 INSERT INTO probe_results(
-                    job_id,link_hash,probe_id,overall_status,health_status,speed_status,
+                    job_id,link_hash,config_sha256,probe_id,overall_status,health_status,speed_status,
                     speed_kbps,speed_bytes,direct_speed_kbps,health_ttfb_ms,speed_ttfb_ms,
                     duration_ms,failure_reason,network_json,submitted_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,(
-                job_id,link_hash,result["probe_id"],overall,health,speed,
+                job_id,link_hash,expected_sha,result["probe_id"],overall,health,speed,
                 result.get("speed_kbps"),speed_bytes,result.get("direct_speed_kbps"),
                 result.get("health_ttfb_ms"),result.get("speed_ttfb_ms"),
                 result.get("duration_ms"),result.get("failure_reason"),
@@ -1217,7 +1288,7 @@ class Database:
                     SELECT link_hash,status,checked_at,test_core
                     FROM ranked_backend WHERE rn=1
                 )
-                SELECT r.link
+                SELECT r.link,r.config_sha256
                 FROM raw_configs r
                 JOIN latest_probe p ON p.link_hash=r.link_hash
                 JOIN latest_backend b ON b.link_hash=r.link_hash
@@ -1232,7 +1303,15 @@ class Database:
                   AND p.speed_kbps > 40
                 ORDER BY p.speed_kbps DESC,r.id ASC
             """).fetchall()
-            return [row["link"] for row in rows]
+            valid_links = []
+            for row in rows:
+                link = row["link"]
+                expected_sha = row["config_sha256"]
+                if not expected_sha or self.sha256_link(link) != expected_sha:
+                    print("CONFIG_INTEGRITY_MISMATCH: refusing to publish stored config", flush=True)
+                    continue
+                valid_links.append(link)
+            return valid_links
 
     def get_scheduler_state(self) -> dict:
         with self.connect() as conn:

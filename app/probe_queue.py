@@ -167,7 +167,7 @@ class ProbeGitHubQueue:
         try:
             if payload.get("schema_version") == 1:
                 items = [payload]
-            elif payload.get("schema_version") == 2:
+            elif payload.get("schema_version") in (2, 3):
                 items = payload.get("items")
                 if (
                     not str(payload.get("batch_id") or "")
@@ -185,15 +185,22 @@ class ProbeGitHubQueue:
                 job_id = str(item.get("job_id") or "")
                 link_hash = str(item.get("link_hash") or "")
                 config_link = str(item.get("config_link") or "")
+                config_sha256 = str(item.get("config_sha256") or "")
+                required_tests = ["SPEED"] if payload.get("schema_version") == 3 else ["HEALTH", "SPEED"]
                 if (
                     not job_id or not link_hash or not config_link
                     or not str(item.get("protocol") or "").strip()
-                    or item.get("required_tests") != ["HEALTH", "SPEED"]
+                    or item.get("required_tests") != required_tests
+                    or (payload.get("schema_version") == 3 and len(config_sha256) != 64)
                 ):
                     return None
                 if (
                     job_id in seen_jobs or link_hash in seen_hashes
                     or self.database.hash_link(config_link) != link_hash
+                    or (
+                        payload.get("schema_version") == 3
+                        and self.database.sha256_link(config_link) != config_sha256
+                    )
                 ):
                     LOG.warning("Ignoring Probe issue %s: duplicate or mismatched config identity", issue_number)
                     return None
@@ -207,6 +214,7 @@ class ProbeGitHubQueue:
                 self.database.save_probe_job(
                     job_id, link_hash, issue_number if index == 0 else None,
                     issue_created_at,
+                    config_sha256=config_sha256 or None,
                 )
                 activate = getattr(self.database, "activate_probe_job", None)
                 if activate:
@@ -403,7 +411,13 @@ class ProbeGitHubQueue:
                     continue
                 job_id = str(result.get("job_id") or "")
                 item = expected.get(job_id)
-                if not item or result.get("link_hash") != item["link_hash"] or job_id in accepted:
+                if (
+                    not item or result.get("link_hash") != item["link_hash"] or job_id in accepted
+                    or (
+                        payload.get("schema_version") == 3
+                        and result.get("config_sha256") != item.get("config_sha256")
+                    )
+                ):
                     continue
                 claim = self._claim_for_result(comments, result)
                 if not claim:
@@ -779,12 +793,13 @@ class ProbeGitHubQueue:
                 items.append({
                     "job_id": str(uuid.uuid4()),
                     "link_hash": item["link_hash"],
+                    "config_sha256": item["config_sha256"],
                     "protocol": item["protocol"],
                     "config_link": item["link"],
-                    "required_tests": ["HEALTH", "SPEED"],
+                    "required_tests": ["SPEED"],
                 })
             payload = {
-                "schema_version": 2,
+                "schema_version": 3,
                 "batch_id": batch_id,
                 "created_at": created_at,
                 "lease_seconds": 3600,
@@ -792,9 +807,9 @@ class ProbeGitHubQueue:
                 "items": items,
             }
             body = (
-                "Automatically queued mobile verification batch (up to 20 configs). "
-                "The Probe device must test configs sequentially, Health then Speed, "
-                "over verified IranCell mobile data. One result report is submitted per batch.\n\n"
+                "Automatically queued immutable-config Download verification batch (up to 20 configs). "
+                "The Probe device must verify each config SHA-256 and run Download only "
+                "over a verified direct Wi-Fi/mobile network. One result report is submitted per batch.\n\n"
                 "<!-- GMVPN_PROBE_JOB " + json.dumps(payload, separators=(",", ":")) + " -->"
             )
 

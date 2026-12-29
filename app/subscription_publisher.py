@@ -27,10 +27,19 @@ class GitHubSubscriptionPublisher:
 
     @staticmethod
     def encode_subscription(links) -> bytes:
-        unique = list(dict.fromkeys(link.strip() for link in links if link and link.strip()))
-        if not unique:
+        # This is a transport encoder, never a config normalization stage.
+        values = list(links)
+        if not values:
             raise ValueError("Refusing to publish an empty subscription")
-        return base64.b64encode(("\n".join(unique) + "\n").encode("utf-8"))
+        if any(
+            not isinstance(link, str) or not link or link != link.strip()
+            or "\n" in link or "\r" in link
+            for link in values
+        ):
+            raise ValueError("Refusing to publish a config that is not an exact single-line stored value")
+        if len(values) != len(set(values)):
+            raise ValueError("Refusing to publish duplicate immutable config links")
+        return base64.b64encode(("\n".join(values) + "\n").encode("utf-8"))
 
     def _headers(self):
         if not self.token:
@@ -78,8 +87,8 @@ class GitHubSubscriptionPublisher:
         if links:
             payload = self.encode_subscription(links)
             decoded = base64.b64decode(payload).decode("utf-8").splitlines()
-            if not decoded or len(decoded) != len(set(decoded)):
-                raise ValueError("Subscription validation failed")
+            if decoded != links:
+                raise ValueError("Subscription integrity validation failed: encoded bytes differ from stored links")
         else:
             # Fail closed when no fresh Backend-core verification exists: a feed from a previous core
             # must not remain publicly active when no Backend-core-verified configs exist.
