@@ -54,7 +54,8 @@ class BackendTestHistoryTests(unittest.TestCase):
         self.assertEqual(checks_count, 5)
 
         stats = self.db.get_config_stats()
-        self.assertEqual(stats["statuses"]["cancel"], 1)
+        self.assertEqual(stats["statuses"]["inconclusive"], 1)
+        self.assertEqual(stats["historical_attempt_statuses"]["cancel"], 1)
         self.assertEqual(stats["definitive_statuses"]["fail"], 1)
 
     def test_history_survives_config_cleanup(self):
