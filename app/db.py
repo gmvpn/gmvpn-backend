@@ -728,9 +728,11 @@ class Database:
                            probe_latency_ms=None, download_speed_kbps=None,
                            test_duration_ms=None, test_core="sing-box",
                            direct_internet_online=False):
-        status = str(status or "unknown").strip().lower()
+        history_status = str(status or "unknown").strip().lower()
+        status = history_status
         # Tooling/runtime errors and cancellations are not proxy verdicts.
-        # Normalize them to INCONCLUSIVE so they never demote a valid config.
+        # Keep their original labels in the permanent audit history, but expose
+        # them as INCONCLUSIVE to operational ranking and latest-result queries.
         if status in {"error", "cancel"}:
             status = "inconclusive"
         if status not in {"pass", "fail", "inconclusive"}:
@@ -769,7 +771,7 @@ class Database:
                     download_speed_kbps,test_duration_ms,test_core,details,checked_at
                 ) VALUES(?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
             """, (
-                link_hash,status,speed_status,latency_ms,probe_latency_ms,
+                link_hash,history_status,speed_status,latency_ms,probe_latency_ms,
                 download_speed_kbps,test_duration_ms,test_core,details_text
             ))
             # Keep the operational table bounded to the three latest attempts;
