@@ -715,7 +715,7 @@ class ProbeGitHubQueue:
         # deliberately bounded to roughly one hour at the observed sequential
         # Probe throughput; deployments with additional consumers can override it.
         try:
-            max_active_configs = int(os.getenv("PROBE_MAX_ACTIVE_CONFIGS", "200"))
+            max_active_configs = int(os.getenv("PROBE_MAX_ACTIVE_CONFIGS", "5000"))
         except (TypeError, ValueError):
             max_active_configs = 200
         max_active_configs = max(20, min(max_active_configs, 10000))
