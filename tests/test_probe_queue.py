@@ -1149,7 +1149,7 @@ class ProbeGitHubQueueTests(unittest.TestCase):
 
     def test_enqueue_stops_when_active_probe_backlog_reaches_capacity(self):
         database = SimpleNamespace(
-            get_active_probe_jobs=lambda: [{"job_id": f"job-{i}"} for i in range(1000)],
+            get_active_probe_jobs=lambda: [{"job_id": f"job-{i}"} for i in range(5000)],
             get_probe_candidates=lambda limit: self.fail(
                 "candidate query must not run when the active backlog is full"
             ),
