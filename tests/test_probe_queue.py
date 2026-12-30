@@ -1121,7 +1121,7 @@ class ProbeGitHubQueueTests(unittest.TestCase):
             get_active_probe_jobs=lambda: [
                 {"job_id": f"job-{i}", "status": "queued",
                  "created_at": "2026-12-20T00:00:00Z"}
-                for i in range(200)
+                for i in range(5000)
             ],
             get_probe_candidates=lambda limit: self.fail(
                 "candidate query must not run when the default backlog cap is full"
