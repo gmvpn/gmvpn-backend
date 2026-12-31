@@ -454,11 +454,13 @@ func run(req request) (out result) {
 			return out
 		}
 		var testedInfo *hcore.OutboundInfo
+		var latestURLSnapshot *hcore.OutboundGroupList
 		for testedInfo == nil {
 			snapshot, recvErr := urlStream.Recv()
 			if recvErr != nil {
 				break
 			}
+			latestURLSnapshot = snapshot
 			candidate := findOutbound(snapshot, tag)
 			if candidate != nil && candidate.GetUrlTestTime() != nil {
 				currentTime := candidate.GetUrlTestTime().AsTime()
@@ -482,6 +484,7 @@ func run(req request) (out result) {
 			return out
 		}
 		urlInfo := outboundDiagnostics(testedInfo)
+		diagnostics["outbound_snapshot_after_url_test"] = outboundSnapshotDiagnostics(latestURLSnapshot)
 		diagnostics["url_test"] = map[string]interface{}{
 			"rpc": "UrlTest", "tag": tag, "result": urlInfo,
 			"previous_url_test_time": previousURLTestTime.UTC().Format(time.RFC3339Nano),
