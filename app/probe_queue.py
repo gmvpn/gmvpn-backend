@@ -144,6 +144,74 @@ class ProbeGitHubQueue:
             page += 1
         return issues
 
+    def _find_issue_by_batch_id(self, batch_id):
+        """Find an Issue created by an earlier ambiguous POST attempt."""
+        for issue in self._list_issues([JOB_LABEL], state="all"):
+            payload = self._issue_payload(issue.get("body"))
+            if isinstance(payload, dict) and payload.get("batch_id") == batch_id:
+                return issue
+        return None
+
+    def _create_issue_with_retry(self, batch_id, issue_payload):
+        """Create a Probe Issue with bounded retries and duplicate protection.
+
+        GitHub does not expose an idempotency key for POST /issues. After any
+        ambiguous transport/5xx failure, search both open and closed Probe
+        Issues for this immutable batch_id before considering another POST.
+        """
+        max_attempts = 4
+        retryable_statuses = {429, 500, 502, 503, 504}
+        for attempt in range(max_attempts):
+            try:
+                return self._request("POST", "/issues", json=issue_payload)
+            except requests.RequestException as exc:
+                response = getattr(exc, "response", None)
+                status = getattr(response, "status_code", None)
+                retryable = (
+                    status in retryable_statuses
+                    or response is None
+                )
+                if not retryable or attempt + 1 >= max_attempts:
+                    raise
+
+                # A POST may have succeeded even when its response was lost.
+                # Never replay it until the exact batch marker has been checked.
+                existing = self._find_issue_by_batch_id(batch_id)
+                if existing:
+                    LOG.warning(
+                        "Recovered Probe Issue after ambiguous create response batch=%s issue=%s",
+                        batch_id, existing.get("number"),
+                    )
+                    return existing
+
+                retry_after = (
+                    response.headers.get("Retry-After") if response is not None else None
+                )
+                try:
+                    delay = (
+                        min(15.0, max(0.0, float(retry_after)))
+                        if retry_after else min(12.0, 1.0 * (2 ** attempt))
+                    )
+                except (TypeError, ValueError):
+                    delay = min(12.0, 1.0 * (2 ** attempt))
+                delay += random.uniform(0.0, 0.4)
+                LOG.warning(
+                    "Transient Probe Issue create failure batch=%s status=%s attempt=%s/%s; "
+                    "retrying after duplicate check in %.2fs",
+                    batch_id, status or "network", attempt + 1, max_attempts, delay,
+                )
+                time.sleep(delay)
+
+                # Recheck after backoff to cover delayed visibility before replay.
+                existing = self._find_issue_by_batch_id(batch_id)
+                if existing:
+                    LOG.warning(
+                        "Recovered Probe Issue during retry backoff batch=%s issue=%s",
+                        batch_id, existing.get("number"),
+                    )
+                    return existing
+        raise RuntimeError(f"Probe Issue creation exhausted retries for batch {batch_id}")
+
     @staticmethod
     def _issue_payload(body):
         if not body:
@@ -831,11 +899,14 @@ class ProbeGitHubQueue:
                 )
 
             try:
-                issue = self._request("POST", "/issues", json={
-                    "title": f"GMVPN Probe Batch | {batch_id[:12]} | {len(items)} configs",
-                    "body": body,
-                    "labels": [JOB_LABEL, QUEUE_LABEL],
-                })
+                issue = self._create_issue_with_retry(
+                    batch_id,
+                    {
+                        "title": f"GMVPN Probe Batch | {batch_id[:12]} | {len(items)} configs",
+                        "body": body,
+                        "labels": [JOB_LABEL, QUEUE_LABEL],
+                    },
+                )
             except Exception:
                 # A failed Issue creation must not leave jobs blocking future
                 # candidate selection. They remain auditable as error rows.
