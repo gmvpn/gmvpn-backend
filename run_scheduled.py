@@ -420,7 +420,7 @@ async def run_operation(settings: Settings, database: Database, deadline_monoton
         print("⏸️ Subscription publish skipped because direct internet is unavailable")
 
     cycle_pending = database.has_configs_pending_since(cycle_started_at)
-    yielded_for_resume = cycle_pending or time.monotonic() >= deadline_monotonic
+    yielded_for_resume = cycle_pending
     if yielded_for_resume:
         print(
             "⏸️ Backend cycle remains incomplete; checkpointed progress will "
@@ -502,7 +502,11 @@ def main():
             print(f"✅ Backend cycle complete: tested={tested}, subscription_commit={subscription_commit}", flush=True)
     except Exception:
         try:
-            database.mark_run_finished(success=False)
+            # A yielded run has already released its lease without completing
+            # the refresh cycle. Never convert that checkpoint into a fake
+            # completed timestamp if a later persistence step fails.
+            if database.get_scheduler_state().get("run_status") != "yielded":
+                database.mark_run_finished(success=False)
         except Exception as state_error:
             print(
                 f"❌ Could not persist failed scheduler state: "
