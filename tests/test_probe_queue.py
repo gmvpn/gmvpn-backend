@@ -424,7 +424,9 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         link_hash = self.add_pass_config()
         self.add_mobile_result("job-old", link_hash, 202)
         self.assertEqual(self.database.get_probe_candidates(), [])
-        self.database.mark_config_result(link_hash, "pass", details="new backend pass")
+        self.database.mark_config_result(
+            link_hash, "pass", details="new backend pass", test_core="hiddify-core"
+        )
         self.assertEqual([x["link_hash"] for x in self.database.get_probe_candidates()], [link_hash])
 
     def test_probe_accepts_wifi_and_multiple_cellular_carriers(self):
