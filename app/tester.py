@@ -195,7 +195,7 @@ def _append_test_diagnostic(result):
         encoded = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
         with _DIAGNOSTIC_FILE_LOCK:
             with open(path, "a", encoding="utf-8") as stream:
-                stream.write(encoded + "\\n")
+                stream.write(encoded + "\n")
                 stream.flush()
     except Exception as exc:
         logger.exception("Unable to persist per-config diagnostics: %s", exc)
