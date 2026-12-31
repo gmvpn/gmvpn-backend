@@ -166,6 +166,8 @@ def publish_scheduler_status():
         operation_status = "workflow_cancelled"
     elif workflow_status in {"failure", "timed_out", "action_required"}:
         operation_status = "workflow_failed"
+    elif scheduler_run_status == "yielded":
+        operation_status = "cycle_yielded_pending_resume"
     elif scheduler_run_status == "completed":
         operation_status = "completed"
     elif scheduler_run_status == "failed":
