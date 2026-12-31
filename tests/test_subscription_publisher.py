@@ -81,10 +81,13 @@ class ScheduledRunnerPublishingTests(unittest.IsolatedAsyncioTestCase):
             def delete_expired_configs(self, max_age_hours):
                 events.append(("cleanup", max_age_hours))
 
+            def has_configs_pending_since(self, cycle_started_at):
+                return False
+
         class FakeTester:
             def __init__(self, database):
                 self.internet_monitor = SimpleNamespace(confirm_online=lambda: True)
-                self.remaining = [100, 100, 20]
+                self.remaining = [10, 10, 5]
 
             def run_pending_tests(self, limit, cycle_started_at):
                 return self.remaining.pop(0)
@@ -110,10 +113,11 @@ class ScheduledRunnerPublishingTests(unittest.IsolatedAsyncioTestCase):
             events.append(("checkpoint", None))
 
         with patch("run_scheduled.ConfigTester", FakeTester), patch("run_scheduled.GitHubSubscriptionPublisher", FakePublisher), patch("run_scheduled.checkpoint_database", side_effect=checkpoint):
-            tested, last_commit = await run_operation(settings, database)
+            tested, last_commit, yielded = await run_operation(settings, database)
 
-        self.assertEqual(tested, 220)
+        self.assertEqual(tested, 25)
         self.assertEqual(last_commit, "commit-3")
+        self.assertFalse(yielded)
         batch_events = [event[0] for event in events if event[0] in {"checkpoint", "publish"}]
         self.assertEqual(
             batch_events,
