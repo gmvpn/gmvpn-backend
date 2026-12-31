@@ -110,6 +110,55 @@ class BatchPipelineTests(unittest.TestCase):
         self.assertIn("DOWNLOAD=PASS", log)
         self.assertIn("SPEED=250.00 KB/s", log)
 
+    def test_logs_health_pass_download_fail_and_speed_per_config(self):
+        database = FakeQueueDatabase()
+        tester = ConfigTester(database)
+        tester.internet_monitor.confirm_online = lambda: True
+        tester.internet_monitor.is_online = lambda: True
+
+        def fake_test_link(link, stage="all"):
+            if stage == "health":
+                return {
+                    "status": "pass", "latency_ms": 20,
+                    "probe_latency_ms": 20, "download_speed_kbps": None,
+                    "test_duration_ms": 20, "details": "HEALTH=PASS",
+                }
+            return {
+                "status": "fail", "latency_ms": 80,
+                "probe_latency_ms": None, "download_speed_kbps": 18.25,
+                "test_duration_ms": 80, "details": "SPEED=FAIL",
+            }
+
+        tester.test_link = fake_test_link
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            tested = tester.run_pending_tests(limit=1)
+
+        self.assertEqual(tested, 1)
+        self.assertIn("HEALTH=PASS", output.getvalue())
+        self.assertIn("DOWNLOAD=FAIL", output.getvalue())
+        self.assertIn("SPEED=18.25 KB/s", output.getvalue())
+
+    def test_logs_health_failure_and_marks_download_not_run(self):
+        database = FakeQueueDatabase()
+        tester = ConfigTester(database)
+        tester.internet_monitor.confirm_online = lambda: True
+        tester.internet_monitor.is_online = lambda: True
+        tester.test_link = lambda link, stage="all": {
+            "status": "fail", "latency_ms": 40,
+            "probe_latency_ms": None, "download_speed_kbps": None,
+            "test_duration_ms": 40, "details": "HEALTH=FAIL",
+        }
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            tested = tester.run_pending_tests(limit=1)
+
+        self.assertEqual(tested, 1)
+        self.assertIn("HEALTH=FAIL", output.getvalue())
+        self.assertIn("DOWNLOAD=NOT_RUN", output.getvalue())
+        self.assertIn("SPEED=N/A", output.getvalue())
+
     def test_refresh_cycle_tests_each_config_once_even_if_checked_within_last_hour(self):
         import tempfile
         from datetime import datetime, timedelta, timezone
