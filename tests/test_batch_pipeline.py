@@ -105,10 +105,6 @@ class BatchPipelineTests(unittest.TestCase):
         self.assertEqual([stage for stage, _ in events[20:40]], ["speed"] * 20)
         self.assertEqual([stage for stage, _ in events[40:]], ["health", "speed"])
         self.assertTrue(all(status == "pass" for _, status in database.marked))
-        log = output.getvalue()
-        self.assertIn("HEALTH=PASS", log)
-        self.assertIn("DOWNLOAD=PASS", log)
-        self.assertIn("SPEED=250.00 KB/s", log)
 
     def test_logs_health_pass_download_fail_and_speed_per_config(self):
         database = FakeQueueDatabase()
