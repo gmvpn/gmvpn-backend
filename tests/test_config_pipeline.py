@@ -22,7 +22,6 @@ from app.tester import (
     DNSResolutionError,
     DirectInternetMonitor,
     UnsupportedCoreProtocolError,
-    _safe_link_label,
 )
 from app.config_parser import _decode_base64 as decode_parser_base64, parse_config
 
@@ -380,21 +379,14 @@ class ConfigPipelineTests(unittest.TestCase):
             self.tester.test_link(link)
 
         lines = output.getvalue().strip().splitlines()
-        self.assertEqual(len(lines), 2)
-        self.assertTrue(lines[0].startswith("CONFIG_TEST_RESULT_JSON | "))
-        record = json.loads(lines[0].split(" | ", 1)[1])
-        self.assertEqual(record["event"], "CONFIG_TEST_RESULT")
-        self.assertEqual(record["test_core"], "hiddify-core")
-        self.assertEqual(record["status"], "pass")
-        self.assertIn("config_id", record)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("CONFIG_TEST_RESULT_HASH | "))
+        self.assertIn("core=hiddify-core", lines[0])
+        self.assertIn("status=PASS", lines[0])
+        self.assertRegex(lines[0], r"config_id=[0-9a-f]{12}")
+        self.assertRegex(lines[0], r"result_sha256=[0-9a-f]{64}")
         self.assertNotIn("test-uuid", lines[0])
-        self.assertEqual(
-            lines[1],
-            (
-                f"CONFIG TEST | {_safe_link_label(link)} | STAGE=ALL | RESULT=PASS "
-                "| PROBE_LATENCY=None | SPEED=None | DETAILS=fixture"
-            ),
-        )
+        self.assertNotIn("fixture", lines[0])
 
     def test_unexpected_http_403_is_preserved_without_protocol_assumption(self):
         with patch.object(
