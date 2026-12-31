@@ -1,4 +1,7 @@
 import unittest
+import re
+from contextlib import redirect_stdout
+from io import StringIO
 from unittest.mock import patch
 
 from app.tester import ConfigTester, _safe_link_label, _config_result_reason
@@ -41,11 +44,18 @@ class TesterLogSafetyTests(unittest.TestCase):
                 "details": "INVALID_CONFIG: Hiddify Core parser rejected invalid port",
                 "diagnostics": {"parse_rpc": {"rpc": "Parse", "status": "rejected"}},
             }) as hiddify:
-                result = tester.test_link("vless://user-secret@example.com:not-a-port", stage="health")
+                output = StringIO()
+                with redirect_stdout(output):
+                    result = tester.test_link("vless://user-secret@example.com:not-a-port", stage="health")
         hiddify.assert_called_once()
         self.assertEqual(result["status"], "fail")
         self.assertTrue(result["details"].startswith("INVALID_CONFIG:"))
         self.assertNotIn("user-secret", result["details"])
+        log = output.getvalue()
+        self.assertIn("CONFIG_TEST_RESULT_HASH", log)
+        self.assertRegex(log, r"result_sha256=[0-9a-f]{64}")
+        self.assertNotIn("Hiddify Core parser rejected invalid port", log)
+        self.assertNotIn("diagnostics", log)
 
 
 if __name__ == "__main__":
