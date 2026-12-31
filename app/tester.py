@@ -161,6 +161,45 @@ def _tester_debug(event, **fields):
         payload = repr(fields)
     logger.info("TESTER_DEBUG | %s | %s", event, payload)
 
+_DIAGNOSTIC_FILE_LOCK = threading.Lock()
+_DIAGNOSTIC_SECRET_PATTERNS = (
+    __import__("re").compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/\\s@]+@"),
+    __import__("re").compile(r"(?i)\\b(vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|wireguard)://[^\\s\"'<>]+"),
+    __import__("re").compile(r"(?i)\\b(uuid|password|passwd|secret|token|private[_ -]?key)\\b\\s*[:=]\\s*[^,\\s]+"),
+    __import__("re").compile(r"(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\b"),
+)
+
+def _redact_diagnostic_text(value, limit=65536):
+    text = str(value or "")
+    for pattern in _DIAGNOSTIC_SECRET_PATTERNS:
+        text = pattern.sub("[REDACTED]", text)
+    if len(text) > limit:
+        text = text[-limit:] + "\\n[TRUNCATED]"
+    return text
+
+def _append_test_diagnostic(result):
+    """Persist one complete, secret-redacted result per config for post-run analysis."""
+    path = os.getenv("BACKEND_TEST_DIAGNOSTICS_FILE", "").strip()
+    if not path:
+        return
+    try:
+        record = dict(result)
+        record["details"] = _redact_diagnostic_text(record.get("details"), 12000)
+        diagnostics = record.get("diagnostics")
+        if isinstance(diagnostics, dict):
+            diagnostics = dict(diagnostics)
+            stderr = diagnostics.get("bridge_stderr")
+            if stderr:
+                diagnostics["bridge_stderr"] = _redact_diagnostic_text(stderr, 65536)
+            record["diagnostics"] = diagnostics
+        encoded = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+        with _DIAGNOSTIC_FILE_LOCK:
+            with open(path, "a", encoding="utf-8") as stream:
+                stream.write(encoded + "\\n")
+                stream.flush()
+    except Exception as exc:
+        logger.exception("Unable to persist per-config diagnostics: %s", exc)
+
 
 def _diagnostic_core_summary(core_name, config):
     """Return useful core settings without exposing UUIDs, passwords or keys."""
@@ -1771,6 +1810,11 @@ class ConfigTester:
         if not isinstance(payload.get("diagnostics"), dict):
             payload["diagnostics"] = {}
         payload["diagnostics"]["bridge_process"] = bridge_meta
+        # The bridge stderr contains Core-side diagnostics (not the config payload).
+        # Keep a bounded, redacted tail so failures outside LogListener are observable.
+        if completed.stderr:
+            payload["diagnostics"]["bridge_stderr"] = _redact_diagnostic_text(completed.stderr, 65536)
+        payload["diagnostics"]["bridge_stderr_total_bytes"] = stderr_bytes
         if completed.returncode != 0:
             payload["status"] = "inconclusive"
             payload["details"] = (
@@ -1967,6 +2011,18 @@ class ConfigTester:
         result["test_duration_ms"] = int(
             (time.perf_counter() - started) * 1000
         )
+        result["diagnostics"] = result.get("diagnostics") if isinstance(result.get("diagnostics"), dict) else {}
+        result["diagnostics"]["identity"] = {
+            "test_id": test_id,
+            "config_id": result["config_id"],
+            "stage": result["stage"],
+            "protocol": scheme,
+            "endpoint": _safe_link_label(link),
+        }
+        result["diagnostics"]["timing"] = {
+            "total_duration_ms": result["test_duration_ms"],
+        }
+        _append_test_diagnostic(result)
 
         _tester_debug(
             "CONFIG_TEST_FINISHED", test_id=test_id, protocol=scheme,
