@@ -1,5 +1,4 @@
 import unittest
-import re
 from contextlib import redirect_stdout
 from io import StringIO
 from unittest.mock import patch
