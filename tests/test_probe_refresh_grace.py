@@ -35,11 +35,11 @@ class ProbeOnlySubscriptionGateTests(unittest.TestCase):
         )
         job_id = f"job-{suffix}"
         self.database.mark_config_result(
-            link_hash, backend_status, details="publication gate fixture", test_core="sing-box"
+            link_hash, backend_status, details="publication gate fixture", test_core="hiddify-core"
         )
         with self.database.connect() as conn:
             conn.execute(
-                "UPDATE raw_configs SET last_status=?,last_test_core='sing-box',is_active=1 WHERE link_hash=?",
+                "UPDATE raw_configs SET last_status=?,last_test_core='hiddify-core',is_active=1 WHERE link_hash=?",
                 (backend_status, link_hash),
             )
             if create_job:
