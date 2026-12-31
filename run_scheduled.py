@@ -16,7 +16,9 @@ from app.tester import ConfigTester
 from publish_scheduler_status import publish_scheduler_status
 
 
-BATCH_SIZE = 40
+# Ten configs at the 120s per-config ceiling keep each batch near 20 minutes.
+BATCH_SIZE = 10
+DEFAULT_RUN_BUDGET_SECONDS = 18900  # 5h15m; reserve 45m for checkpoint/publish/exit
 
 
 def checkpoint_database(database: Database):
@@ -200,7 +202,7 @@ def run_telegram_discovery(database: Database, since: str):
         return -1
 
 
-async def run_operation(settings: Settings, database: Database):
+async def run_operation(settings: Settings, database: Database, deadline_monotonic=None):
     probe_queue = ProbeGitHubQueue(database)
 
     # Bound GitHub/Probe test history and expire terminal operations after 24h.
@@ -271,15 +273,29 @@ async def run_operation(settings: Settings, database: Database):
     published_sha = None
     publish_attempted = False
 
+    if deadline_monotonic is None:
+        deadline_monotonic = time.monotonic() + DEFAULT_RUN_BUDGET_SECONDS
     print(
-        "⏱️ Backend run has no application-level time budget; "
-        f"batch_limit={BATCH_SIZE}; per_config_timeout="
-        f"{os.getenv('PROXY_TEST_HARD_TIMEOUT', '60')}s",
+        "⏱️ Backend resumable run budget: "
+        f"{max(0, int(deadline_monotonic - time.monotonic()))}s; "
+        f"batch_limit={BATCH_SIZE}; "
+        f"per_config_timeout={os.getenv('PROXY_TEST_HARD_TIMEOUT', '60')}s",
         flush=True,
     )
 
     if tester.internet_monitor.confirm_online():
         while tester.internet_monitor.confirm_online():
+            # Yield before starting a batch that cannot finish inside the safety budget.
+            remaining_seconds = deadline_monotonic - time.monotonic()
+            batch_budget_seconds = BATCH_SIZE * 120 + 120
+            if remaining_seconds <= batch_budget_seconds:
+                print(
+                    "⏸️ Backend cycle yielded for resume: "
+                    f"remaining_seconds={max(0, int(remaining_seconds))}; "
+                    f"next_batch_budget_seconds={batch_budget_seconds}",
+                    flush=True,
+                )
+                break
             tested = tester.run_pending_tests(
                 limit=BATCH_SIZE,
                 cycle_started_at=cycle_started_at,
@@ -403,7 +419,15 @@ async def run_operation(settings: Settings, database: Database):
     elif not publish_attempted:
         print("⏸️ Subscription publish skipped because direct internet is unavailable")
 
-    return total_tested, published_sha
+    cycle_pending = database.has_configs_pending_since(cycle_started_at)
+    yielded_for_resume = cycle_pending or time.monotonic() >= deadline_monotonic
+    if yielded_for_resume:
+        print(
+            "⏸️ Backend cycle remains incomplete; checkpointed progress will "
+            "resume in the next scheduled run",
+            flush=True,
+        )
+    return total_tested, published_sha, yielded_for_resume
 
 
 def main():
@@ -447,14 +471,35 @@ def main():
         except Exception as exc:
             print(f"⚠️ Scheduler status publish at start failed: {type(exc).__name__}: {exc}", flush=True)
 
-        tested, subscription_commit = asyncio.run(run_operation(settings, database))
-        database.mark_run_finished(success=True)
+        try:
+            configured_budget = int(os.getenv(
+                "BACKEND_RUN_BUDGET_SECONDS", str(DEFAULT_RUN_BUDGET_SECONDS)
+            ))
+        except (TypeError, ValueError):
+            configured_budget = DEFAULT_RUN_BUDGET_SECONDS
+        run_budget_seconds = max(600, min(configured_budget, DEFAULT_RUN_BUDGET_SECONDS))
+        run_deadline = time.monotonic() + run_budget_seconds
+        print(f"⏱️ Enforced backend run budget: {run_budget_seconds}s", flush=True)
+        tested, subscription_commit, yielded_for_resume = asyncio.run(
+            run_operation(settings, database, deadline_monotonic=run_deadline)
+        )
+        if yielded_for_resume:
+            database.mark_run_yielded()
+        else:
+            database.mark_run_finished(success=True)
         checkpoint_database(database)
         try:
             publish_scheduler_status()
         except Exception as exc:
             print(f"⚠️ Scheduler status publish at completion failed: {type(exc).__name__}: {exc}", flush=True)
-        print(f"✅ Operation complete: tested={tested}, subscription_commit={subscription_commit}")
+        if yielded_for_resume:
+            print(
+                f"⏸️ Backend operation yielded: tested={tested}, "
+                f"subscription_commit={subscription_commit}; next run resumes the same cycle",
+                flush=True,
+            )
+        else:
+            print(f"✅ Backend cycle complete: tested={tested}, subscription_commit={subscription_commit}", flush=True)
     except Exception:
         try:
             database.mark_run_finished(success=False)
