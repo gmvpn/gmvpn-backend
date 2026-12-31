@@ -38,7 +38,7 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
                     for backend_index,(status,age_hours) in enumerate(backend_rows):
                         checked_at=(now-timedelta(hours=age_hours,minutes=len(backend_rows)-backend_index)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
                         conn.execute("""INSERT INTO config_checks(link_hash,status,details,checked_at,test_core)
-                            VALUES(?,?,'unit-test',?,'xray')""",(link_hash,status,checked_at))
+                            VALUES(?,?,'unit-test',?,'hiddify-core')""",(link_hash,status,checked_at))
                     for result_index,result in enumerate(probe_rows):
                         submitted_at=(now-timedelta(hours=result.get("age_hours",0),
                             minutes=len(probe_rows)-result_index)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -50,7 +50,7 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
                             VALUES(?,?,?,?,?,?,?,?,?,?)""",
                             (job_id,link_hash,"probe-test",result["speed"],result["health"],
                              result["speed"],result["kbps"],result["bytes"],result.get("direct"),submitted_at))
-                    conn.execute("UPDATE raw_configs SET last_status='pass',last_test_core='xray' WHERE link_hash=?",(link_hash,))
+                    conn.execute("UPDATE raw_configs SET last_status='pass',last_test_core='hiddify-core' WHERE link_hash=?",(link_hash,))
             published=set(database.get_ranked_subscription_configs())
             for name,_probes,_backends,expected in cases:
                 self.assertEqual(f"vless://{name}@example.com:443" in published,expected,name)
@@ -92,9 +92,9 @@ class PartialSpeedSubscriptionTests(unittest.TestCase):
                     link_hash=database.hash_link(link)
                     stamp=(now-timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
                     conn.execute("""INSERT INTO raw_configs(link,link_hash,protocol,channel,last_status,
-                        last_test_core,is_active) VALUES(?,?,'vless','test','pass','xray',1)""",(link,link_hash))
+                        last_test_core,is_active) VALUES(?,?,'vless','test','pass','hiddify-core',1)""",(link,link_hash))
                     conn.execute("""INSERT INTO config_checks(link_hash,status,checked_at,test_core)
-                        VALUES(?,'pass',?,'xray')""",(link_hash,stamp))
+                        VALUES(?,'pass',?,'hiddify-core')""",(link_hash,stamp))
                     job_id=f"unlimited-job-{index}"
                     conn.execute("""INSERT INTO probe_jobs(job_id,link_hash,status,created_at,updated_at,probe_id)
                         VALUES(?,?,'completed',?,?,?)""",(job_id,link_hash,stamp,stamp,"probe-test"))
