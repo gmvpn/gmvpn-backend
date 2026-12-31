@@ -229,6 +229,23 @@ class SchedulerSerializationTests(unittest.TestCase):
         ))
         self.assertEqual(self.database.get_scheduler_state()["run_status"], "running")
 
+    def test_yielded_run_preserves_last_completed_cycle_and_retries_in_15_minutes(self):
+        self.assertTrue(self.database.try_mark_run_started())
+        self.database.mark_run_finished(success=True)
+        before = self.database.get_scheduler_state()["last_test_finished_at"]
+
+        self.assertTrue(self.database.try_mark_run_started(force=True))
+        self.database.mark_run_yielded()
+        state = self.database.get_scheduler_state()
+
+        self.assertEqual(state["run_status"], "yielded")
+        self.assertEqual(state["last_test_finished_at"], before)
+        next_run = datetime.fromisoformat(state["next_run_at"].replace("Z", "+00:00"))
+        now = datetime.now(timezone.utc)
+        self.assertGreaterEqual(next_run, now + timedelta(minutes=14))
+        self.assertLessEqual(next_run, now + timedelta(minutes=16))
+        self.assertTrue(self.database.try_mark_run_started(force=True))
+
     def test_failed_run_also_sets_one_hour_cooldown(self):
         self.assertTrue(self.database.try_mark_run_started())
         self.database.mark_run_finished(success=False)
