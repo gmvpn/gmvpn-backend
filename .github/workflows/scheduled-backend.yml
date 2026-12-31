@@ -234,7 +234,7 @@ jobs:
           PROXY_TEST_START_TIMEOUT: "10"
           LOG_LEVEL: INFO
           TESTER_DEBUG: "0"
-          BACKEND_TEST_DIAGNOSTICS_FILE: backend-test-diagnostics-${GITHUB_RUN_ID}.jsonl
+          BACKEND_TEST_DIAGNOSTICS_FILE: backend-test-diagnostics-${{ github.run_id }}.jsonl
           PYTHONUNBUFFERED: "1"
         run: |
           set -o pipefail
