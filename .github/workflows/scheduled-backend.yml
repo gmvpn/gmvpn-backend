@@ -234,6 +234,7 @@ jobs:
           PROXY_TEST_START_TIMEOUT: "10"
           LOG_LEVEL: INFO
           TESTER_DEBUG: "0"
+          BACKEND_TEST_DIAGNOSTICS_FILE: backend-test-diagnostics-${GITHUB_RUN_ID}.jsonl
           PYTHONUNBUFFERED: "1"
         run: |
           set -o pipefail
@@ -275,6 +276,7 @@ jobs:
           path: |
             src/backend-run-*.log
             src/database-diagnostics-*.log
+            src/backend-test-diagnostics-*.jsonl
             src/*diagnostic*.jsonl
           if-no-files-found: warn
           retention-days: 14
