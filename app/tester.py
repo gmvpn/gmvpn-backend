@@ -163,10 +163,10 @@ def _tester_debug(event, **fields):
 
 _DIAGNOSTIC_FILE_LOCK = threading.Lock()
 _DIAGNOSTIC_SECRET_PATTERNS = (
-    __import__("re").compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/\\s@]+@"),
-    __import__("re").compile(r"(?i)\\b(vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|wireguard)://[^\\s\"'<>]+"),
-    __import__("re").compile(r"(?i)\\b(uuid|password|passwd|secret|token|private[_ -]?key)\\b\\s*[:=]\\s*[^,\\s]+"),
-    __import__("re").compile(r"(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\b"),
+    __import__("re").compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/\s@]+@"),
+    __import__("re").compile(r"(?i)\b(vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|wireguard)://[^\s\"'<>]+"),
+    __import__("re").compile(r"(?i)\b(uuid|password|passwd|secret|token|private[_ -]?key)\b\s*[:=]\s*[^,\s]+"),
+    __import__("re").compile(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b"),
 )
 
 def _redact_diagnostic_text(value, limit=65536):
@@ -174,7 +174,7 @@ def _redact_diagnostic_text(value, limit=65536):
     for pattern in _DIAGNOSTIC_SECRET_PATTERNS:
         text = pattern.sub("[REDACTED]", text)
     if len(text) > limit:
-        text = text[-limit:] + "\\n[TRUNCATED]"
+        text = text[-limit:] + "\n[TRUNCATED]"
     return text
 
 def _append_test_diagnostic(result):
