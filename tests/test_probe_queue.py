@@ -68,6 +68,7 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         self.database.mark_config_result(
             link_hash, "pass", latency_ms=20,
             details="HEALTH=PASS; SPEED=PASS; fixture download completed",
+            test_core="hiddify-core",
         )
         return link_hash
 
@@ -532,7 +533,9 @@ class ProbeGitHubQueueTests(unittest.TestCase):
         link_hash = self.database.insert_or_update_config(
             link, "vless", "fixture", 1, None
         )
-        self.database.mark_config_result(link_hash, "pass", latency_ms=20)
+        self.database.mark_config_result(
+            link_hash, "pass", latency_ms=20, test_core="hiddify-core"
+        )
         return link_hash
 
     def test_github_http_error_includes_status_request_id_and_response_body(self):
