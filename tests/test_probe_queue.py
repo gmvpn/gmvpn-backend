@@ -115,7 +115,7 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(tuple(row), ("PASS", "SKIPPED", "PASS", 524289))
 
-    def test_hiddify-core_only_pass_is_eligible_for_probe_queue(self):
+    def test_hiddify_core_only_pass_is_eligible_for_probe_queue(self):
         link_hash = self.database.insert_or_update_config(
             "vless://hiddify-core-only@example.com:443", "vless", "fixture", 9, None
         )
@@ -139,7 +139,7 @@ class ProbeQueueDatabaseTests(unittest.TestCase):
         self.assertEqual([item["link_hash"] for item in candidates], [link_hash])
         self.assertEqual(candidates[0]["backend_test_core"], "hiddify-core")
 
-    def test_only_hiddify-core_pass_configs_without_active_or_completed_probe_jobs_are_selected(self):
+    def test_only_hiddify_core_pass_configs_without_active_or_completed_probe_jobs_are_selected(self):
         first = self.add_pass_config()
         second = self.add_pass_config("vmess://fixture-two")
         self.database.save_probe_job("job-1", first, 101)
