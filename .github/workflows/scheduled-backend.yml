@@ -230,9 +230,10 @@ jobs:
           TEST_WORKERS: "1"
           PROXY_TEST_WORKERS: "1"
           PROXY_TEST_HARD_TIMEOUT: "120"
+          BACKEND_RUN_BUDGET_SECONDS: "18900"
           PROXY_TEST_START_TIMEOUT: "10"
-          LOG_LEVEL: DEBUG
-          TESTER_DEBUG: "1"
+          LOG_LEVEL: INFO
+          TESTER_DEBUG: "0"
           PYTHONUNBUFFERED: "1"
         run: |
           set -o pipefail
