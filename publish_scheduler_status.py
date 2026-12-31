@@ -157,9 +157,32 @@ def publish_scheduler_status():
             "error": f"{type(exc).__name__}: {str(exc)[:300]}",
             "observed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
+    scheduler_run_status = state.get("run_status") or "idle"
+    workflow_status = os.getenv("SCHEDULER_WORKFLOW_STATUS", "").strip().lower() or None
+    scheduler_due = os.getenv("SCHEDULER_DUE", "").strip().lower()
+    if scheduler_due == "false":
+        operation_status = "skipped_not_due"
+    elif workflow_status == "cancelled":
+        operation_status = "workflow_cancelled"
+    elif workflow_status in {"failure", "timed_out", "action_required"}:
+        operation_status = "workflow_failed"
+    elif scheduler_run_status == "completed":
+        operation_status = "completed"
+    elif scheduler_run_status == "failed":
+        operation_status = "backend_failed"
+    elif scheduler_run_status == "running":
+        operation_status = "running"
+    elif workflow_status == "success":
+        operation_status = "workflow_succeeded_without_backend_completion"
+    else:
+        operation_status = "status_unknown"
+
     payload = {
-        "schema_version": 1,
-        "run_status": state.get("run_status") or "idle",
+        "schema_version": 2,
+        "run_status": scheduler_run_status,
+        "operation_status": operation_status,
+        "workflow_status": workflow_status,
+        "scheduler_due": scheduler_due or None,
         "next_run_at": state.get("next_run_at"),
         "last_run_started_at": state.get("last_run_started_at"),
         "last_test_finished_at": state.get("last_test_finished_at"),
@@ -204,8 +227,9 @@ def publish_scheduler_status():
     )
     print(
         "Scheduler status published: "
-        f"status={payload['run_status']} next_run_at={payload['next_run_at']} "
-        f"fulfilled_probe_requests_closed={closed_requests}",
+        f"status={payload['run_status']} operation_status={payload['operation_status']} "
+        f"workflow_status={payload['workflow_status']} due={payload['scheduler_due']} "
+        f"next_run_at={payload['next_run_at']} fulfilled_probe_requests_closed={closed_requests}",
         flush=True,
     )
     return True
