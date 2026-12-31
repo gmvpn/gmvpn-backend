@@ -83,6 +83,41 @@ class SchedulerStatusPublisherTests(unittest.TestCase):
         self.assertEqual(payload["last_test_finished_at"], "2026-12-06T10:30:00.000Z")
 
 
+    def test_reports_yielded_cycle_as_pending_resume(self):
+        with sqlite3.connect(self.db_path) as db:
+            db.execute("UPDATE scheduler_state SET run_status='yielded' WHERE id=1")
+        labels = []
+        created = []
+
+        def fake_api(method, url, token, payload=None):
+            if method == "GET" and url.endswith("/labels?per_page=100"):
+                return list(labels)
+            if method == "POST" and url.endswith("/labels"):
+                labels.append({"name": payload["name"]})
+                return {"name": payload["name"]}
+            if method == "GET" and "/issues?" in url:
+                return []
+            if method == "POST" and url.endswith("/issues"):
+                created.append(payload)
+                return {"number": 124}
+            raise AssertionError(f"Unexpected API call: {method} {url}")
+
+        with patch.dict(os.environ, {
+            "GITHUB_TOKEN": "test-token",
+            "GITHUB_REPOSITORY": "gmvpn/gmvpn-backend",
+            "SQLITE_PATH": str(self.db_path),
+        }):
+            with patch("publish_scheduler_status._api", side_effect=fake_api):
+                self.assertTrue(publish_scheduler_status())
+
+        payload = json.loads(
+            created[0]["body"].split(
+                "<!-- GMVPN_SCHEDULER_STATUS ", 1
+            )[1].split(" -->", 1)[0]
+        )
+        self.assertEqual(payload["run_status"], "yielded")
+        self.assertEqual(payload["operation_status"], "cycle_yielded_pending_resume")
+
     def test_publishes_live_probe_batch_counts_and_oldest_wait_age(self):
         labels = []
         created = []
