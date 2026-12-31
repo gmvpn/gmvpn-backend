@@ -105,6 +105,10 @@ class BatchPipelineTests(unittest.TestCase):
         self.assertEqual([stage for stage, _ in events[20:40]], ["speed"] * 20)
         self.assertEqual([stage for stage, _ in events[40:]], ["health", "speed"])
         self.assertTrue(all(status == "pass" for _, status in database.marked))
+        log = output.getvalue()
+        self.assertIn("HEALTH=PASS", log)
+        self.assertIn("DOWNLOAD=PASS", log)
+        self.assertIn("SPEED=250.00 KB/s", log)
 
     def test_refresh_cycle_tests_each_config_once_even_if_checked_within_last_hour(self):
         import tempfile
