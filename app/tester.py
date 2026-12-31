@@ -2514,6 +2514,35 @@ class ConfigTester:
                             (result.get("test_duration_ms") or 0) +
                             (speed_result.get("test_duration_ms") or 0)
                         )
+                    health_status = str(result.get("status", "inconclusive")).upper()
+                    if health_status == "PASS":
+                        speed_result = speed_results.get(item["link_hash"])
+                        if speed_result is None:
+                            download_status = "NOT_RUN"
+                            speed_value = None
+                        else:
+                            raw_speed_status = str(speed_result.get("status", "inconclusive")).lower()
+                            download_status = {
+                                "pass": "PASS",
+                                "fail": "FAIL",
+                                "inconclusive": "INCONCLUSIVE",
+                                "cancel": "CANCELLED",
+                            }.get(raw_speed_status, "INCONCLUSIVE")
+                            speed_value = speed_result.get("download_speed_kbps")
+                    else:
+                        download_status = "NOT_RUN"
+                        speed_value = None
+                    speed_text = (
+                        f"{float(speed_value):.2f} KB/s"
+                        if isinstance(speed_value, (int, float)) else "N/A"
+                    )
+                    print(
+                        f"CONFIG_RESULT | hash={str(item['link_hash'])[:12]} "
+                        f"| HEALTH={health_status} "
+                        f"| DOWNLOAD={download_status} "
+                        f"| SPEED={speed_text}",
+                        flush=True,
+                    )
                     persist_result(item, result)
                     clear_stage = getattr(self.database, "clear_backend_test_progress", None)
                     if clear_stage is not None:
