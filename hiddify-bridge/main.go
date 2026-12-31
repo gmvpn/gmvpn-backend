@@ -391,6 +391,7 @@ func run(req request) (out result) {
 	}
 	initialInfo := findOutbound(initialSnapshot, tag)
 	diagnostics["selected_outbound"] = outboundDiagnostics(initialInfo)
+	diagnostics["outbound_snapshot"] = outboundSnapshotDiagnostics(initialSnapshot)
 	recordPhase("outbounds_info_initial", "pass", phaseStarted, map[string]interface{}{
 		"rpc": "OutboundsInfo", "outbound_groups": groupCount, "selected_tag": tag,
 		"selected_outbound": outboundDiagnostics(initialInfo),
@@ -727,6 +728,25 @@ func selectProxyTag(snapshot *hcore.OutboundGroupList) string {
 		}
 	}
 	return ""
+}
+
+func outboundSnapshotDiagnostics(snapshot *hcore.OutboundGroupList) []map[string]interface{} {
+	if snapshot == nil {
+		return nil
+	}
+	items := make([]map[string]interface{}, 0)
+	for _, group := range snapshot.GetItems() {
+		if group == nil {
+			continue
+		}
+		for _, item := range group.GetItems() {
+			if item == nil {
+				continue
+			}
+			items = append(items, outboundDiagnostics(item))
+		}
+	}
+	return items
 }
 
 func findOutbound(snapshot *hcore.OutboundGroupList, tag string) *hcore.OutboundInfo {
