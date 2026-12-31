@@ -1976,77 +1976,21 @@ class ConfigTester:
             details=result.get("details"),
         )
 
-        # One complete, machine-readable record per config test. This is emitted
-        # even when TESTER_DEBUG is disabled; raw config text and credentials are
-        # intentionally excluded, while Hiddify RPC diagnostics remain intact.
-        structured_log = {
-            "event": "CONFIG_TEST_RESULT",
-            "test_id": test_id,
-            "config_id": result["config_id"],
-            "stage": result["stage"],
-            "protocol": scheme,
-            "test_core": result.get("test_core", "hiddify-core"),
-            "status": result.get("status"),
-            "latency_ms": result.get("latency_ms"),
-            "probe_latency_ms": result.get("probe_latency_ms"),
-            "download_speed_kbps": result.get("download_speed_kbps"),
-            "test_duration_ms": result.get("test_duration_ms"),
-            "details": result.get("details"),
-            "diagnostics": result.get("diagnostics"),
-        }
+        # Keep Actions logs bounded: expose only a digest of the complete result
+        # plus non-sensitive routing/status fields. Full details remain in SQLite.
+        result_payload = json.dumps(
+            result, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
+        )
+        result_sha256 = hashlib.sha256(result_payload.encode("utf-8")).hexdigest()
         print(
-            "CONFIG_TEST_RESULT_JSON | "
-            + json.dumps(structured_log, ensure_ascii=False, sort_keys=True, default=str),
+            "CONFIG_TEST_RESULT_HASH | "
+            f"config_id={result['config_id']} "
+            f"result_sha256={result_sha256} "
+            f"stage={result['stage']} "
+            f"status={str(result.get('status', 'unknown')).upper()} "
+            f"core={result.get('test_core', 'hiddify-core')}",
             flush=True,
         )
-        stage_name = str(stage or "all").strip().lower()
-
-        if stage_name == "health":
-            probe_latency = result.get("probe_latency_ms")
-            probe_text = (
-                f"{probe_latency} ms" if probe_latency is not None else "N/A"
-            )
-            duration = result.get("test_duration_ms")
-            duration_text = f"{duration} ms" if duration is not None else "N/A"
-            print(
-                f"CONFIG TEST | {log_label} | STAGE=HEALTH"
-                f" | RESULT={str(result.get('status', 'unknown')).upper()}"
-                f" | PROBE_LATENCY={probe_text}"
-                f" | DURATION={duration_text}"
-                f" | DETAILS={result.get('details', 'N/A')}",
-                flush=True,
-            )
-        elif stage_name == "speed":
-            details = str(result.get("details", ""))
-            speed_status = "unknown"
-            for detail_part in details.split(";"):
-                detail_part = detail_part.strip()
-                if detail_part.upper().startswith("SPEED="):
-                    speed_status = detail_part.split("=", 1)[1].strip().upper()
-                    break
-
-            speed = result.get("download_speed_kbps")
-            speed_text = f"{speed:.2f} KB/s" if speed is not None else "N/A"
-            duration = result.get("test_duration_ms")
-            duration_text = f"{duration} ms" if duration is not None else "N/A"
-            print(
-                f"CONFIG TEST | {log_label} | STAGE=SPEED"
-                f" | HEALTH_RESULT=PASS"
-                f" | RESULT={speed_status}"
-                f" | SPEED={speed_text}"
-                f" | DURATION={duration_text}"
-                f" | DETAILS={details or 'N/A'}",
-                flush=True,
-            )
-        else:
-            print(
-                f"CONFIG TEST | {log_label} | STAGE=ALL"
-                f" | RESULT={str(result.get('status', 'unknown')).upper()}"
-                f" | PROBE_LATENCY={result.get('probe_latency_ms', 'N/A')}"
-                f" | SPEED={result.get('download_speed_kbps', 'N/A')}"
-                f" | DETAILS={result.get('details', 'N/A')}",
-                flush=True,
-            )
 
         return result
 
