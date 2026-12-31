@@ -1060,6 +1060,72 @@ class ProbeGitHubQueueTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual((row["status"], row["probe_id"]), ("queued", None))
 
+    def test_probe_issue_create_retries_transient_500_after_batch_id_lookup(self):
+        queue = ProbeGitHubQueue(
+            SimpleNamespace(), repository="gmvpn/gmvpn-backend", token="test-token"
+        )
+        calls = []
+        response = SimpleNamespace(status_code=500, headers={})
+        issue_payload = {
+            "title": "GMVPN Probe Batch | retry-123 | 1 configs",
+            "body": "<!-- GMVPN_PROBE_JOB " + json.dumps({
+                "schema_version": 3, "batch_id": "retry-123", "items": []
+            }) + " -->",
+            "labels": [JOB_LABEL, QUEUE_LABEL],
+        }
+
+        def fake_request(method, path, **kwargs):
+            calls.append((method, path))
+            if method == "POST" and path == "/issues":
+                if sum(1 for m, p in calls if m == "POST" and p == "/issues") == 1:
+                    raise requests.HTTPError("HTTP 500", response=response)
+                return {"number": 901}
+            if method == "GET" and path == "/issues":
+                return []
+            raise AssertionError((method, path))
+
+        with patch.object(queue, "_request", side_effect=fake_request), patch(
+            "app.probe_queue.time.sleep"
+        ):
+            issue = queue._create_issue_with_retry("retry-123", issue_payload)
+
+        self.assertEqual(issue["number"], 901)
+        self.assertEqual(
+            [call for call in calls if call == ("POST", "/issues")],
+            [("POST", "/issues"), ("POST", "/issues")],
+        )
+        self.assertGreaterEqual(calls.index(("GET", "/issues")), 1)
+
+    def test_probe_issue_create_recovers_existing_batch_after_ambiguous_500_without_duplicate(self):
+        queue = ProbeGitHubQueue(
+            SimpleNamespace(), repository="gmvpn/gmvpn-backend", token="test-token"
+        )
+        response = SimpleNamespace(status_code=500, headers={})
+        payload = {
+            "schema_version": 3, "batch_id": "already-created",
+            "execution_order": "sequential", "items": [],
+        }
+        existing = {
+            "number": 902,
+            "body": "<!-- GMVPN_PROBE_JOB " + json.dumps(payload) + " -->",
+        }
+        calls = []
+
+        def fake_request(method, path, **kwargs):
+            calls.append((method, path))
+            if method == "POST" and path == "/issues":
+                raise requests.HTTPError("HTTP 500 after create", response=response)
+            if method == "GET" and path == "/issues":
+                return [existing]
+            raise AssertionError((method, path))
+
+        with patch.object(queue, "_request", side_effect=fake_request):
+            issue = queue._create_issue_with_retry("already-created", {"body": "unused"})
+
+        self.assertEqual(issue["number"], 902)
+        self.assertEqual(calls.count(("POST", "/issues")), 1)
+        self.assertEqual(calls.count(("GET", "/issues")), 1)
+
     def test_enqueue_persists_job_before_posting_issue(self):
         link = "vless://race@example.com:443"
         link_hash = self.add_pass_config(link)
