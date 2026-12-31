@@ -211,7 +211,7 @@ class Database:
                     UPDATE config_checks
                     SET test_core=COALESCE((
                         SELECT CASE
-                            WHEN r.last_test_core IN ('hiddify-core','sing-box','xray') THEN r.last_test_core
+                            WHEN r.last_test_core IN ('hiddify-core') THEN r.last_test_core
                             ELSE config_checks.test_core
                         END
                         FROM raw_configs r
@@ -821,7 +821,7 @@ class Database:
                        c.test_core AS backend_test_core
                 FROM raw_configs r
                 JOIN latest_check c ON c.link_hash=r.link_hash AND c.rn=1 AND c.status='pass'
-                AND c.test_core IN ('hiddify-core','sing-box','xray')
+                AND c.test_core IN ('hiddify-core')
                 LEFT JOIN latest_probe p ON p.link_hash=r.link_hash AND p.rn=1
                 WHERE r.is_active=1 AND r.last_status='pass'
                   AND c.checked_at>=strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
@@ -1208,7 +1208,7 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("""
                 SELECT r.link FROM raw_configs r
-                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core IN ('hiddify-core','sing-box','xray')
+                WHERE r.is_active=1 AND r.last_status='pass' AND r.last_test_core IN ('hiddify-core')
                   AND EXISTS(
                     SELECT 1 FROM config_checks c
                     WHERE c.link_hash=r.link_hash AND c.status='pass'
@@ -1312,7 +1312,7 @@ class Database:
                 WHERE r.is_active=1
                   AND r.last_status='pass'
                   AND b.status='pass'
-                  AND b.test_core IN ('hiddify-core','sing-box','xray')
+                  AND b.test_core IN ('hiddify-core')
                   AND b.checked_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.submitted_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')
                   AND p.speed_status='PASS'
