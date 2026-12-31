@@ -1443,6 +1443,18 @@ class Database:
                     github_run_id=NULL
             """, (status,))
 
+    def mark_run_yielded(self):
+        """Release the runner lease without marking an incomplete cycle finished."""
+        with self.connect() as conn:
+            conn.execute("""
+                INSERT INTO scheduler_state(id,next_run_at,run_status)
+                VALUES(1,strftime('%Y-%m-%dT%H:%M:%fZ','now','+15 minutes'),'yielded')
+                ON CONFLICT(id) DO UPDATE SET
+                    next_run_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','+15 minutes'),
+                    run_status='yielded',
+                    github_run_id=NULL
+            """)
+
     def recover_interrupted_run(self):
         """A new serialized workflow can only see 'running' after a prior runner died."""
         with self.connect() as conn:
