@@ -59,6 +59,8 @@ class SchedulerStatusPublisherTests(unittest.TestCase):
             "GITHUB_TOKEN": "test-token",
             "GITHUB_REPOSITORY": "gmvpn/gmvpn-backend",
             "SQLITE_PATH": str(self.db_path),
+            "SCHEDULER_DUE": "true",
+            "SCHEDULER_WORKFLOW_STATUS": "success",
         }):
             with patch("publish_scheduler_status._api", side_effect=fake_api):
                 self.assertTrue(publish_scheduler_status())
@@ -74,6 +76,9 @@ class SchedulerStatusPublisherTests(unittest.TestCase):
             )[1].split(" -->", 1)[0]
         )
         self.assertEqual(payload["run_status"], "completed")
+        self.assertEqual(payload["operation_status"], "completed")
+        self.assertEqual(payload["workflow_status"], "success")
+        self.assertEqual(payload["scheduler_due"], "true")
         self.assertEqual(payload["next_run_at"], "2026-12-06T11:30:00.000Z")
         self.assertEqual(payload["last_test_finished_at"], "2026-12-06T10:30:00.000Z")
 
