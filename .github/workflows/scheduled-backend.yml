@@ -81,7 +81,9 @@ jobs:
           ref: main
           path: state
           token: ${{ secrets.DATA_REPO_TOKEN }}
-          fetch-depth: 0
+          # Keep HEAD and its parent: scheduler recovery uses HEAD^ to ensure
+          # a stale-lease commit never overwrites a newer SQLite snapshot.
+          fetch-depth: 2
 
       - name: Validate persistent SQLite database
         run: |
@@ -252,6 +254,17 @@ jobs:
         run: |
           set -o pipefail
           python database_diagnostics.py | tee "database-diagnostics-${GITHUB_RUN_ID}-after.log"
+
+      - name: Publish final scheduler operation outcome
+        if: always()
+        working-directory: src
+        env:
+          SQLITE_PATH: ../state/backend.sqlite3
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SCHEDULER_DUE: ${{ steps.due.outputs.due || 'unknown' }}
+          SCHEDULER_WORKFLOW_STATUS: ${{ job.status }}
+        run: python3 publish_scheduler_status.py
 
       - name: Upload backend diagnostics
         if: always()
