@@ -190,8 +190,8 @@ class ConfigStatsTests(unittest.TestCase):
         slow_hash = self.add_config("fixture://slow")
         fast_hash = self.add_config("fixture://fast")
         failed_hash = self.add_config("fixture://failed")
-        self.database.mark_config_result(slow_hash, "pass", download_speed_kbps=1, test_core="xray")
-        self.database.mark_config_result(fast_hash, "pass", download_speed_kbps=2, test_core="xray")
+        self.database.mark_config_result(slow_hash, "pass", download_speed_kbps=1, test_core="hiddify-core")
+        self.database.mark_config_result(fast_hash, "pass", download_speed_kbps=2, test_core="hiddify-core")
         self.database.mark_config_result(failed_hash, "fail", download_speed_kbps=3)
         self.add_mobile_pass("job-slow", slow_hash, 701)
         self.add_mobile_pass("job-fast", fast_hash, 702)
@@ -231,7 +231,7 @@ class ConfigStatsTests(unittest.TestCase):
 
         self.database.mark_config_result(
             link_hash, "pass", probe_latency_ms=8, download_speed_kbps=600,
-            test_core="sing-box",
+            test_core="hiddify-core",
         )
         self.assertEqual(
             self.database.get_ranked_subscription_configs(limit=10),
@@ -241,7 +241,7 @@ class ConfigStatsTests(unittest.TestCase):
     def test_latest_unsupported_backend_engine_blocks_older_supported_pass(self):
         link_hash = self.add_config("fixture://unsupported-latest-core")
         self.database.mark_config_result(
-            link_hash, "pass", latency_ms=10, test_core="xray"
+            link_hash, "pass", latency_ms=10, test_core="hiddify-core"
         )
         self.add_mobile_pass("job-supported-core", link_hash, 705)
         self.assertEqual(
